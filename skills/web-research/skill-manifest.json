@@ -1,0 +1,62 @@
+{
+  "id": "web_research",
+  "name": "Web Research",
+  "provider": "brave/bing/tavily/serper + url-fetch",
+  "category": "research",
+  "owner": "Code Agent",
+  "ownedBy": ["CEO Agent", "Code Agent", "QA Agent"],
+  "capabilities": [
+    "web research",
+    "browser search",
+    "web search",
+    "online research",
+    "source discovery",
+    "url fetch",
+    "webpage reading",
+    "source citation",
+    "current information lookup"
+  ],
+  "configSchema": [
+    "BRAVE_SEARCH_API_KEY or BING_SEARCH_API_KEY or TAVILY_API_KEY or SERPER_API_KEY for search",
+    "Direct URL fetch works without a search provider"
+  ],
+  "envKeysAny": [
+    "BRAVE_SEARCH_API_KEY",
+    "BING_SEARCH_API_KEY",
+    "TAVILY_API_KEY",
+    "SERPER_API_KEY"
+  ],
+  "actions": {
+    "search": "Search the web through a configured legal search provider.",
+    "fetch_url": "Read a provided URL and return title/text preview/citations."
+  },
+  "inputSchema": {
+    "query": "string",
+    "url": "string",
+    "urls": "string[]",
+    "limit": "number",
+    "recencyDays": "number"
+  },
+  "outputSchema": {
+    "researchPlan": "Object<{queries,urls,providerPolicy,safety,citationRequirements}>",
+    "sources": "Array<{title,url,snippet}>",
+    "pages": "Array<{url,title,textPreview}>",
+    "citations": "string[]",
+    "status": "completed | needs_config | blocked"
+  },
+  "deliverableTypes": [
+    "web_research",
+    "research_brief",
+    "source_list",
+    "citation_report",
+    "current_info"
+  ],
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "external_read_only",
+  "requiresConfig": false,
+  "builtIn": true,
+  "smokeTest": {
+    "mode": "mock",
+    "query": "lamboo AI native delivery workbench"
+  }
+}

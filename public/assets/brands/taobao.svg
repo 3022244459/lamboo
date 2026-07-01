@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="Taobao">
+  <rect width="48" height="48" rx="13" fill="#ff5000"/>
+  <circle cx="24" cy="24" r="17" fill="#fff" opacity=".16"/>
+  <text x="24" y="31" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Arial, sans-serif" font-size="24" font-weight="900" fill="#fff">淘</text>
+</svg>

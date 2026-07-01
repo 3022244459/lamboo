@@ -1,0 +1,746 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const {
+  buildCeoContextMemory,
+  buildCeoFastReplyResult,
+  createMissionShellFromPlan,
+  executeCeoCommand,
+  executeMissionPlanCapabilityAdapters,
+  missionPlanExecutionBlocker,
+  normalizeMissionPlan,
+  runMissionPipeline,
+  skillIdsFromMissionPlan,
+  verifyMissionPlan,
+} = require("../server");
+
+function makeData(overrides = {}) {
+  return {
+    profile: {},
+    messages: [],
+    missions: [],
+    tickets: [],
+    knowledge: [],
+    evalCases: [],
+    toolRuns: [],
+    agentRuns: [],
+    watchMissions: [],
+    watchRuns: [],
+    dataSources: [],
+    attachments: [],
+    documentSources: [],
+    artifacts: [],
+    ...overrides,
+  };
+}
+
+function baseContext(data = makeData(), prompt = "") {
+  return buildCeoContextMemory(prompt, null, data);
+}
+
+function task(worker, stageKey, goal) {
+  return {
+    worker,
+    stageKey,
+    goal,
+    inputs: ["founder command"],
+    expectedOutput: goal,
+    acceptanceCriteria: ["Result is traceable", "No fake success"],
+    dependsOn: [],
+    reason: `${worker} owns this part of the work.`,
+  };
+}
+
+function plan(raw, prompt, context = {}) {
+  return normalizeMissionPlan(
+    {
+      planVersion: "mission-plan.v1",
+      relationToPrevious: "new_mission",
+      shouldCreateNewMission: true,
+      requiresUserInput: false,
+      priority: "normal",
+      missingInformation: [],
+      contextUsed: {
+        currentMissionId: "",
+        artifactIds: [],
+        dataSourceIds: [],
+        recipients: [],
+        assumptions: [],
+      },
+      inputs: [],
+      tasks: [],
+      deliverables: [],
+      ...raw,
+    },
+    prompt,
+    context,
+  );
+}
+
+function assertBlocked(planObject, data, expectedCode) {
+  const context = baseContext(data, planObject.understanding);
+  const verification = verifyMissionPlan(planObject, context, data);
+  assert.equal(verification.status, "blocked", `${expectedCode} scenario should be blocked`);
+  assert.ok(
+    verification.issues.some((issue) => issue.code === expectedCode),
+    `expected verifier issue ${expectedCode}`,
+  );
+  const blocker = missionPlanExecutionBlocker({ missionPlan: planObject, verification });
+  assert.equal(blocker.code, expectedCode, `${expectedCode} should become the execution blocker`);
+  return { context, verification, blocker };
+}
+
+async function main() {
+  const fastReply = buildCeoFastReplyResult(makeData(), {
+    prompt: "你好，你能做什么",
+    attachments: [],
+  });
+  assert.ok(fastReply, "simple capability question should use fast CEO reply");
+  assert.ok(["direct_reply", "fast_reply"].includes(fastReply.commandMode), "simple capability question should return a direct CEO reply");
+  assert.equal(fastReply.mission, null, "fast CEO reply should not dispatch worker tasks");
+
+  for (const prompt of [
+    "\u4f60\u597d\uff0c\u4f60\u80fd\u505a\u4ec0\u4e48",
+    "\u4f60\u80fd\u505a\u4ec0\u4e48\uff1f",
+    "\u4f60\u6709\u54ea\u4e9b\u80fd\u529b",
+    "what can you do",
+  ]) {
+    const data = makeData();
+    const startedAt = Date.now();
+    const result = await executeCeoCommand(data, { prompt, attachments: [], autoRun: true });
+    assert.ok(Date.now() - startedAt < 1000, `capability question should bypass model planning quickly: ${prompt}`);
+    assert.ok(result.ceoReply && result.ceoReply.length > 50, "fast CEO reply should include a useful capability answer");
+    assert.ok(["direct_reply", "fast_reply"].includes(result.commandMode), "executeCeoCommand should return direct reply mode");
+    assert.equal(result.mission, null, "executeCeoCommand fast reply should not create a mission");
+    assert.equal(data.missions.length, 0, "executeCeoCommand fast reply should not mutate missions");
+    assert.equal(data.agentRuns.length, 0, "executeCeoCommand fast reply should not dispatch worker runs");
+    assert.equal(data.toolRuns.length, 0, "executeCeoCommand fast reply should not create meaningless tool runs");
+  }
+
+  const blockedDigestMission = {
+    id: "mission_blocked_group_digest",
+    title: "Douyin group daily digest",
+    domain: "group_digest",
+    status: "blocked",
+    founderInput: "Create a Douyin group daily digest.",
+    missionPlan: {
+      missionTitle: "Douyin group daily digest",
+      missionType: "group_digest",
+      requiredCapabilities: ["douyin_group_digest"],
+      blockingConfig: ["GROUP_DIGEST_NATIVE_RUNTIME_MISSING"],
+      tasks: [
+        { stageKey: "code", worker: "Code Agent", goal: "Run the digest extractor." },
+        { stageKey: "qa", worker: "QA Agent", goal: "Verify message counts and deduplication." },
+        { stageKey: "cs", worker: "CS Agent", goal: "Deliver the daily report." },
+      ],
+      deliverables: [{ type: "markdown", channel: "workspace", ownerVisibleResult: "Daily digest report." }],
+    },
+    createdAt: "2026-06-20T00:00:00.000Z",
+    updatedAt: "2026-06-20T00:00:00.000Z",
+  };
+  const contextHeavyData = makeData({
+    missions: [blockedDigestMission],
+    toolRuns: [
+      {
+        id: "toolrun_blocked_digest",
+        tool: "skill:douyin_group_digest:execute",
+        status: "blocked",
+        error: "GROUP_DIGEST_NATIVE_RUNTIME_MISSING",
+        createdAt: "2026-06-20T00:00:00.000Z",
+      },
+    ],
+  });
+  const contextToolRunCount = contextHeavyData.toolRuns.length;
+  const contextFastReply = await executeCeoCommand(contextHeavyData, {
+    prompt: "\u4f60\u597d\uff0c\u4f60\u80fd\u505a\u4ec0\u4e48",
+    currentMissionId: blockedDigestMission.id,
+    attachments: [],
+    autoRun: true,
+  });
+  assert.ok(["direct_reply", "fast_reply"].includes(contextFastReply.commandMode), "capability question inside a blocked mission should still return direct reply mode");
+  assert.equal(contextFastReply.mission, null, "context-heavy fast reply should not reuse the blocked mission as work");
+  assert.equal(contextHeavyData.missions.length, 1, "context-heavy fast reply should not create another mission");
+  assert.equal(contextHeavyData.agentRuns.length, 0, "context-heavy fast reply should not dispatch workers from previous context");
+  assert.equal(contextHeavyData.toolRuns.length, contextToolRunCount, "context-heavy fast reply should not add blocked skill tool runs");
+  assert.deepEqual(contextFastReply.executionStages, [], "context-heavy fast reply should not expose execution stages");
+  assert.deepEqual(contextFastReply.missionPlan.requiredCapabilities, [], "context-heavy fast reply should not inherit stale required capabilities");
+  assert.equal(contextFastReply.missionPlan.deliverables[0]?.type, "owner_reply", "context-heavy fast reply should remain an owner reply deliverable");
+
+  assert.equal(
+    buildCeoFastReplyResult(makeData(), {
+      prompt: "\u8bfb\u53d6\u8fd9\u4e2a PDF\uff0c\u63d0\u53d6\u6240\u6709\u4ef7\u683c\u6761\u6b3e",
+      attachments: [],
+    }),
+    null,
+    "concrete document tasks must not be swallowed by the fast capability reply",
+  );
+
+  const savedDeepSeekApiKey = process.env.DEEPSEEK_API_KEY;
+  delete process.env.DEEPSEEK_API_KEY;
+  try {
+    const concreteCommandWithoutBrain = makeData();
+    await assert.rejects(
+      () => executeCeoCommand(concreteCommandWithoutBrain, {
+        prompt: "\u751f\u6210\u4e00\u4e2a\u4ea7\u54c1\u5ba3\u4f20\u89c6\u9891",
+        attachments: [],
+        autoRun: true,
+      }),
+      /DeepSeek CEO Mission Planner is not configured/,
+      "concrete commands must not fall back to legacy keyword dispatch when CEO Brain is unavailable",
+    );
+    assert.equal(concreteCommandWithoutBrain.missions.length, 0, "missing CEO Brain must not create a fake mission");
+    assert.equal(concreteCommandWithoutBrain.agentRuns.length, 0, "missing CEO Brain must not dispatch fake worker runs");
+  } finally {
+    if (savedDeepSeekApiKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = savedDeepSeekApiKey;
+  }
+
+  const gmailWatchPlan = plan(
+    {
+      missionTitle: "Gmail customer complaint watch",
+      missionType: "recurring_business_watch",
+      understanding: "Every morning at 8, monitor Gmail complaints and give at most five items.",
+      ceoReply: "I will create this watch mission after Gmail authorization is ready.",
+      requiredCapabilities: ["google_workspace"],
+      deliverables: [
+        {
+          type: "watch_mission",
+          title: "Gmail complaint watch",
+          ownerVisibleResult: "One-screen complaint list with up to five items.",
+          outputFormat: "dashboard",
+          channel: "workspace",
+          recipient: "",
+          artifactId: "",
+          sourceType: "gmail",
+          watchRule: "Find complaint emails.",
+          outputLimit: 5,
+          cadence: { value: 1, unit: "day", timeOfDay: "08:00" },
+          status: "planned",
+        },
+      ],
+    },
+    "每天早上 8 点监控 Gmail 里的客户投诉，最多给我 5 条",
+  );
+  assertBlocked(gmailWatchPlan, makeData(), "SKILL_CAPABILITY_NOT_READY");
+
+  const webWatchPlan = plan(
+    {
+      missionTitle: "Price page watch",
+      missionType: "recurring_business_watch",
+      understanding: "Monitor a public pricing page for changes.",
+      ceoReply: "I will monitor the page after web access authorization is ready.",
+      requiredCapabilities: ["firecrawl_web_access"],
+      deliverables: [
+        {
+          type: "watch_mission",
+          title: "Price watch",
+          ownerVisibleResult: "A short list of price changes.",
+          outputFormat: "dashboard",
+          channel: "workspace",
+          recipient: "",
+          artifactId: "",
+          sourceType: "web",
+          watchRule: "Detect price changes.",
+          outputLimit: 5,
+          cadence: { value: 1, unit: "day", timeOfDay: "09:00" },
+          status: "planned",
+        },
+      ],
+    },
+    "监控某网页价格变化",
+  );
+  assertBlocked(webWatchPlan, makeData(), "SKILL_CAPABILITY_NOT_READY");
+
+  const emailDocumentPlan = plan(
+    {
+      missionTitle: "Watermark Word and send email",
+      missionType: "document_delivery",
+      understanding: "Add a watermark to a Word file and send it by email.",
+      ceoReply: "I will generate the watermarked document, verify it, and send it after SMTP is configured.",
+      requiredCapabilities: ["document_office"],
+      tasks: [
+        task("Code Agent", "code", "Add watermark and create the document deliverable"),
+        task("QA Agent", "qa", "Verify the document"),
+        task("CS Agent", "cs", "Send the email"),
+      ],
+      deliverables: [
+        {
+          type: "docx",
+          title: "Watermarked Word",
+          ownerVisibleResult: "A watermarked Word document sent by email.",
+          outputFormat: "docx",
+          channel: "email",
+          recipient: "customer@example.com",
+          artifactId: "",
+          sourceType: "document",
+          watchRule: "",
+          outputLimit: 0,
+          cadence: { value: 0, unit: "", timeOfDay: "" },
+          status: "planned",
+        },
+      ],
+    },
+    "把这个 Word 加水印并发给 customer@example.com",
+  );
+  assertBlocked(emailDocumentPlan, makeData(), "MISSING_SMTP_CONFIG");
+
+  const missingRecipientPlan = plan(
+    {
+      missionTitle: "Send generated PDF",
+      missionType: "document_delivery",
+      understanding: "Send a PDF but no recipient was provided.",
+      ceoReply: "I need a recipient before sending.",
+      requiredCapabilities: ["document_office"],
+      tasks: [
+        task("Code Agent", "code", "Generate the PDF"),
+        task("QA Agent", "qa", "Verify the PDF"),
+        task("CS Agent", "cs", "Send the email"),
+      ],
+      deliverables: [
+        {
+          type: "pdf",
+          title: "Generated PDF",
+          ownerVisibleResult: "PDF sent by email.",
+          outputFormat: "pdf",
+          channel: "email",
+          recipient: "",
+          artifactId: "",
+          sourceType: "document",
+          watchRule: "",
+          outputLimit: 0,
+          cadence: { value: 0, unit: "", timeOfDay: "" },
+          status: "planned",
+        },
+      ],
+    },
+    "把这个 PDF 发出去",
+  );
+  assertBlocked(missingRecipientPlan, makeData(), "MISSING_RECIPIENT");
+
+  const priceClauseData = makeData({
+    profile: {
+      integrations: {
+        azure_document_intelligence: { enabled: true, mode: "mock", apiKey: "mock-azure-doc-intel", endpoint: "https://example.test/doc-intel" },
+      },
+    },
+  });
+  const priceClausePlan = plan(
+    {
+      missionTitle: "PDF price clause extraction",
+      missionType: "document_extraction",
+      understanding: "Read the uploaded PDF, extract every price clause, and deliver a traceable Markdown report.",
+      ceoReply: "I will parse the PDF through document capabilities, extract price clauses with citations, and deliver Markdown.",
+      requiredCapabilities: ["document_office", "azure_document_intelligence"],
+      tasks: [
+        task("Code Agent", "code", "Parse the PDF and extract price clauses with citations"),
+        task("QA Agent", "qa", "Validate extraction coverage and citation traceability"),
+      ],
+      deliverables: [
+        {
+          type: "document",
+          title: "price-clauses.md",
+          ownerVisibleResult: "A Markdown report listing every extracted price clause with references.",
+          outputFormat: "markdown",
+          channel: "workspace",
+          recipient: "",
+          artifactId: "",
+          sourceType: "document_intelligence",
+          watchRule: "",
+          outputLimit: 0,
+          cadence: { value: 0, unit: "", timeOfDay: "" },
+          status: "planned",
+        },
+      ],
+    },
+    "Read this PDF, extract every price clause, and deliver Markdown.",
+  );
+  const priceClauseVerification = verifyMissionPlan(priceClausePlan, baseContext(priceClauseData, priceClausePlan.understanding), priceClauseData);
+  assert.equal(priceClauseVerification.status, "ready", "configured PDF price clause extraction plan should pass verifier");
+  for (const id of ["document_office", "azure_document_intelligence"]) {
+    assert.ok(skillIdsFromMissionPlan(priceClausePlan).includes(id), `PDF price clause extraction should require ${id}`);
+  }
+  const priceClauseMission = { id: "mission_e2e_price_clause", title: priceClausePlan.missionTitle, founderInput: priceClausePlan.understanding };
+  const priceClauseRuns = await executeMissionPlanCapabilityAdapters(priceClauseData, priceClauseMission, priceClausePlan, { mode: "mock" });
+  assert.deepEqual(
+    priceClauseRuns.map((run) => run.tool).sort(),
+    ["skill:azure_document_intelligence:execute", "skill:document_office:execute"].sort(),
+    "PDF price clause extraction E2E should execute document and Azure adapters",
+  );
+  assert.ok(priceClauseRuns.every((run) => run.status === "completed"), "PDF price clause extraction mock adapters should complete");
+  assert.ok(
+    priceClauseMission.skillExecutions.every((item) => item.plannedDeliverables?.some((deliverable) => deliverable.outputFormat === "markdown")),
+    "PDF price clause extraction should retain Markdown deliverable audit data",
+  );
+
+  const appPlan = plan(
+    {
+      missionTitle: "Reviewable mini app",
+      missionType: "app_build",
+      understanding: "Build a customer-reviewable mini app.",
+      ceoReply: "I will design, implement, validate, and prepare the handoff for the app.",
+      tasks: [
+        task("Design Agent", "design", "Design the app flow and screens"),
+        task("Code Agent", "code", "Implement the local review app"),
+        task("QA Agent", "qa", "Validate the app before launch"),
+        task("CS Agent", "cs", "Prepare handoff notes and feedback loop"),
+      ],
+      deliverables: [
+        {
+          type: "web_app",
+          title: "Reviewable mini app",
+          ownerVisibleResult: "A runnable app that appears only after Design/Code/QA/Craft finish.",
+          outputFormat: "web_app",
+          channel: "workspace",
+          recipient: "",
+          artifactId: "",
+          sourceType: "",
+          watchRule: "",
+          outputLimit: 0,
+          cadence: { value: 0, unit: "", timeOfDay: "" },
+          status: "planned",
+        },
+      ],
+    },
+    "生成一个可验收的小程序",
+  );
+  const appData = makeData();
+  const appVerification = verifyMissionPlan(appPlan, baseContext(appData, appPlan.understanding), appData);
+  assert.equal(appVerification.status, "ready", "complete app plan should pass verifier");
+  assert.ok(
+    skillIdsFromMissionPlan(appPlan).includes("webapp_testing"),
+    "complete app plan should expose Web App QA testing capability to the executor",
+  );
+  const appSkillMission = { id: "mission_app_skill_e2e", title: appPlan.missionTitle, founderInput: appPlan.understanding };
+  const appSkillRuns = await executeMissionPlanCapabilityAdapters(makeData(), appSkillMission, appPlan, { mode: "mock" });
+  assert.ok(
+    appSkillRuns.some((run) => run.tool === "skill:webapp_testing:execute" && run.status === "completed"),
+    "complete app plan should execute Web App QA testing mock adapter",
+  );
+  const appMission = runMissionPipeline(createMissionShellFromPlan("生成一个可验收的小程序", appPlan), appData);
+  const publicAppHandoffData = makeData({
+    profile: {
+      deployment: { enabled: true, host: "deploy.example.com", username: "deployer", remotePath: "/var/www/agent-delivery" },
+      integrations: {
+        cloudflare_runtime: { enabled: true, mode: "mock", apiKey: "mock-cf", accountId: "mock-account" },
+        courier_notifications: { enabled: true, mode: "mock", apiKey: "mock-courier" },
+      },
+    },
+  });
+  const publicAppHandoffPlan = plan(
+    {
+      missionTitle: "Public app customer handoff",
+      missionType: "app_creation",
+      understanding: "Build a reviewable app, publish it publicly, and send the link to customer@example.com.",
+      ceoReply: "I will coordinate Design, Code, QA, and Craft; after verification, Craft will prepare the customer notification with the public link.",
+      tasks: [
+        task("Design Agent", "design", "Design the customer app"),
+        task("Code Agent", "code", "Implement and package the customer app"),
+        task("QA Agent", "qa", "Validate the app before launch"),
+        task("CS Agent", "cs", "Notify the customer with the public link"),
+      ],
+      deliverables: [
+        {
+          type: "web_app",
+          title: "Customer review app",
+          ownerVisibleResult: "A verified public app link and customer notification plan for customer@example.com.",
+          outputFormat: "web_app",
+          channel: "public",
+          recipient: "customer@example.com",
+          artifactId: "",
+          sourceType: "",
+          watchRule: "",
+          outputLimit: 0,
+          cadence: { value: 0, unit: "", timeOfDay: "" },
+          status: "planned",
+        },
+      ],
+    },
+    "deploy public app and send the link to customer@example.com",
+  );
+  const publicAppHandoffVerification = verifyMissionPlan(
+    publicAppHandoffPlan,
+    baseContext(publicAppHandoffData, publicAppHandoffPlan.understanding),
+    publicAppHandoffData,
+  );
+  assert.equal(publicAppHandoffVerification.status, "ready", "public app handoff should pass when Cloudflare and Courier mocks are configured");
+  const publicAppHandoffIds = skillIdsFromMissionPlan(publicAppHandoffPlan);
+  for (const id of ["cloudflare_runtime", "courier_notifications", "webapp_testing"]) {
+    assert.ok(publicAppHandoffIds.includes(id), `public app handoff should infer ${id}`);
+  }
+  const publicAppHandoffMission = { id: "mission_public_app_handoff", title: publicAppHandoffPlan.missionTitle, founderInput: publicAppHandoffPlan.understanding };
+  const publicAppHandoffRuns = await executeMissionPlanCapabilityAdapters(publicAppHandoffData, publicAppHandoffMission, publicAppHandoffPlan, { mode: "mock" });
+  assert.deepEqual(
+    publicAppHandoffMission.skillExecutions.map((item) => item.skillId).sort(),
+    ["cloudflare_runtime", "courier_notifications", "webapp_testing"].sort(),
+    "public app handoff should execute deploy, notification, and browser QA skills",
+  );
+  assert.ok(publicAppHandoffRuns.every((run) => run.status === "completed"), "public app handoff mock skills should complete");
+  assert.equal(appMission.workers.map((worker) => worker.role).join(" > "), "Design Agent > Code Agent > QA Agent > CS Agent", "app delivery should keep the full worker chain");
+  assert.ok(appMission.designArtifact, "app E2E should create design artifact");
+  assert.ok(appMission.codeArtifact && !appMission.codeArtifact.document, "app E2E should create app code artifact, not a document");
+  assert.equal(appMission.qaArtifact?.deliveryValidation?.passed, false, "app E2E should block launch before Code writes real app files");
+  const appOutputDir = appMission.qaArtifact.deliveryValidation.outputDir;
+  fs.mkdirSync(appOutputDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(appOutputDir, "index.html"),
+    '<!doctype html><html><head><meta charset="utf-8"><title>Reviewable mini app</title><link rel="stylesheet" href="styles.css"></head><body><main><h1>Reviewable mini app</h1><button id="primary">Run</button><p id="result">Ready</p><script src="app.js"></script></main></body></html>',
+    "utf8",
+  );
+  fs.writeFileSync(path.join(appOutputDir, "styles.css"), "body{font-family:sans-serif}main{max-width:720px;margin:40px auto}", "utf8");
+  fs.writeFileSync(path.join(appOutputDir, "app.js"), "document.getElementById('primary').addEventListener('click',()=>{document.getElementById('result').textContent='Completed';});", "utf8");
+  fs.writeFileSync(path.join(appOutputDir, "README.md"), "# Reviewable mini app\n\nDesign, Code, QA, and Craft handoff are required before launch.\n", "utf8");
+  appData.missions.unshift(appMission);
+  const rerunMission = runMissionPipeline(appMission, appData);
+  assert.equal(rerunMission.qaArtifact?.deliveryValidation?.passed, true, "app E2E should pass QA after real app files exist");
+  assert.ok(rerunMission.csArtifact, "app E2E should create Craft/CS handoff artifact after QA passes");
+
+  const appWithoutCraftPlan = plan(
+    {
+      missionTitle: "Incomplete app plan",
+      missionType: "app_build",
+      understanding: "Build an app but forget Craft handoff.",
+      ceoReply: "I will design, implement, and validate the app.",
+      tasks: [
+        task("Design Agent", "design", "Design the app"),
+        task("Code Agent", "code", "Implement the app"),
+        task("QA Agent", "qa", "Validate the app"),
+      ],
+      deliverables: [
+        {
+          type: "web_app",
+          title: "Incomplete app",
+          ownerVisibleResult: "A runnable app.",
+          outputFormat: "web_app",
+          channel: "workspace",
+          recipient: "",
+          artifactId: "",
+          sourceType: "",
+          watchRule: "",
+          outputLimit: 0,
+          cadence: { value: 0, unit: "", timeOfDay: "" },
+          status: "planned",
+        },
+      ],
+    },
+    "生成一个可验收的小程序",
+  );
+  const appWithoutCraftVerification = verifyMissionPlan(appWithoutCraftPlan, baseContext(makeData(), appWithoutCraftPlan.understanding), makeData());
+  assert.equal(appWithoutCraftVerification.status, "needs_replan", "app plan without Craft should require replan");
+  assert.ok(
+    appWithoutCraftVerification.issues.some((issue) => issue.code === "APP_WITHOUT_CRAFT"),
+    "app plan without Craft should expose APP_WITHOUT_CRAFT",
+  );
+
+  const configuredData = makeData({
+    profile: {
+      integrations: {
+        google_workspace: { enabled: true, mode: "mock", refreshToken: "mock-refresh-token" },
+        firecrawl_web_access: { enabled: true, mode: "mock", apiKey: "mock-firecrawl-key" },
+      },
+    },
+  });
+  const readyPlan = plan(
+    {
+      missionTitle: "Gmail and price signal report",
+      missionType: "general_mission",
+      understanding: "Monitor Gmail and web price changes, then create a Markdown report.",
+      ceoReply: "I will run the connected capabilities and produce a Markdown report.",
+      requiredCapabilities: ["google_workspace", "firecrawl_web_access", "document_office"],
+      tasks: [
+        task("Code Agent", "code", "Run connectors and produce Markdown"),
+        task("QA Agent", "qa", "Validate citations and connector outputs"),
+      ],
+      deliverables: [
+        {
+          type: "markdown",
+          title: "Daily signal report",
+          ownerVisibleResult: "Markdown report with Gmail complaints and web price changes.",
+          outputFormat: "markdown",
+          channel: "workspace",
+          recipient: "",
+          artifactId: "",
+          sourceType: "gmail",
+          watchRule: "Summarize complaints and page changes.",
+          outputLimit: 5,
+          cadence: { value: 1, unit: "day", timeOfDay: "08:00" },
+          status: "planned",
+        },
+      ],
+    },
+    "读取 Gmail 和价格网页，生成 Markdown 报告",
+  );
+  const readyVerification = verifyMissionPlan(readyPlan, baseContext(configuredData, readyPlan.understanding), configuredData);
+  assert.equal(readyVerification.status, "ready", "configured mock capabilities should pass verifier");
+  const mission = { id: "mission_e2e_ready", title: readyPlan.missionTitle, founderInput: readyPlan.understanding };
+  const runs = await executeMissionPlanCapabilityAdapters(configuredData, mission, readyPlan, { mode: "mock" });
+  assert.equal(runs.length, 3, "ready E2E plan should execute three skill adapters");
+  assert.ok(runs.every((run) => run.status === "completed"), "ready E2E mock adapters should complete");
+  assert.ok(mission.skillExecutions?.length === 3, "mission should retain skill execution summaries");
+
+  const launchData = makeData({
+    profile: {
+      contactEmail: "owner@example.com",
+      deployment: { enabled: true, ready: true },
+      integrations: {
+        cloudflare_runtime: { enabled: true, mode: "mock", apiKey: "mock-cf", accountId: "mock-account" },
+        remotion_video: { enabled: true, mode: "mock" },
+        typefully_social: { enabled: true, mode: "mock", apiKey: "mock-typefully" },
+        courier_notifications: { enabled: true, mode: "mock", apiKey: "mock-courier" },
+        sentry_observability: { enabled: true, mode: "mock", apiKey: "mock-sentry", orgId: "mock-org" },
+        better_auth_identity: { enabled: true, mode: "mock" },
+        composio_external_apps: { enabled: true, mode: "mock", apiKey: "mock-composio" },
+      },
+    },
+  });
+  const launchPlan = plan(
+    {
+      missionTitle: "Product launch operating mission",
+      missionType: "product_launch",
+      understanding: "Generate a product explainer video, prepare public launch, schedule social posts, notify the owner, protect workspace permissions, and route production issues.",
+      ceoReply: "I will coordinate the launch skills, generate the owner-visible artifacts, and keep each external action auditable.",
+      requiredCapabilities: [
+        "remotion_video",
+        "cloudflare_runtime",
+        "typefully_social",
+        "courier_notifications",
+        "sentry_observability",
+        "better_auth_identity",
+        "composio_external_apps",
+      ],
+      requiredPermissions: [
+        {
+          capabilityId: "better_auth_identity",
+          permission: "integration:manage",
+          role: "owner",
+          requiresTwoFactor: false,
+          reason: "Owner authorizes launch integrations.",
+        },
+      ],
+      tasks: [
+        task("Code Agent", "code", "Generate video, deployment, identity, and external app action artifacts through registered capabilities"),
+        task("QA Agent", "qa", "Validate all launch artifacts and keep external calls auditable"),
+        task("CS Agent", "cs", "Prepare owner notification, social publishing plan, and production feedback loop"),
+      ],
+      deliverables: [
+        {
+          type: "video",
+          title: "Product explainer video",
+          ownerVisibleResult: "A product explainer video render task and artifact record.",
+          outputFormat: "mp4",
+          channel: "workspace",
+          recipient: "",
+          artifactId: "",
+          sourceType: "remotion_video",
+          watchRule: "",
+          outputLimit: 0,
+          cadence: { value: 0, unit: "", timeOfDay: "" },
+          status: "planned",
+        },
+        {
+          type: "deployment",
+          title: "Public launch package",
+          ownerVisibleResult: "A Cloudflare public launch package with worker and schedule plan.",
+          outputFormat: "deployment_plan",
+          channel: "public",
+          recipient: "",
+          artifactId: "",
+          sourceType: "cloudflare_runtime",
+          watchRule: "",
+          outputLimit: 0,
+          cadence: { value: 0, unit: "", timeOfDay: "" },
+          status: "planned",
+        },
+        {
+          type: "notification",
+          title: "Owner launch notification",
+          ownerVisibleResult: "A multi-channel launch notification plan with fallback.",
+          outputFormat: "notification_plan",
+          channel: "notification",
+          recipient: "owner",
+          artifactId: "",
+          sourceType: "courier_notifications",
+          watchRule: "",
+          outputLimit: 0,
+          cadence: { value: 0, unit: "", timeOfDay: "" },
+          status: "planned",
+        },
+        {
+          type: "social_post",
+          title: "Social launch posts",
+          ownerVisibleResult: "A social publishing plan for the launch.",
+          outputFormat: "social_plan",
+          channel: "workspace",
+          recipient: "",
+          artifactId: "",
+          sourceType: "typefully_social",
+          watchRule: "",
+          outputLimit: 0,
+          cadence: { value: 0, unit: "", timeOfDay: "" },
+          status: "planned",
+        },
+      ],
+    },
+    "生成一个产品宣传视频，准备公网发布，排程社媒，并通知我",
+  );
+  const launchVerification = verifyMissionPlan(launchPlan, baseContext(launchData, launchPlan.understanding), launchData);
+  assert.equal(launchVerification.status, "ready", "multi-skill launch MissionPlan should pass when mock capabilities are configured");
+  const launchMission = { id: "mission_e2e_launch", title: launchPlan.missionTitle, founderInput: launchPlan.understanding };
+  const launchRuns = await executeMissionPlanCapabilityAdapters(launchData, launchMission, launchPlan, { mode: "mock" });
+  assert.equal(launchRuns.length, 7, "multi-skill launch E2E should execute seven skill adapters");
+  assert.deepEqual(
+    launchMission.skillExecutions.map((item) => item.skillId).sort(),
+    [
+      "cloudflare_runtime",
+      "composio_external_apps",
+      "courier_notifications",
+      "better_auth_identity",
+      "remotion_video",
+      "sentry_observability",
+      "typefully_social",
+    ].sort(),
+    "multi-skill launch E2E should retain every launch skill execution",
+  );
+  assert.ok(launchRuns.every((run) => run.status === "completed"), "multi-skill launch mock adapters should complete");
+
+  const previousMission = {
+    id: "mission_previous_app",
+    title: "客户跟进小程序",
+    founderInput: "做一个客户跟进小程序并发给 langwang2537@gmail.com",
+    goal: "客户跟进小程序",
+    delivery: { hasApp: true, appUrl: "/outputs/mission_previous_app/index.html" },
+    codeArtifact: {
+      title: "客户跟进小程序",
+      filePlan: [{ file: "index.html" }],
+    },
+    csArtifact: {
+      emailDelivery: {
+        status: "completed",
+        recipients: ["langwang2537@gmail.com"],
+      },
+    },
+    createdAt: "2026-06-20T00:00:00.000Z",
+    updatedAt: "2026-06-20T00:00:00.000Z",
+  };
+  const followUpContext = buildCeoContextMemory(
+    "把刚才的小程序链接发给刚刚那个邮箱",
+    previousMission,
+    makeData({ missions: [previousMission] }),
+    "follow_up",
+  );
+  assert.ok(
+    followUpContext.recipients.lastKnown.includes("langwang2537@gmail.com"),
+    "context memory should resolve the previous recipient for follow-up commands",
+  );
+  assert.ok(
+    followUpContext.currentArtifacts.some((artifact) => artifact.type === "app"),
+    "context memory should expose the previous app artifact",
+  );
+
+  console.log("Skill platform E2E regression passed.");
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

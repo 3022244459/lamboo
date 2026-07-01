@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="Pinduoduo">
+  <rect width="48" height="48" rx="13" fill="#e02e24"/>
+  <path d="M14 15h20v7c0 8.6-5.4 12.4-10 15-4.6-2.6-10-6.4-10-15v-7Z" fill="#fff" opacity=".18"/>
+  <text x="24" y="31" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Arial, sans-serif" font-size="24" font-weight="900" fill="#fff">拼</text>
+</svg>

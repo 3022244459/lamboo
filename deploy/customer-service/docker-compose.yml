@@ -1,0 +1,37 @@
+services:
+  customer-service-postgres:
+    image: postgres:16
+    container_name: lamboo-customer-service-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: lamboo_customer_service
+      POSTGRES_USER: lamboo_cs
+      POSTGRES_PASSWORD: ${CUSTOMER_SERVICE_POSTGRES_PASSWORD:-lamboo_cs_dev_password}
+    ports:
+      - "${CUSTOMER_SERVICE_POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - customer_service_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lamboo_cs -d lamboo_customer_service"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  customer-service-redis:
+    image: redis:7-alpine
+    container_name: lamboo-customer-service-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${CUSTOMER_SERVICE_REDIS_PORT:-56379}:6379"
+    volumes:
+      - customer_service_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  customer_service_postgres_data:
+  customer_service_redis_data:

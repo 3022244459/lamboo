@@ -1,0 +1,16 @@
+node_modules
+npm-debug.log
+.git
+.cache
+data
+uploads
+outputs
+agent-output
+dist
+dist-desktop
+server-package-*
+*.zip
+*.log
+.env
+.env.*
+!/.env.production.example

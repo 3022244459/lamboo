@@ -1,0 +1,4 @@
+{
+  "cloudControlPlaneUrl": "https://control.your-domain.example",
+  "modelGatewayEnforcement": "strict"
+}

@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: lamboo_control_plane
+      POSTGRES_USER: lamboo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - lamboo-control-plane-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lamboo -d lamboo_control_plane"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  control-plane:
+    build:
+      context: ../..
+      dockerfile: deploy/control-plane/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ../../.env.production
+    environment:
+      DATABASE_URL: postgres://lamboo:${POSTGRES_PASSWORD}@postgres:5432/lamboo_control_plane
+      CLOUD_CONTROL_PLANE_HOST: 0.0.0.0
+      CLOUD_CONTROL_PLANE_PORT: 4180
+      CLOUD_CONTROL_PLANE_STORAGE: postgres
+    ports:
+      - "4180:4180"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  lamboo-control-plane-db:

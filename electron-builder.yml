@@ -1,0 +1,54 @@
+appId: com.lamboo.desktop
+productName: lamboo
+copyright: Copyright © 2026 lamboo
+
+directories:
+  output: dist-desktop
+  buildResources: public/assets/brand
+
+asar: false
+
+files:
+  - server.js
+  - package.json
+  - desktop/electron/**
+  - public/**
+  - packages/**
+  - cloud-control-plane/**
+  - "!data/**"
+  - "!uploads/**"
+  - "!outputs/**"
+  - "!dist-desktop/**"
+  - "!.cache/**"
+  - "!agent-output/**"
+  - "!scripts/**"
+  - "!**/*.log"
+  - "!**/.env"
+  - "!**/.env.*"
+
+extraResources:
+  - from: desktop/desktop-config.production.example.json
+    to: desktop-config.production.example.json
+
+extraMetadata:
+  main: desktop/electron/main.cjs
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: public/assets/brand/lamboo-app-icon-256.png
+  artifactName: lamboo-Setup-${version}-${arch}.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: lamboo
+  uninstallDisplayName: lamboo
+  deleteAppDataOnUninstall: false
+
+publish: null

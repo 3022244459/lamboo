@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>lamboo - Multi-Agent Collaboration System</title>
+    <meta
+      name="description"
+      content="lamboo 是面向中小企业的 AI 原生交付工作台：桌面本地 Runtime、云端模型网关、CEO Brain 与四个 Worker Agent 协同完成业务自动化。"
+    />
+    <link rel="icon" href="/assets/brand/lamboo-app-icon-design.png" type="image/png" />
+    <link rel="stylesheet" href="/site.css?v=20260626-b-site-1" />
+  </head>
+  <body>
+    <div class="site-noise" aria-hidden="true"></div>
+    <header class="site-header">
+      <a class="brand-lockup" href="#top" aria-label="lamboo 首页">
+        <img src="/assets/brand/lamboo-app-icon-design.png" alt="" />
+        <span>
+          <strong>lamboo</strong>
+          <small>Multi-Agent Collaboration System</small>
+        </span>
+      </a>
+      <nav class="main-nav" aria-label="官网导航">
+        <a href="#product">产品</a>
+        <a class="active" href="#features">能力</a>
+        <a href="#integrations">集成</a>
+        <a href="#security">安全</a>
+        <a href="#pricing">定价</a>
+      </nav>
+      <div class="header-actions">
+        <button class="plain-link" type="button" data-open-site-login>登录</button>
+        <a class="primary-link" href="/downloads/lamboo-windows-x64.exe" download>下载桌面端</a>
+      </div>
+      <button class="mobile-menu" type="button" aria-label="打开导航" data-menu-toggle>
+        <span></span><span></span><span></span>
+      </button>
+    </header>
+
+    <main id="top">
+      <section class="hero-section">
+        <div class="hero-copy">
+          <p class="eyebrow">Desktop-first AI delivery platform</p>
+          <h1>一句话，调度一个 <span class="no-break">AI 原生团队</span>。</h1>
+          <p class="hero-lead">
+            lamboo 是面向中小企业的桌面端 AI 协作系统。CEO Brain 负责理解目标并制定计划，
+            多个专业 Agent 负责执行、验证和交付，企业数据默认保留在本机。
+          </p>
+          <div class="hero-actions">
+            <a class="button button-primary" href="/downloads/lamboo-windows-x64.exe" download>下载桌面端</a>
+            <a class="button button-secondary" href="#product">了解产品</a>
+          </div>
+          <div class="trust-row" aria-label="产品关键特性">
+            <span>本地 Runtime</span>
+            <span>云端模型网关</span>
+            <span>多 Agent 协作</span>
+            <span>企业数据最小化上传</span>
+          </div>
+        </div>
+        <div class="hero-visual" aria-label="lamboo workspace">
+          <div class="workspace-showcase">
+            <img src="/assets/site/lamboo-workspace-shot.png" alt="lamboo workspace" />
+          </div>
+          <div class="floating-badge badge-left">DeepSeek / Gemini Gateway</div>
+          <div class="floating-badge badge-right">Files stay local by default</div>
+        </div>
+      </section>
+
+      <section class="logo-strip" aria-label="核心能力">
+        <span>CEO Planner</span>
+        <span>Document Intelligence</span>
+        <span>Workflow Runner</span>
+        <span>Control Plane</span>
+        <span>Enterprise Security</span>
+      </section>
+
+      <section id="product" class="section split-section">
+        <div class="section-copy">
+          <p class="eyebrow">Product shape</p>
+          <h2>把自然语言变成任务计划、执行过程和最终交付。</h2>
+          <p>
+            CEO Brain 先理解老板真正要的结果，再生成 Mission Plan。执行层只负责按计划调用能力：
+            写代码、读文档、扫邮箱、生成报告、发通知、部署应用。
+          </p>
+        </div>
+        <div class="workflow-cards">
+          <article>
+            <span>01</span>
+            <h3>一句话输入</h3>
+            <p>老板用自然语言描述目标，不需要理解节点、API 或脚本。</p>
+          </article>
+          <article>
+            <span>02</span>
+            <h3>CEO 生成计划</h3>
+            <p>识别上下文、缺失配置、应调用的 Agent 和最终老板可见结果。</p>
+          </article>
+          <article>
+            <span>03</span>
+            <h3>Worker 执行</h3>
+            <p>Design、Code、QA、Craft 依次或并行完成交付闭环。</p>
+          </article>
+          <article>
+            <span>04</span>
+            <h3>结果沉淀</h3>
+            <p>交付产物、运行记录、知识库和后续反馈回流到同一任务上下文。</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="features" class="section capability-showcase">
+        <div class="capability-heading">
+          <p class="capability-kicker"><span></span> CAPABILITIES</p>
+          <h2>覆盖文档、监控、集成、生成<br />和交付的完整能力层。</h2>
+          <p>让智能体在企业中协同落地，驱动真正的生产力跃迁。</p>
+        </div>
+        <div class="capability-grid">
+          <article class="capability-card capability-card-large">
+            <span class="capability-icon icon-blue" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 3l7 4v6c0 4-3 7-7 8-4-1-7-4-7-8V7l7-4z"/><path d="M9 12l2 2 4-5"/></svg>
+            </span>
+            <div>
+              <h3>CEO Mission Planner</h3>
+              <i></i>
+              <p>统一生成 Mission Plan，不靠固定关键词分流，按能力和上下文决定任务拆解。</p>
+              <a href="#product" aria-label="了解 CEO Mission Planner">了解更多 <span>→</span></a>
+            </div>
+          </article>
+          <article class="capability-card">
+            <span class="capability-icon icon-coral" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>
+            </span>
+            <h3>Document Intelligence</h3>
+            <i></i>
+            <p>解析 PDF、Word、Excel、图片，生成摘要、条款提取、签名、水印和引用回溯。</p>
+            <a href="#product" aria-label="了解 Document Intelligence">→</a>
+          </article>
+          <article class="capability-card">
+            <span class="capability-icon icon-green" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M5 8h6M13 8h6"/><path d="M8 5v6M16 5v6"/><path d="M7 16h10"/><path d="M12 13v6"/></svg>
+            </span>
+            <h3>Agent Workflow</h3>
+            <i></i>
+            <p>Design 设计体验，Code 实现工具，QA 自动验收，Craft 负责通知和反馈回流。</p>
+            <a href="#product" aria-label="了解 Agent Workflow">→</a>
+          </article>
+          <article class="capability-card">
+            <span class="capability-icon icon-purple" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M4 5h16v10H4z"/><path d="M8 19h8M12 15v4"/><path d="M7 8h4M7 11h7"/></svg>
+            </span>
+            <h3>Hybrid Runtime</h3>
+            <i></i>
+            <p>桌面端保存文件、数据源和产物，云端只处理账号、套餐、额度和模型请求。</p>
+            <a href="#security" aria-label="了解 Hybrid Runtime">→</a>
+          </article>
+          <article class="capability-card">
+            <span class="capability-icon icon-orange" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M8 8h8v8H8z"/><path d="M4 12h4M16 12h4M12 4v4M12 16v4"/><path d="M5 5l3 3M19 5l-3 3M5 19l3-3M19 19l-3-3"/></svg>
+            </span>
+            <h3>Skill Registry</h3>
+            <i></i>
+            <p>Gmail、Drive、Sheets、网页抓取、视频生成、部署、通知等能力统一注册。</p>
+            <a href="#integrations" aria-label="了解 Skill Registry">→</a>
+          </article>
+          <article class="capability-card">
+            <span class="capability-icon icon-dark" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="M4 10h16"/><path d="M8 14h2M13 14h3"/></svg>
+            </span>
+            <h3>Business Control Plane</h3>
+            <i></i>
+            <p>运营后台管理用户、套餐、订单、token 用量、设备绑定、风控和模型成本。</p>
+            <a href="#pricing" aria-label="了解 Business Control Plane">→</a>
+          </article>
+        </div>
+      </section>
+
+      <section id="integrations" class="section integration-section">
+        <div class="section-copy">
+          <p class="eyebrow">Integrations</p>
+          <h2>连接老板已经在用的数据源，而不是让老板迁移工作方式。</h2>
+          <p>
+            邮箱、表格、CRM、网页、Webhook、企业文档都可以成为 Agent 的输入。
+            未授权时显示“需授权”，不会假装已经运行成功。
+          </p>
+        </div>
+        <div class="integration-grid">
+          <span><img src="/assets/site/integrations/gmail.svg" alt="" />Gmail</span>
+          <span><img src="/assets/site/integrations/google-drive.svg" alt="" />Google Drive</span>
+          <span><img src="/assets/site/integrations/google-sheets.svg" alt="" />Google Sheets</span>
+          <span><img src="/assets/site/integrations/webhook.svg" alt="" />Webhook</span>
+          <span><img src="/assets/site/integrations/firecrawl.svg" alt="" />Firecrawl</span>
+          <span><img src="/assets/site/integrations/cloudflare.svg" alt="" />Cloudflare</span>
+          <span><img src="/assets/site/integrations/courier.svg" alt="" />Courier</span>
+          <span><img src="/assets/site/integrations/sentry.svg" alt="" />Sentry</span>
+          <span><img src="/assets/site/integrations/remotion.svg" alt="" />Remotion</span>
+          <span><img src="/assets/site/integrations/typefully.svg" alt="" />Typefully</span>
+          <span><img src="/assets/site/integrations/douyin.svg" alt="" />Douyin Data</span>
+          <span><img src="/assets/site/integrations/local-files.svg" alt="" />Local Files</span>
+        </div>
+      </section>
+
+      <section class="section cinematic-section">
+        <div class="cinematic-panel">
+          <img src="/assets/site/lamboo-atmosphere-panels.png" alt="lamboo intelligent workflow" />
+        </div>
+      </section>
+
+      <section id="security" class="section security-section">
+        <div class="security-card">
+          <div>
+            <p class="eyebrow">Security model</p>
+            <h2>
+              <span>企业敏感数据</span>
+              <span>默认留在本机，</span>
+              <span>只把必要上下文</span>
+              <span>交给模型。</span>
+            </h2>
+          </div>
+          <div class="security-list">
+            <p><b>本地保存：</b>上传文件、邮箱附件、知识库、向量索引、企业后台授权和交付产物。</p>
+            <p><b>云端处理：</b>登录、套餐、token 扣减、支付、模型网关、版本更新和审计。</p>
+            <p><b>企业增强：</b>支持 BYOK、私有模型网关、私有部署和企业服务器运行。</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="pricing" class="section">
+        <div class="section-heading centered">
+          <p class="eyebrow">Pricing</p>
+          <h2>从个人试用到企业增强安全模式。</h2>
+          <p>先做主动续费月卡，后续再接入自动续费和企业采购流程。</p>
+        </div>
+        <div class="pricing-grid">
+          <article>
+            <span class="plan-tag">Free</span>
+            <h3>免费体验</h3>
+            <strong>¥0<span>/月</span></strong>
+            <ul>
+              <li>少量 Token</li>
+              <li>基础聊天和文档摘要</li>
+              <li>本地文件处理</li>
+            </ul>
+            <a href="/" class="button button-secondary">立即体验</a>
+          </article>
+          <article>
+            <span class="plan-tag">Plus</span>
+            <h3>个人轻量</h3>
+            <strong>¥29<span>/月</span></strong>
+            <ul>
+              <li>更多 Token 额度</li>
+              <li>PDF / Word / Excel 处理</li>
+              <li>邮件发送和基础工作流</li>
+            </ul>
+            <a href="/" class="button button-secondary">升级 Plus</a>
+          </article>
+          <article class="featured-plan">
+            <span class="plan-tag">Pro</span>
+            <h3>主力套餐</h3>
+            <strong>¥79<span>/月</span></strong>
+            <ul>
+              <li>长期监控任务</li>
+              <li>外部数据源连接器</li>
+              <li>小程序、报告、视频生成</li>
+            </ul>
+            <a href="/" class="button button-primary">升级 Pro</a>
+          </article>
+          <article>
+            <span class="plan-tag">Business</span>
+            <h3>团队业务</h3>
+            <strong>¥199<span>/月</span></strong>
+            <ul>
+              <li>团队账号和更高额度</li>
+              <li>审计日志和本地连接器</li>
+              <li>企业知识库</li>
+            </ul>
+            <a href="/" class="button button-secondary">联系开通</a>
+          </article>
+        </div>
+      </section>
+
+      <section class="section final-cta">
+        <img src="/assets/brand/lamboo-logo-design.png" alt="lamboo" />
+        <h2>把一个人的公司，升级成可持续运转的 AI 团队。</h2>
+        <p>先从桌面工作台开始，逐步接入支付、模型网关、企业安全和自动化交付闭环。</p>
+        <div>
+          <a class="button button-primary" href="/downloads/lamboo-windows-x64.exe" download>下载桌面端</a>
+          <a class="button button-secondary" href="#security">了解安全模式</a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div>
+        <img src="/assets/brand/lamboo-app-icon-design.png" alt="" />
+        <span>lamboo</span>
+      </div>
+      <p>Multi-Agent Collaboration System for AI-native SMB delivery.</p>
+      <nav>
+        <a href="#product">产品</a>
+        <a href="#integrations">集成</a>
+        <a href="#pricing">定价</a>
+        <a href="#security">安全</a>
+      </nav>
+    </footer>
+
+    <script src="/site.js?v=20260626-b-site-1"></script>
+  </body>
+</html>

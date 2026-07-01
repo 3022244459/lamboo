@@ -1,0 +1,642 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI 原生交付工作台 - 三套排版视觉稿</title>
+    <style>
+      :root {
+        --ink: #151515;
+        --paper: #fffcef;
+        --paper-deep: #fff3b2;
+        --mint: #6ee7bc;
+        --mint-soft: #c9ffe8;
+        --pink: #ff547f;
+        --pink-soft: #ffd4df;
+        --blue: #9fe2ff;
+        --blue-soft: #d8f5ff;
+        --yellow: #fff06a;
+        --muted: #645f52;
+        --shadow: 5px 6px 0 var(--ink);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background:
+          radial-gradient(#ddcf94 1.2px, transparent 1.2px),
+          #fff9dc;
+        background-size: 14px 14px;
+        color: var(--ink);
+        font-family: Arial, "Microsoft YaHei", sans-serif;
+        font-weight: 850;
+      }
+
+      .page {
+        display: grid;
+        gap: 18px;
+        padding: 18px;
+      }
+
+      .brief {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 16px;
+        align-items: center;
+        padding: 16px 20px;
+        border: 3px solid var(--ink);
+        border-radius: 12px;
+        background: var(--paper);
+        box-shadow: var(--shadow);
+      }
+
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+
+      h1 {
+        display: inline;
+        width: fit-content;
+        padding: 0 10px;
+        background: var(--yellow);
+        font-size: clamp(28px, 3.4vw, 54px);
+        line-height: 1;
+      }
+
+      .brief p {
+        margin-top: 10px;
+        color: var(--muted);
+        line-height: 1.45;
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        min-height: 28px;
+        padding: 0 10px;
+        border: 2px solid var(--ink);
+        border-radius: 999px;
+        background: var(--mint);
+        box-shadow: 2px 3px 0 var(--ink);
+        font-size: 12px;
+        font-weight: 950;
+        white-space: nowrap;
+      }
+
+      .option-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 18px;
+      }
+
+      .option {
+        display: grid;
+        grid-template-rows: auto auto minmax(0, 1fr) auto;
+        gap: 12px;
+        min-height: 760px;
+        padding: 14px;
+        border: 3px solid var(--ink);
+        border-radius: 12px;
+        background: var(--paper);
+        box-shadow: var(--shadow);
+      }
+
+      .option-head {
+        display: grid;
+        gap: 8px;
+      }
+
+      .option-head h2 {
+        display: inline;
+        width: fit-content;
+        padding: 0 8px;
+        background: var(--yellow);
+        font-size: 24px;
+        line-height: 1.08;
+      }
+
+      .option-head p {
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      .chrome {
+        display: grid;
+        height: 520px;
+        min-height: 0;
+        overflow: hidden;
+        border: 3px solid var(--ink);
+        border-radius: 10px;
+        background:
+          radial-gradient(#ddcf94 1px, transparent 1px),
+          #fffdf2;
+        background-size: 12px 12px;
+      }
+
+      .top {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: center;
+        padding: 8px;
+        border-bottom: 3px solid var(--ink);
+        background: var(--paper-deep);
+      }
+
+      .top strong {
+        overflow: hidden;
+        font-size: 16px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .btn {
+        display: inline-grid;
+        min-height: 30px;
+        place-items: center;
+        padding: 0 10px;
+        border: 2px solid var(--ink);
+        border-radius: 8px;
+        background: #fff;
+        box-shadow: 2px 3px 0 var(--ink);
+        font-size: 12px;
+        font-weight: 950;
+      }
+
+      .btn.primary {
+        background: var(--pink);
+        color: #fff;
+      }
+
+      .mini-nav {
+        display: grid;
+        gap: 8px;
+        padding: 8px;
+        border-right: 3px solid var(--ink);
+        background: #fffdf4;
+      }
+
+      .nav-pill {
+        min-height: 34px;
+        padding: 7px 8px;
+        border: 2px solid var(--ink);
+        border-radius: 8px;
+        background: #fff;
+        box-shadow: 2px 3px 0 var(--ink);
+        font-size: 12px;
+      }
+
+      .nav-pill.active {
+        background: var(--yellow);
+      }
+
+      .panel {
+        min-width: 0;
+        min-height: 0;
+        padding: 10px;
+        overflow: hidden;
+        border: 2px solid var(--ink);
+        border-radius: 9px;
+        background: rgba(255, 255, 255, 0.86);
+        box-shadow: 3px 4px 0 var(--ink);
+      }
+
+      .panel h3 {
+        display: inline;
+        padding: 0 5px;
+        background: var(--yellow);
+        font-size: 15px;
+      }
+
+      .panel p,
+      .panel li {
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.42;
+      }
+
+      .strip {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+      }
+
+      .chip {
+        padding: 3px 7px;
+        border: 2px solid var(--ink);
+        border-radius: 999px;
+        background: #fff;
+        font-size: 11px;
+      }
+
+      .node {
+        display: grid;
+        gap: 6px;
+        padding: 9px;
+        border: 2px solid var(--ink);
+        border-radius: 9px;
+        background: var(--mint-soft);
+        box-shadow: 3px 4px 0 var(--ink);
+        font-size: 12px;
+      }
+
+      .node.ceo {
+        background: var(--yellow);
+      }
+
+      .node.code {
+        background: var(--blue-soft);
+      }
+
+      .node.cs {
+        background: var(--pink-soft);
+      }
+
+      .node small {
+        color: var(--muted);
+        line-height: 1.35;
+      }
+
+      .line {
+        height: 4px;
+        border-radius: 999px;
+        background: repeating-linear-gradient(90deg, var(--mint) 0 14px, transparent 14px 22px);
+      }
+
+      .notes {
+        display: grid;
+        gap: 8px;
+      }
+
+      .notes div {
+        padding: 9px;
+        border: 2px dashed var(--ink);
+        border-radius: 9px;
+        background: rgba(255, 255, 255, 0.72);
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.45;
+      }
+
+      .layout-a .chrome {
+        grid-template-rows: auto minmax(0, 1fr);
+      }
+
+      .a-body {
+        display: grid;
+        grid-template-columns: 76px minmax(0, 1fr) 150px;
+        min-height: 0;
+      }
+
+      .canvas {
+        position: relative;
+        overflow: hidden;
+        padding: 18px;
+      }
+
+      .canvas .node {
+        position: absolute;
+        width: 118px;
+      }
+
+      .canvas .ceo {
+        top: 24px;
+        left: calc(50% - 59px);
+      }
+
+      .canvas .design {
+        bottom: 74px;
+        left: 30px;
+      }
+
+      .canvas .code {
+        bottom: 38px;
+        left: calc(50% - 58px);
+      }
+
+      .canvas .qa {
+        right: 30px;
+        bottom: 74px;
+      }
+
+      .canvas .wire {
+        position: absolute;
+        inset: 104px 72px 150px;
+        border: 3px dashed var(--mint);
+        border-top: 0;
+        border-radius: 0 0 80px 80px;
+      }
+
+      .right-inspector {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr) auto;
+        gap: 8px;
+        padding: 8px;
+        border-left: 3px solid var(--ink);
+        background: #fffdf4;
+      }
+
+      .queue {
+        display: grid;
+        align-content: start;
+        gap: 7px;
+        overflow: hidden;
+      }
+
+      .input-box {
+        min-height: 74px;
+        padding: 8px;
+        border: 2px solid var(--ink);
+        border-radius: 8px;
+        background: #fff;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .layout-b .chrome {
+        grid-template-rows: auto minmax(0, 1fr);
+      }
+
+      .b-body {
+        display: grid;
+        grid-template-columns: 72px minmax(0, 0.54fr) minmax(0, 0.46fr);
+        min-height: 0;
+      }
+
+      .planner-column,
+      .artifact-column {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+        gap: 8px;
+        min-height: 0;
+        padding: 8px;
+        overflow: hidden;
+      }
+
+      .task-list,
+      .asset-list {
+        display: grid;
+        align-content: start;
+        gap: 8px;
+        min-height: 0;
+        overflow: hidden;
+      }
+
+      .layout-c .chrome {
+        grid-template-rows: auto minmax(0, 1fr) auto;
+      }
+
+      .c-body {
+        display: grid;
+        grid-template-columns: 72px minmax(0, 1fr) 158px;
+        min-height: 0;
+      }
+
+      .report-center {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+        gap: 10px;
+        padding: 10px;
+      }
+
+      .metric-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .metric {
+        padding: 8px;
+        border: 2px solid var(--ink);
+        border-radius: 8px;
+        background: var(--mint-soft);
+        box-shadow: 2px 3px 0 var(--ink);
+      }
+
+      .metric strong {
+        display: block;
+        font-size: 22px;
+      }
+
+      .risk-list {
+        display: grid;
+        gap: 8px;
+      }
+
+      .risk {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: center;
+        padding: 8px;
+        border: 2px solid var(--ink);
+        border-radius: 8px;
+        background: #fff;
+      }
+
+      .bottom-command {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        gap: 8px;
+        padding: 8px;
+        border-top: 3px solid var(--ink);
+        background: #fffdf4;
+      }
+
+      .option-footer {
+        display: grid;
+        gap: 8px;
+        padding-top: 2px;
+      }
+
+      .choose {
+        padding: 10px;
+        border: 2px dashed var(--ink);
+        border-radius: 9px;
+        background: rgba(255, 255, 255, 0.7);
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      @media (max-width: 1180px) {
+        .option-grid {
+          grid-template-columns: 1fr;
+        }
+
+        .option {
+          min-height: auto;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="page">
+      <section class="brief">
+        <div>
+          <h1>三套工作台排版视觉稿</h1>
+          <p>视觉风格保持当前手绘粗描边、点阵纸张、彩色标签；差异只在信息架构和工作流排版。选定一套后再实施到真实页面。</p>
+        </div>
+        <span class="badge">Product Design Options</span>
+      </section>
+
+      <section class="option-grid">
+        <article class="option layout-a">
+          <div class="option-head">
+            <span class="badge">方案 A</span>
+            <h2>n8n Canvas Ops</h2>
+            <p>最像 n8n：中间是主画布，右侧是队列和输入，交付物浮在画布旁。适合强调“CEO 派发员工”的产品心智。</p>
+          </div>
+          <div class="chrome">
+            <div class="top">
+              <strong>AI 原生交付工作台 / 当前 Mission</strong>
+              <span class="btn">操作手册</span>
+            </div>
+            <div class="a-body">
+              <nav class="mini-nav">
+                <span class="nav-pill active">CEO</span>
+                <span class="nav-pill">Runs</span>
+                <span class="nav-pill">Ship</span>
+                <span class="nav-pill">Data</span>
+              </nav>
+              <section class="canvas">
+                <div class="wire"></div>
+                <div class="node ceo"><b>CEO</b><small>理解目标，生成 Mission Plan</small></div>
+                <div class="node design"><b>Design</b><small>一屏清单 / 原型</small></div>
+                <div class="node code"><b>Code</b><small>脚本 / 应用 / PDF</small></div>
+                <div class="node qa"><b>QA</b><small>验收 / 误报漏报</small></div>
+                <div class="panel" style="position:absolute; right:22px; top:92px; width:132px;">
+                  <h3>交付物</h3>
+                  <div class="strip"><span class="chip">打开 PDF</span><span class="chip">查看清单</span></div>
+                </div>
+              </section>
+              <aside class="right-inspector">
+                <div class="panel">
+                  <h3>CEO 理解</h3>
+                  <p>每天 08:00 看抖音商户异常，最多 5 条。</p>
+                </div>
+                <div class="queue">
+                  <div class="node design"><b>Design</b><small>done</small></div>
+                  <div class="node code"><b>Code</b><small>running</small></div>
+                  <div class="node"><b>QA</b><small>waiting</small></div>
+                  <div class="node cs"><b>Craft</b><small>waiting</small></div>
+                </div>
+                <div class="input-box">输入后续需求：把刚才的清单发给老板邮箱...</div>
+              </aside>
+            </div>
+          </div>
+          <div class="option-footer">
+            <div class="choose">优点：画布叙事最强，最像“AI 公司在运转”。缺点：知识库/交付产物这类表格页需要另外做列表视图。</div>
+          </div>
+        </article>
+
+        <article class="option layout-b">
+          <div class="option-head">
+            <span class="badge">方案 B</span>
+            <h2>Split Mission Desk</h2>
+            <p>左边是 CEO Mission Plan 和员工任务，右边是交付产物和验收。更像专业 SaaS 操作台，信息密度最高。</p>
+          </div>
+          <div class="chrome">
+            <div class="top">
+              <strong>Mission Desk / 计划、执行、交付并排</strong>
+              <span class="btn primary">派发跟进</span>
+            </div>
+            <div class="b-body">
+              <nav class="mini-nav">
+                <span class="nav-pill active">CEO</span>
+                <span class="nav-pill">Ship</span>
+                <span class="nav-pill">KB</span>
+                <span class="nav-pill">Me</span>
+              </nav>
+              <section class="planner-column">
+                <div class="panel">
+                  <h3>CEO Mission Plan</h3>
+                  <p>理解、回复、原始需求压成一个可展开摘要，不再占满首屏。</p>
+                  <div class="strip"><span class="chip">recurring_watch</span><span class="chip">needs_config</span></div>
+                </div>
+                <div class="task-list">
+                  <div class="node ceo"><b>CEO</b><small>确定目标与缺失配置</small></div>
+                  <div class="line"></div>
+                  <div class="node design"><b>Design</b><small>老板一屏报告结构</small></div>
+                  <div class="node code"><b>Code</b><small>连接器与数据归一化</small></div>
+                  <div class="node"><b>QA</b><small>历史数据回放验收</small></div>
+                  <div class="node cs"><b>Craft</b><small>定时扫描和邮件发送</small></div>
+                </div>
+              </section>
+              <section class="artifact-column">
+                <div class="panel">
+                  <h3>Owner Visible Result</h3>
+                  <p>老板最终只看到：每日 08:00 一屏异常清单。</p>
+                </div>
+                <div class="asset-list">
+                  <div class="panel"><h3>交付产物</h3><p>打开 PDF / 启动应用 / 查看监控报告都在这里。</p></div>
+                  <div class="panel"><h3>验收状态</h3><p>QA 通过、缺配置、发送失败都在同一区域展示。</p></div>
+                  <div class="panel"><h3>知识沉淀</h3><p>人工处理和复用答案作为关联资产。</p></div>
+                </div>
+              </section>
+            </div>
+          </div>
+          <div class="option-footer">
+            <div class="choose">优点：最解决你说的“列表模式反复滚动”和“交付产物看不全”。缺点：卡通画布存在感会弱一点。</div>
+          </div>
+        </article>
+
+        <article class="option layout-c">
+          <div class="option-head">
+            <span class="badge">方案 C</span>
+            <h2>Boss One-Screen Console</h2>
+            <p>老板优先：中间直接显示老板每天看的结果，Agent 工作流退到侧边。适合以后卖给中小企业老板。</p>
+          </div>
+          <div class="chrome">
+            <div class="top">
+              <strong>老板一屏监控台 / 抖音商户异常清单</strong>
+              <span class="btn">导出</span>
+            </div>
+            <div class="c-body">
+              <nav class="mini-nav">
+                <span class="nav-pill active">Watch</span>
+                <span class="nav-pill">CEO</span>
+                <span class="nav-pill">Ship</span>
+                <span class="nav-pill">Data</span>
+              </nav>
+              <section class="report-center">
+                <div class="metric-grid">
+                  <div class="metric"><span>高风险</span><strong>5</strong></div>
+                  <div class="metric"><span>退款率</span><strong>↑18%</strong></div>
+                  <div class="metric"><span>未跟进</span><strong>12</strong></div>
+                </div>
+                <div class="risk-list">
+                  <div class="risk"><span class="badge">high</span><b>退款率异常上升</b><span>08:00</span></div>
+                  <div class="risk"><span class="badge">high</span><b>新增差评集中</b><span>08:00</span></div>
+                  <div class="risk"><span class="badge">warn</span><b>线索 24 小时未跟进</b><span>08:00</span></div>
+                  <div class="risk"><span class="badge">warn</span><b>成交连续下降</b><span>08:00</span></div>
+                </div>
+              </section>
+              <aside class="right-inspector">
+                <div class="panel"><h3>CEO</h3><p>已设置长期监控任务，缺抖音授权时先阻止执行。</p></div>
+                <div class="node cs"><b>Craft</b><small>负责每日扫描和发送</small></div>
+                <div class="node"><b>QA</b><small>验证误报漏报</small></div>
+              </aside>
+            </div>
+            <div class="bottom-command">
+              <div class="input-box" style="min-height:34px;">继续输入：把这份报告发给刚刚那个邮箱</div>
+              <span class="btn">预览计划</span>
+              <span class="btn primary">执行</span>
+            </div>
+          </div>
+          <div class="option-footer">
+            <div class="choose">优点：最贴近“老板一句话，最后只看结果”。缺点：作为开发工作台时，Worker 过程需要点击展开看。</div>
+          </div>
+        </article>
+      </section>
+    </main>
+  </body>
+</html>

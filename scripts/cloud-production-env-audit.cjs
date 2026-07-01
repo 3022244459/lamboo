@@ -1,0 +1,115 @@
+const fs = require("node:fs");
+const path = require("node:path");
+
+const { assertProductionCloudConfig } = require("../cloud-control-plane/storage");
+
+const root = path.resolve(__dirname, "..");
+const envPath = path.resolve(root, process.argv.find((arg) => arg.startsWith("--env="))?.slice("--env=".length) || ".env.production");
+
+function parseEnvFile(filePath) {
+  if (!fs.existsSync(filePath)) {
+    const error = new Error(`Production env file not found: ${filePath}`);
+    error.code = "ENV_FILE_MISSING";
+    throw error;
+  }
+  const env = {};
+  for (const rawLine of fs.readFileSync(filePath, "utf8").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const index = line.indexOf("=");
+    if (index <= 0) continue;
+    const key = line.slice(0, index).trim();
+    let value = line.slice(index + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    env[key] = value;
+  }
+  return env;
+}
+
+function isPlaceholder(value) {
+  return /change-me|replace-with|your-domain|example\.com|example\.test|localhost|127\.0\.0\.1/i.test(String(value || ""));
+}
+
+function redacted(value) {
+  const text = String(value || "");
+  if (!text) return "";
+  if (text.length <= 8) return "***";
+  return `${text.slice(0, 4)}...${text.slice(-4)}`;
+}
+
+function main() {
+  const env = { ...parseEnvFile(envPath) };
+  const issues = [];
+
+  try {
+    assertProductionCloudConfig(env);
+  } catch (error) {
+    if (error.details?.missing?.length) {
+      for (const item of error.details.missing) issues.push({ severity: "error", code: "missing_required_config", target: item });
+    }
+    if (error.details?.weak?.length) {
+      for (const item of error.details.weak) issues.push({ severity: "error", code: "weak_config", target: item });
+    }
+  }
+
+  for (const key of [
+    "DATABASE_URL",
+    "CLOUD_CONTROL_PLANE_CORS_ORIGIN",
+    "ADMIN_TOKEN",
+    "CLOUD_ADMIN_TOKEN",
+    "APP_AUTH_SECRET",
+    "CLOUD_CONTROL_PLANE_SECRET",
+    "CLOUD_SMTP_HOST",
+    "CLOUD_SMTP_USERNAME",
+    "CLOUD_SMTP_PASSWORD",
+    "CLOUD_AUTH_EMAIL_FROM",
+    "DEEPSEEK_API_KEY",
+    "ALIPAY_APP_ID",
+    "ALIPAY_PRIVATE_KEY",
+    "ALIPAY_PUBLIC_KEY",
+    "ALIPAY_NOTIFY_URL",
+    "WECHAT_PAY_NOTIFY_URL",
+  ]) {
+    if (env[key] && isPlaceholder(env[key])) issues.push({ severity: "error", code: "placeholder_value", target: key });
+  }
+
+  for (const key of ["CLOUD_CONTROL_PLANE_CORS_ORIGIN", "ALIPAY_NOTIFY_URL", "WECHAT_PAY_NOTIFY_URL"]) {
+    if (env[key] && !String(env[key]).startsWith("https://")) {
+      issues.push({ severity: "error", code: "https_required", target: key });
+    }
+  }
+
+  if (env.CLOUD_AUTH_RETURN_CODE !== "0") {
+    issues.push({ severity: "error", code: "dev_otp_return_must_be_disabled", target: "CLOUD_AUTH_RETURN_CODE" });
+  }
+  if (env.CLOUD_CONTROL_PLANE_STORAGE !== "postgres") {
+    issues.push({ severity: "error", code: "postgres_required", target: "CLOUD_CONTROL_PLANE_STORAGE" });
+  }
+
+  const summary = {
+    ok: issues.length === 0,
+    envFile: envPath,
+    service: {
+      nodeEnv: env.NODE_ENV,
+      host: env.CLOUD_CONTROL_PLANE_HOST,
+      port: env.CLOUD_CONTROL_PLANE_PORT,
+      storage: env.CLOUD_CONTROL_PLANE_STORAGE,
+      corsOrigin: env.CLOUD_CONTROL_PLANE_CORS_ORIGIN,
+      billingProvider: env.BILLING_PROVIDER || "alipay",
+      modelProvider: env.MODEL_GATEWAY_PROVIDER || "deepseek",
+    },
+    secrets: {
+      adminToken: redacted(env.CLOUD_ADMIN_TOKEN || env.ADMIN_TOKEN),
+      authSecret: redacted(env.APP_AUTH_SECRET || env.CLOUD_CONTROL_PLANE_SECRET),
+      modelKey: redacted(env.DEEPSEEK_API_KEY || env.OPENAI_API_KEY || env.GEMINI_API_KEY),
+    },
+    issues,
+  };
+
+  console.log(JSON.stringify(summary, null, 2));
+  if (!summary.ok) process.exit(1);
+}
+
+main();

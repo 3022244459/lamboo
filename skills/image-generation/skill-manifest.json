@@ -1,0 +1,50 @@
+{
+  "id": "image_generation",
+  "name": "Image Generation",
+  "provider": "pollinations/free-dev + local-svg-fallback",
+  "category": "media",
+  "owner": "Code Agent",
+  "ownedBy": ["Design Agent", "Code Agent", "QA Agent"],
+  "capabilities": [
+    "image generation",
+    "visual asset generation",
+    "raster image generation",
+    "cartoon icon generation",
+    "prompt to image",
+    "png output",
+    "svg output"
+  ],
+  "deliverableTypes": ["image", "png", "jpg", "jpeg", "svg", "icon", "visual_asset"],
+  "configSchema": [
+    "No key is required for free-dev Pollinations mode.",
+    "Production deployments may switch to Cloudflare Workers AI, Replicate, Stability, OpenAI Images, or local ComfyUI by changing this skill adapter."
+  ],
+  "requiresConfig": false,
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "external_free_provider",
+  "runtime": {
+    "defaultMode": "real",
+    "network": true,
+    "artifactFormats": ["png", "svg"]
+  },
+  "actions": {
+    "testConnection": "skill:test",
+    "execute": "skill:execute",
+    "validate": "skill:validate"
+  },
+  "inputSchema": {
+    "prompt": "Text prompt for the visual asset.",
+    "width": "Optional image width.",
+    "height": "Optional image height.",
+    "format": "png or svg."
+  },
+  "outputSchema": {
+    "artifactPath": "Local output path for generated file.",
+    "format": "Generated file format.",
+    "prompt": "Prompt used for generation."
+  },
+  "smokeTest": {
+    "mode": "mock",
+    "prompt": "A friendly teacup cartoon icon, white background"
+  }
+}
