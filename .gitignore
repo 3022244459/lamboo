@@ -21,6 +21,7 @@ agent-output/
 /admin-*.png
 /qa-*.png
 /tmp-*.png
+data/audit-fixtures/
 data/uploads/
 data/published/
 data/skill-artifacts/
