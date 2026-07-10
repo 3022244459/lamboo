@@ -84,6 +84,15 @@ async function main() {
   assert(risky.status === 201, "high-risk inbound should be accepted");
   assert(["human_handoff", "ticket"].includes(risky.body.result?.decision?.action), "high-risk message must not auto-send");
   assert(risky.body.result?.ticket, "high-risk message should create a ticket");
+  const riskyTicketTitle = String(risky.body.result.ticket.title || "");
+  assert(/^客服介入：/.test(riskyTicketTitle), "high-risk ticket title should use the human handoff title");
+  assert(
+    !riskyTicketTitle.includes("�") &&
+      !riskyTicketTitle.includes("瀹㈡湇") &&
+      !riskyTicketTitle.includes("楂橀") &&
+      !riskyTicketTitle.includes("String(message"),
+    "high-risk ticket title must not leak mojibake or template text",
+  );
   const guardedReply = (risky.body.result?.messages || []).find((message) => message.role === "agent" && message.source === "ai_guarded_handoff");
   assert(guardedReply?.text, "high-risk handoff should still show a visible AI guarded reply");
   assert(/人工|核查|订单|凭证|处理方案/.test(guardedReply.text), "guarded reply should calm the customer and explain human follow-up");

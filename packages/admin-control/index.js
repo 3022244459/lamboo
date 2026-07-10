@@ -203,6 +203,7 @@ function inferAccountId(payload = {}) {
 function ensureAdminControl(data = {}) {
   data.adminControl = data.adminControl || {};
   data.adminControl.users = Array.isArray(data.adminControl.users) ? data.adminControl.users : [];
+  data.adminControl.subscriptions = Array.isArray(data.adminControl.subscriptions) ? data.adminControl.subscriptions : [];
   data.adminControl.plans = Array.isArray(data.adminControl.plans) ? data.adminControl.plans : [];
   data.adminControl.auditEvents = Array.isArray(data.adminControl.auditEvents) ? data.adminControl.auditEvents : [];
   data.adminControl.tokenGrants = Array.isArray(data.adminControl.tokenGrants) ? data.adminControl.tokenGrants : [];

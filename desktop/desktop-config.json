@@ -1,0 +1,4 @@
+{
+  "cloudControlPlaneUrl": "https://api.lamboo.work",
+  "modelGatewayEnforcement": "strict"
+}

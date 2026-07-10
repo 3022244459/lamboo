@@ -170,6 +170,15 @@ function planFor(planId = "") {
   return SUBSCRIPTION_PLANS[key] || SUBSCRIPTION_PLANS.free;
 }
 
+function positiveNumberOrFallback(values = [], fallback = 0) {
+  for (const value of values) {
+    const number = Number(value);
+    if (Number.isFinite(number) && number > 0) return number;
+  }
+  const fallbackNumber = Number(fallback);
+  return Number.isFinite(fallbackNumber) && fallbackNumber > 0 ? fallbackNumber : 0;
+}
+
 function cloudPlanFor(data = {}, planId = "") {
   const cloud = ensureCloudData(data);
   const base = planFor(planId);
@@ -356,6 +365,10 @@ function verifyLoginCode(data = {}, payload = {}, options = {}) {
     workspaceName: user.workspaceName,
     sessionHash: verified.sessionHash,
     loginMethod: "email_otp",
+    plan: user.data?.accountControl?.subscription?.plan || "free",
+    monthlyTokens: positiveNumberOrFallback([
+      user.data?.accountControl?.subscription?.monthlyTokens,
+    ], planFor(user.data?.accountControl?.subscription?.plan || "free").monthlyTokens),
   }, options);
   user.status = user.status === "banned" ? "banned" : "active";
   user.updatedAt = nowIso();
@@ -562,7 +575,9 @@ function preflightModelGateway(data = {}, headers = {}, payload = {}, options = 
     blockers.push(issue.code);
   }
   if (blockers.length) {
-    const error = new Error("Cloud model gateway preflight blocked");
+    const error = new Error(blockers.includes("TOKEN_QUOTA_EXHAUSTED")
+      ? "当前套餐 Token 额度不足，升级或补充额度后才能继续调用模型。"
+      : "模型调用被账号、设备或套餐策略拦截。");
     error.statusCode = blockers.includes("TOKEN_QUOTA_EXHAUSTED") ? 402 : 403;
     error.code = "MODEL_GATEWAY_PREFLIGHT_BLOCKED";
     error.details = {
@@ -867,7 +882,7 @@ function aggregateAdminData(data = {}) {
           plan: subscription.plan || "free",
           planLabel: subscription.label || planFor(subscription.plan).label,
           subscriptionStatus: subscription.status || "active",
-          monthlyTokens: Number(subscription.monthlyTokens || 0),
+          monthlyTokens: positiveNumberOrFallback([subscription.monthlyTokens], planFor(subscription.plan || "free").monthlyTokens),
           devices: user.data.accountControl?.devices || [],
           createdAt: user.createdAt,
           updatedAt: user.updatedAt,

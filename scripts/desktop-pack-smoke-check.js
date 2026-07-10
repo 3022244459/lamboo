@@ -46,6 +46,10 @@ function main() {
   assert.match(mainSource, /assertDesktopControlPlaneConfig/, "packaged app should validate Control Plane config");
   assert.match(mainSource, /Packaged lamboo desktop requires CLOUD_CONTROL_PLANE_URL or desktop-config\.json/, "packaged app should fail clearly when cloud URL is missing");
 
+  const productionConfig = readJson(path.join(resourcesDir, "desktop-config.json"));
+  assert.equal(productionConfig.cloudControlPlaneUrl, "https://api.lamboo.work", "production desktop config should point to lamboo cloud API");
+  assert.equal(productionConfig.modelGatewayEnforcement, "strict", "production desktop config should keep strict gateway mode");
+
   const configExample = readJson(path.join(resourcesDir, "desktop-config.production.example.json"));
   assert.equal(configExample.cloudControlPlaneUrl, "https://control.your-domain.example", "production config example should ship next to resources");
   assert.equal(configExample.modelGatewayEnforcement, "strict", "production config example should keep strict gateway mode");

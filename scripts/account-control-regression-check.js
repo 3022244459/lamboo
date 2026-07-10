@@ -31,6 +31,36 @@ function main() {
   };
   const data = sampleData();
 
+  const isolatedUsageState = publicAccountControlState({
+    hybrid: {
+      subscription: { plan: "free", monthlyTokens: 50000, seats: 1 },
+      usage: { monthlyTokensUsed: 316128 },
+    },
+    accountControl: {
+      subscription: { plan: "free", monthlyTokens: 50000, seats: 1, status: "active" },
+      usage: { monthlyTokensUsed: 0 },
+    },
+  }, { env });
+  assert.equal(isolatedUsageState.quota.usedTokens, 0);
+  assert.equal(isolatedUsageState.quota.remainingTokens, 50000);
+
+  const renewedFreeState = publicAccountControlState({
+    accountControl: {
+      subscription: {
+        plan: "free",
+        monthlyTokens: 50000,
+        status: "active",
+        cycleStart: "2020-01-01T00:00:00.000Z",
+        cycleEnd: "2020-01-31T23:59:59.999Z",
+      },
+      usage: { monthlyTokensUsed: 50000 },
+    },
+  }, { env });
+  assert.equal(renewedFreeState.subscription.expired, false);
+  assert.equal(renewedFreeState.quota.usedTokens, 0);
+  assert.equal(renewedFreeState.quota.remainingTokens, 50000);
+  assert.ok(Date.parse(renewedFreeState.subscription.cycleEnd) > Date.now());
+
   let state = publicAccountControlState(data, { env });
   assert.equal(state.account.status, "guest");
   assert.equal(state.device.status, "unbound");
@@ -46,6 +76,31 @@ function main() {
   assert.equal(state.device.status, "bound");
   assert.equal(state.device.boundCount, 1);
 
+  const switchData = sampleData();
+  const firstLogin = loginAccount(switchData, { email: "first@example.com", displayName: "First" }, { env });
+  const firstAccountId = firstLogin.account.accountId;
+  bindCurrentDevice(switchData, { deviceId: "browser-a", deviceName: "Browser A" }, { env });
+  consumeAccountTokens(switchData, { tokens: 1200, reason: "first_account_usage" }, { env });
+  assert.equal(switchData.accountControl.usage.monthlyTokensUsed, 1200);
+  assert.equal(switchData.accountControl.devices.length, 1);
+  const secondLogin = loginAccount(switchData, { email: "second@example.com", displayName: "Second" }, { env });
+  assert.notEqual(secondLogin.account.accountId, firstAccountId);
+  assert.equal(secondLogin.quota.usedTokens, 0);
+  assert.equal(secondLogin.quota.remainingTokens, 50000);
+  assert.equal(switchData.accountControl.devices.length, 0);
+  const secondBound = bindCurrentDevice(switchData, { deviceId: "browser-b", deviceName: "Browser B" }, { env });
+  assert.equal(secondBound.device.status, "bound");
+  assert.equal(switchData.accountControl.devices[0].name, "Browser B");
+  loginAccount(switchData, {
+    email: "second@example.com",
+    displayName: "Second",
+    sessions: [{ id: "sess_existing", tokenHash: "existing-session", status: "active" }],
+    sessionHash: "new-session",
+  }, { env });
+  assert.equal(switchData.accountControl.devices.length, 1);
+  assert.equal(switchData.accountControl.sessions[0].tokenHash, "new-session");
+  assert.equal(switchData.accountControl.sessions[1].tokenHash, "existing-session");
+
   state = updateSubscriptionPlan(data, { plan: "pro" }, { env });
   assert.equal(state.subscription.plan, "pro");
   assert.equal(data.hybrid.subscription.plan, "pro");
@@ -58,11 +113,17 @@ function main() {
 
   assert.throws(
     () => consumeAccountTokens(data, { tokens: state.quota.remainingTokens + 1, reason: "overflow" }, { env }),
-    /Token quota exhausted/,
+    /Token 额度不足/,
   );
 
   state = logoutAccount(data, { env });
   assert.equal(state.account.status, "guest");
+  assert.equal(state.account.accountId, "");
+  assert.equal(state.account.email, "");
+  assert.equal(state.account.emailMasked, "");
+  assert.equal(data.accountControl.account.accountId, "");
+  assert.equal(data.accountControl.account.email, "");
+  assert.ok(data.accountControl.sessions.every((session) => session.status === "revoked"));
   assert.ok(state.runtimeLicense.blockers.includes("ACCOUNT_LOGIN_REQUIRED"));
 
   console.log("Account control regression passed: login, subscription, device binding, and token quota are enforced.");

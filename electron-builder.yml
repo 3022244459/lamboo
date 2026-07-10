@@ -27,6 +27,8 @@ files:
   - "!**/.env.*"
 
 extraResources:
+  - from: desktop/desktop-config.json
+    to: desktop-config.json
   - from: desktop/desktop-config.production.example.json
     to: desktop-config.production.example.json
 

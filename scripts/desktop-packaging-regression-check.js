@@ -43,6 +43,7 @@ function main() {
   assert.match(builderConfig, /deleteAppDataOnUninstall:\s*false/, "uninstall should preserve local business data");
   assert.match(builderConfig, /icon:\s*public\/assets\/brand\/lamboo-app-icon-256\.png/, "installer should use lamboo icon");
   assert.match(builderConfig, /extraResources:/, "desktop package should include extra resources");
+  assert.match(builderConfig, /desktop-config\.json/, "desktop package should ship the production desktop config");
   assert.match(builderConfig, /desktop-config\.production\.example\.json/, "desktop package should ship a production config example");
   assert.match(builderConfig, /!\.cache\/\*\*/, "builder cache should not be packaged");
   assert.match(builderConfig, /!scripts\/\*\*/, "development scripts should not be packaged into the desktop app");

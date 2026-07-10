@@ -5,7 +5,7 @@ const path = require("node:path");
 process.env.CEO_DISPATCH_PROVIDER ||= "deepseek";
 process.env.DEEPSEEK_MODEL ||= "deepseek-v4-pro";
 
-const { buildCeoFastReplyResult } = require("../server");
+const { buildCeoContextMemory, buildCeoFastReplyResult } = require("../server");
 
 const root = path.resolve(__dirname, "..");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
@@ -53,6 +53,29 @@ function assertFloatingCeoIndependentFromDrawers() {
   );
 }
 
+function assertCeoCurrentDateReplyUsesAuthoritativeClock() {
+  const result = buildCeoFastReplyResult(
+    { profile: {}, dataSources: [] },
+    { prompt: "\u4eca\u5929\u662f\u51e0\u53f7", now: new Date("2026-07-10T04:00:00.000Z") },
+  );
+  assert.ok(result, "current-date question should use the deterministic CEO fast reply");
+  assert.equal(result.missionPlan.missionType, "owner_reply");
+  assert.equal(result.missionPlan.shouldCreateNewMission, false);
+  assert.equal(result.missionPlan.tasks.length, 0);
+  assert.equal(result.missionPlan.missionTitle, "CEO \u5f53\u524d\u65e5\u671f");
+  assert.match(result.missionPlan.ceoReply, /2026\u5e747\u670810\u65e5/);
+  assert.match(result.missionPlan.ceoReply, /\u661f\u671f\u4e94/);
+  const contextMemory = buildCeoContextMemory(
+    "\u4eca\u5929\u662f\u51e0\u53f7",
+    null,
+    { profile: {}, dataSources: [] },
+    "new",
+    { now: new Date("2026-07-10T04:00:00.000Z") },
+  );
+  assert.equal(contextMemory.runtimeClock.isoDate, "2026-07-10");
+  assert.equal(contextMemory.runtimeClock.timeZone, "Asia/Shanghai");
+}
+
 function assertCanvasCeoUsesSingleSixFrameSprite() {
   const css = read("public/styles.css");
   assert.match(
@@ -77,11 +100,17 @@ function assertDrawerOpenUsesSingleFlipMotion() {
   const end = app.indexOf('document.querySelectorAll("[data-close-ceo-ops-drawer]")', start);
   assert.ok(start > 0 && end > start, "CEO ops drawer toggle handler should exist");
   const snippet = app.slice(start, end);
-  assert.ok(snippet.includes("const shouldMoveStage = ceoOpsDrawers.length === 0;"));
-  assert.ok(snippet.includes("captureCeoMotionRects()"));
-  assert.ok(snippet.includes('ceoOpsMotion = shouldMoveStage ? "opening" : "";'));
-  assert.ok(snippet.includes("playCeoStageFlip(previousRects"));
-  assert.ok(snippet.includes("settleCeoOpsMotion(shouldMoveStage ? 820 : 620)"));
+  assert.ok(snippet.includes('requestCeoOpsDrawer(next, { automatic: false, renderNow: true })'));
+
+  const requestStart = app.indexOf("function requestCeoOpsDrawer(");
+  const requestEnd = app.indexOf("function syncCeoOpsAutoDrawer(", requestStart);
+  assert.ok(requestStart > 0 && requestEnd > requestStart, "exclusive drawer transition helper should exist");
+  const requestSnippet = app.slice(requestStart, requestEnd);
+  assert.ok(requestSnippet.includes("captureCeoMotionRects()"));
+  assert.ok(requestSnippet.includes('ceoOpsMotion = "opening"'));
+  assert.ok(requestSnippet.includes('ceoOpsMotion = "switching"'));
+  assert.ok(requestSnippet.includes("playCeoStageFlip(previousRects"));
+  assert.ok(requestSnippet.includes("ceoOpsDrawers = [next]"), "one drawer should replace the previous drawer");
 
   const css = read("public/styles.css");
   assert.match(
@@ -94,11 +123,29 @@ function assertDrawerOpenUsesSingleFlipMotion() {
   );
 }
 
+function assertExecutionFeedbackFlow() {
+  const app = read("public/app.js");
+  assert.match(app, /function getMissionOpsAutoPhase\(/, "CEO should derive an automatic drawer phase");
+  assert.match(app, /if \(deliverablesReady\) return "deliverables";/, "ready deliverables should be the final drawer phase");
+  assert.match(app, /if \(missionExecution\?\.missionId === mission\.id \|\| missionRuns\.length \|\| workersStarted\) return "queue";/, "worker execution should show the queue drawer");
+  assert.match(app, /if \(getMissionPlan\(mission\)\) return "plan";/, "a new plan should show the Mission Plan drawer");
+  assert.match(app, /data-open-ceo-deliverables=/, "CEO completion message should link to deliverables");
+  assert.match(app, /我已经整理出「\$\{title\}」，并生成 Markdown 和 PDF 两份文档交付给您。点击/, "CEO should summarize Markdown and PDF completion in Chinese");
+  assert.match(app, /const message = finalMessage \|\| sanitizeCeoAssistantMessage/, "the completed delivery summary should replace the ordinary floating message");
+  assert.match(app, /function requestedDocumentFormatForDeliverableUi\(/, "each document deliverable should resolve its own format");
+  assert.match(app, /primaryFormat === "pdf"[\s\S]*\? pdfHref/, "PDF deliverables must open the PDF URL");
+  const taskUi = app.slice(app.indexOf("function renderEnterpriseTaskSplit("), app.indexOf("function renderEnterpriseOperations("));
+  const drawerUi = app.slice(app.indexOf("function renderEnterpriseDeliverablesPanel("), app.indexOf("function getCeoMotionElements("));
+  assert.doesNotMatch(`${taskUi}\n${drawerUi}`, /鎵ц涓\?"\$\{elapsed\}|鐩爣|浜у嚭|鏌ョ湅鍏ㄩ儴|闃诲涓庝緷璧\?|鏈€杩戣繍琛\?|瀹℃壒杈撳叆/, "execution cards and drawers must not retain known mojibake labels");
+}
+
 function main() {
   assertCeoIdentityReply();
+  assertCeoCurrentDateReplyUsesAuthoritativeClock();
   assertFloatingCeoIndependentFromDrawers();
   assertCanvasCeoUsesSingleSixFrameSprite();
   assertDrawerOpenUsesSingleFlipMotion();
+  assertExecutionFeedbackFlow();
   console.log("CEO identity and UI regression check passed.");
 }
 

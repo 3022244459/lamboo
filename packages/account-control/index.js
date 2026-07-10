@@ -59,6 +59,13 @@ function getCurrentDevice(env = process.env) {
   };
 }
 
+function normalizeDeviceId(value = "") {
+  const raw = safeString(value, "");
+  if (!raw) return "";
+  if (/^dev_[a-f0-9]{8,}$/i.test(raw)) return raw;
+  return `dev_${stableHash(raw).slice(0, 20)}`;
+}
+
 function normalizeAccountControl(data = {}, options = {}) {
   const env = options.env || process.env;
   const source = data.accountControl || {};
@@ -70,13 +77,20 @@ function normalizeAccountControl(data = {}, options = {}) {
     1,
     Number(source.subscription?.monthlyTokens || hybridSubscription.monthlyTokens || env.APP_MONTHLY_TOKEN_LIMIT || plan.monthlyTokens),
   );
-  const usedTokens = Math.max(0, Number(source.usage?.monthlyTokensUsed || hybridUsage.monthlyTokensUsed || hybridUsage.tokensUsed || 0));
+  let usedTokens = Math.max(0, Number(
+    source.usage?.monthlyTokensUsed ?? hybridUsage.monthlyTokensUsed ?? hybridUsage.tokensUsed ?? 0,
+  ));
   const devices = Array.isArray(source.devices) ? source.devices : [];
   const now = new Date();
-  const cycleStart = source.subscription?.cycleStart || new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-  const cycleEnd =
+  let cycleStart = source.subscription?.cycleStart || new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+  let cycleEnd =
     source.subscription?.cycleEnd ||
     new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - 1).toISOString();
+  if (plan.id === "free" && isPastIso(cycleEnd)) {
+    cycleStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+    cycleEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - 1).toISOString();
+    usedTokens = 0;
+  }
 
   return {
     account: {
@@ -97,6 +111,9 @@ function normalizeAccountControl(data = {}, options = {}) {
       seats: Number(source.subscription?.seats || hybridSubscription.seats || plan.seats || 1),
       cycleStart,
       cycleEnd,
+      activatedAt: source.subscription?.activatedAt || "",
+      activatedByOrderId: source.subscription?.activatedByOrderId || "",
+      paymentProvider: source.subscription?.paymentProvider || "",
       features: {
         localRuntime: Boolean(plan.localRuntime),
         longRunningTasks: Boolean(plan.longRunningTasks),
@@ -120,7 +137,7 @@ function normalizeAccountControl(data = {}, options = {}) {
 function publicAccountControlState(data = {}, options = {}) {
   const env = options.env || process.env;
   const normalized = normalizeAccountControl(data, options);
-  const currentDevice = getCurrentDevice(env);
+  const currentDevice = options.currentDevice || getCurrentDevice(env);
   const plan = getPlan(normalized.subscription.plan);
   const usedTokens = normalized.usage.monthlyTokensUsed;
   const monthlyTokens = normalized.subscription.monthlyTokens;
@@ -215,13 +232,63 @@ function loginAccount(data = {}, payload = {}, options = {}) {
   const displayName = safeString(payload.displayName || data.profile?.ownerName || data.tenant?.name, "Owner");
   const workspaceName = safeString(payload.workspaceName || data.tenant?.name || normalized.account.workspaceName, "Founder Workspace");
   const timestamp = new Date().toISOString();
+  const previousEmail = String(normalized.account.email || "").trim().toLowerCase();
+  const nextEmail = String(email || "").trim().toLowerCase();
+  const requestedAccountId = safeString(payload.accountId, "");
+  const nextAccountId = requestedAccountId ||
+    (previousEmail && previousEmail === nextEmail && normalized.account.accountId
+      ? normalized.account.accountId
+      : `acct_${stableHash(email).slice(0, 12)}`);
+  const accountChanged = Boolean(normalized.account.accountId && normalized.account.accountId !== nextAccountId);
+  if (Array.isArray(payload.devices)) {
+    normalized.devices = payload.devices;
+  } else if (accountChanged) {
+    normalized.devices = [];
+  }
+  if (Array.isArray(payload.sessions)) {
+    normalized.sessions = payload.sessions;
+  } else if (accountChanged) {
+    normalized.sessions = [];
+  }
+  const requestedPlanId = safeString(payload.plan || payload.planId, "");
+  if (requestedPlanId) {
+    const plan = getPlan(requestedPlanId);
+    normalized.subscription = {
+      ...normalized.subscription,
+      plan: plan.id,
+      label: safeString(payload.planLabel, plan.label),
+      status: safeString(payload.subscriptionStatus, normalized.subscription.status || "active"),
+      monthlyTokens: Number(payload.monthlyTokens || plan.monthlyTokens),
+      seats: Number(payload.seats || plan.seats || 1),
+      features: {
+        localRuntime: Boolean(plan.localRuntime),
+        longRunningTasks: Boolean(plan.longRunningTasks),
+        enterpriseAudit: Boolean(plan.enterpriseAudit),
+        byok: Boolean(plan.byok),
+        privateDeployment: Boolean(plan.privateDeployment),
+      },
+      entitlements: getPlanEntitlements(plan.id),
+    };
+  }
+  const requestedUsedTokens = payload.usedTokens ?? payload.monthlyTokensUsed;
+  if (requestedUsedTokens !== undefined && requestedUsedTokens !== null && Number.isFinite(Number(requestedUsedTokens))) {
+    normalized.usage = {
+      monthlyTokensUsed: Math.max(0, Number(requestedUsedTokens)),
+      events: Array.isArray(payload.usageEvents) ? payload.usageEvents.slice(0, 200) : [],
+    };
+  } else if (accountChanged) {
+    normalized.usage = {
+      monthlyTokensUsed: 0,
+      events: [],
+    };
+  }
   normalized.account = {
     ...normalized.account,
     status: "authenticated",
-    accountId: normalized.account.accountId || `acct_${stableHash(email).slice(0, 12)}`,
+    accountId: nextAccountId,
     email,
     displayName,
-    workspaceId: normalized.account.workspaceId || `wk_${stableHash(workspaceName).slice(0, 12)}`,
+    workspaceId: accountChanged || !normalized.account.workspaceId ? `wk_${stableHash(workspaceName).slice(0, 12)}` : normalized.account.workspaceId,
     workspaceName,
     loginMethod: safeString(payload.loginMethod, "local_runtime"),
     lastLoginAt: timestamp,
@@ -243,8 +310,13 @@ function loginAccount(data = {}, payload = {}, options = {}) {
 function logoutAccount(data = {}, options = {}) {
   const normalized = normalizeAccountControl(data, options);
   normalized.account = {
-    ...normalized.account,
     status: "guest",
+    accountId: "",
+    email: "",
+    displayName: "",
+    workspaceId: "",
+    workspaceName: data.tenant?.name || "Founder Workspace",
+    loginMethod: "local_runtime",
     lastLoginAt: "",
   };
   normalized.sessions = normalized.sessions.map((session) => ({ ...session, status: "revoked" }));
@@ -256,9 +328,15 @@ function bindCurrentDevice(data = {}, payload = {}, options = {}) {
   const env = options.env || process.env;
   const normalized = normalizeAccountControl(data, options);
   const stateBefore = publicAccountControlState(data, options);
+  const baseDevice = getCurrentDevice(env);
+  const payloadDeviceId = normalizeDeviceId(payload.deviceId || payload.id || "");
   const currentDevice = {
-    ...getCurrentDevice(env),
-    name: safeString(payload.name || getCurrentDevice(env).name, "Local Device"),
+    ...baseDevice,
+    id: payloadDeviceId || baseDevice.id,
+    name: safeString(payload.deviceName || payload.name || baseDevice.name, "Local Device"),
+    platform: safeString(payload.devicePlatform || payload.platform || baseDevice.platform, baseDevice.platform),
+    arch: safeString(payload.deviceArch || payload.arch || baseDevice.arch, baseDevice.arch),
+    runtime: safeString(payload.deviceRuntime || payload.runtime || baseDevice.runtime, baseDevice.runtime),
   };
   const devices = normalized.devices.filter((device) => device.id !== currentDevice.id && device.status !== "revoked");
   if (!stateBefore.device.currentBinding && devices.length >= stateBefore.device.limit) {
@@ -278,7 +356,7 @@ function bindCurrentDevice(data = {}, payload = {}, options = {}) {
     ...devices,
   ];
   persistAccountControl(data, normalized);
-  return publicAccountControlState(data, options);
+  return publicAccountControlState(data, { ...options, currentDevice });
 }
 
 function updateSubscriptionPlan(data = {}, payload = {}, options = {}) {
@@ -335,7 +413,7 @@ function consumeAccountTokens(data = {}, payload = {}, options = {}) {
     throw error;
   }
   if (tokens > stateBefore.quota.remainingTokens) {
-    const error = new Error("Token quota exhausted");
+    const error = new Error("当前套餐 Token 额度不足，升级或补充额度后才能继续调用模型。");
     error.statusCode = 402;
     error.code = "TOKEN_QUOTA_EXHAUSTED";
     error.details = {

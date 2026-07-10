@@ -1,5 +1,7 @@
 const assert = require("assert");
 const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
 
 const {
   createEmailAuthChallenge,
@@ -13,10 +15,18 @@ const {
   providerStatus,
 } = require("../packages/billing-gateway");
 const {
+  bindCurrentDevice,
   loginAccount,
   publicAccountControlState,
-  updateSubscriptionPlan,
 } = require("../packages/account-control");
+const {
+  applyPaidSubscriptionUpgrade,
+  emailLoginPlanPayload,
+  ensureLegacyRootOwnerAccountRecord,
+  findEmailLoginUser,
+  repairInheritedEmailUserUsageRecords,
+  upsertEmailLoginUser,
+} = require("../server");
 
 async function assertRejectsCode(fn, code) {
   let rejected = null;
@@ -121,18 +131,177 @@ async function main() {
   assert(verified.sessionToken);
   assert(verified.sessionHash);
 
+  const existingBeforeLogin = findEmailLoginUser(data, verified.email);
+  assert.strictEqual(existingBeforeLogin, null);
   const accountControl = loginAccount(data, {
     email: verified.email,
     sessionHash: verified.sessionHash,
     loginMethod: "email_otp",
+    ...emailLoginPlanPayload(existingBeforeLogin),
   }, { env });
   assert.strictEqual(accountControl.account.status, "authenticated");
   assert.strictEqual(accountControl.account.loginMethod, "email_otp");
+  assert.strictEqual(accountControl.subscription.plan, "free");
+  assert.strictEqual(accountControl.subscription.monthlyTokens, 50000);
+  assert.strictEqual(accountControl.quota.remainingTokens, 50000);
   assert.strictEqual(data.accountControl.sessions[0].method, "email_otp");
   assert.strictEqual(data.accountControl.sessions[0].tokenHash, verified.sessionHash);
+  const registered = upsertEmailLoginUser(data, verified.email, existingBeforeLogin);
+  assert.strictEqual(registered.isNew, true);
+  assert.strictEqual(data.adminControl.users.length, 1);
+  assert.strictEqual(data.adminControl.users[0].email, "boss@example.com");
+  assert.strictEqual(data.adminControl.users[0].plan, "free");
+  assert.strictEqual(data.adminControl.users[0].devices.length, 0);
+  assert.strictEqual(data.adminControl.users[0].subscriptionId, `sub_${data.accountControl.account.accountId}`);
+  assert.strictEqual(data.adminControl.subscriptions.length, 1);
+  assert.strictEqual(data.adminControl.subscriptions[0].accountId, data.accountControl.account.accountId);
+  assert.strictEqual(data.adminControl.subscriptions[0].plan, "free");
+  assert.strictEqual(data.adminControl.auditEvents[0].action, "email_signup");
+  const boundAccountControl = bindCurrentDevice(data, {
+    deviceId: "browser-login-device",
+    deviceName: "Browser Login",
+    devicePlatform: "Win32",
+    deviceRuntime: "browser",
+  }, { env });
+  assert.strictEqual(boundAccountControl.device.status, "bound");
+  assert.strictEqual(data.accountControl.devices.length, 1);
+  assert.strictEqual(data.accountControl.devices[0].name, "Browser Login");
+  const deviceSyncedRegistration = upsertEmailLoginUser(data, verified.email, findEmailLoginUser(data, verified.email), {
+    auditAction: "device_bind",
+    auditDetail: { deviceId: "browser-login-device" },
+  });
+  assert.strictEqual(deviceSyncedRegistration.isNew, false);
+  assert.strictEqual(data.adminControl.users[0].devices.length, 1);
+  assert.strictEqual(data.adminControl.auditEvents[0].action, "device_bind");
+
+  const existingAfterSignup = findEmailLoginUser(data, verified.email);
+  existingAfterSignup.user.monthlyTokens = 0;
+  existingAfterSignup.user.data.accountControl.subscription.monthlyTokens = 0;
+  const repeatedLogin = loginAccount(data, {
+    email: verified.email,
+    sessionHash: "repeat-session-hash",
+    loginMethod: "email_otp",
+    ...emailLoginPlanPayload(existingAfterSignup),
+  }, { env });
+  assert.strictEqual(repeatedLogin.subscription.plan, "free");
+  assert.strictEqual(repeatedLogin.subscription.monthlyTokens, 50000);
+  assert.strictEqual(repeatedLogin.quota.remainingTokens, 50000);
+  const repeatedRegistration = upsertEmailLoginUser(data, verified.email, existingAfterSignup);
+  assert.strictEqual(repeatedRegistration.isNew, false);
+  assert.strictEqual(repeatedRegistration.user.monthlyTokens, 50000);
+  assert.strictEqual(data.adminControl.users.length, 1);
+  assert.strictEqual(data.adminControl.subscriptions.length, 1);
+  assert.strictEqual(data.adminControl.auditEvents[0].action, "email_login");
+
+  const migratedUser = data.adminControl.users[0];
+  migratedUser.createdAt = "2026-07-09T00:00:00.000Z";
+  migratedUser.usedTokens = 316128;
+  migratedUser.data.accountControl.usage = {
+    monthlyTokensUsed: 316128,
+    events: [{
+      id: "legacy_usage",
+      accountId: "",
+      tokens: 316128,
+      createdAt: "2026-06-30T00:00:00.000Z",
+    }],
+  };
+  data.profile.contactEmail = "tester@example.com";
+  data.accountWorkspaces = {
+    [migratedUser.accountId]: {
+      accountControl: { usage: { monthlyTokensUsed: 316128, events: migratedUser.data.accountControl.usage.events } },
+      hybrid: { usage: { monthlyTokensUsed: 316128 } },
+    },
+  };
+  assert.strictEqual(repairInheritedEmailUserUsageRecords(data), 1);
+  assert.strictEqual(migratedUser.usedTokens, 0);
+  assert.strictEqual(migratedUser.data.accountControl.usage.monthlyTokensUsed, 0);
+  assert.strictEqual(data.accountWorkspaces[migratedUser.accountId].accountControl.usage.monthlyTokensUsed, 0);
+  assert.strictEqual(data.accountWorkspaces[migratedUser.accountId].hybrid.usage.monthlyTokensUsed, 0);
+
+  const legacyRoot = {
+    tenant: { name: "Legacy Company" },
+    profile: {
+      ownerName: "Legacy Owner",
+      companyName: "Legacy Company",
+      contactEmail: "legacy@example.com",
+    },
+    accountControl: {
+      account: {
+        status: "authenticated",
+        accountId: "acct_current_customer",
+        email: "customer@example.com",
+        displayName: "Customer",
+        workspaceName: "Customer Workspace",
+      },
+      subscription: { plan: "free", status: "active", monthlyTokens: 50000, seats: 1 },
+      usage: { monthlyTokensUsed: 0, events: [] },
+    },
+    adminControl: {
+      users: [{ accountId: "acct_current_customer", email: "customer@example.com", plan: "free" }],
+      subscriptions: [],
+    },
+    accountWorkspaces: {
+      acct_current_customer: {
+        profile: { ownerName: "Customer", companyName: "Customer Workspace", contactEmail: "customer@example.com" },
+        missions: [],
+        knowledgeDocuments: [],
+        watchMissions: [],
+        customerService: { stores: [], conversations: [], messages: [], channels: [] },
+      },
+    },
+    missions: [{ id: "legacy_mission", title: "Legacy Mission" }],
+    knowledgeDocuments: [{ id: "legacy_doc", title: "Legacy Knowledge" }],
+    watchMissions: [{ id: "legacy_watch", title: "Legacy Watch" }],
+    customerService: { stores: [{ id: "legacy_store" }], conversations: [], messages: [], channels: [] },
+  };
+  const legacyMigration = ensureLegacyRootOwnerAccountRecord(legacyRoot);
+  assert.strictEqual(legacyMigration.created, true);
+  assert.strictEqual(legacyRoot.adminControl.users.length, 2);
+  assert.strictEqual(legacyRoot.adminControl.users.some((user) => user.email === "legacy@example.com"), true);
+  assert.strictEqual(legacyRoot.accountWorkspaces[legacyMigration.accountId].missions.length, 1);
+  assert.strictEqual(legacyRoot.accountWorkspaces[legacyMigration.accountId].knowledgeDocuments.length, 1);
+  assert.strictEqual(legacyRoot.accountWorkspaces[legacyMigration.accountId].watchMissions.length, 1);
+  assert.strictEqual(legacyRoot.accountWorkspaces[legacyMigration.accountId].customerService.stores.length, 1);
+  assert.strictEqual(legacyRoot.accountWorkspaces.acct_current_customer.missions.length, 0);
+  assert.strictEqual(ensureLegacyRootOwnerAccountRecord(legacyRoot).created, false);
+
+  const serverSource = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
+  const verifyCodeBlock = serverSource.slice(
+    serverSource.indexOf('pathname === "/api/auth/verify-code"'),
+    serverSource.indexOf('pathname === "/api/account/login"'),
+  );
+  assert(!verifyCodeBlock.includes("bindCurrentDevice"), "verify-code must create/login the user before any device binding");
+  assert(verifyCodeBlock.includes("ensureAccountWorkspaceData"), "verify-code must create or load an account-scoped workspace");
+  assert(verifyCodeBlock.includes("emailAccountIdentity"), "email login must not reuse inherited legacy profile names for another account");
+  assert(!verifyCodeBlock.includes("data.profile?.ownerName"), "new email signups must not inherit the previous workspace owner name");
+  const resolveLocalRequestBlock = serverSource.slice(
+    serverSource.indexOf("function resolveLocalRequestAccount"),
+    serverSource.indexOf("function revokeLocalSessionForRequest"),
+  );
+  assert(!resolveLocalRequestBlock.includes("current.status === \"authenticated\""), "requests without a valid session must not inherit the last global account");
+  const bindDeviceBlock = serverSource.slice(
+    serverSource.indexOf('pathname === "/api/account/device/bind"'),
+    serverSource.indexOf('pathname === "/api/account/plan"'),
+  );
+  assert(bindDeviceBlock.includes("resolveRequestWorkspaceData(data, req"), "device binding must resolve the current account workspace from the request session");
+  assert(!bindDeviceBlock.includes("bindCurrentDevice(data"), "device binding must not mutate the global root accountControl");
+  assert(bindDeviceBlock.includes("accountControl: scopedData.accountControl"), "device binding must sync the scoped accountControl back to admin users");
+  assert(bindDeviceBlock.includes("upsertEmailLoginUser"), "device bind endpoint must sync devices back to admin users");
+  const upsertUserBlock = serverSource.slice(
+    serverSource.indexOf("function upsertEmailLoginUser"),
+    serverSource.indexOf("function applyPaidSubscriptionUpgrade"),
+  );
+  assert(upsertUserBlock.includes("options.accountControl || data.accountControl"), "admin user sync must accept explicit scoped accountControl");
+  assert(serverSource.includes("function workspaceIdentityLooksInheritedFromAnotherAccount"), "empty account workspaces must self-heal when they inherited another email identity");
+  assert(serverSource.includes("hasAccountWorkspaceBusinessContent"), "workspace identity self-heal must avoid deleting real business content");
+  assert(serverSource.includes("function resolveRequestWorkspaceData"), "API state must resolve a workspace from the logged-in account");
+  assert(serverSource.includes("accountWorkspaces"), "runtime data must persist business data under per-account workspaces");
+  assert(serverSource.includes("workspaceAccountId(data)"), "saveData must detect account workspace payloads");
+  assert(serverSource.includes("emptyWorkspace"), "new account workspaces must avoid demo customer-service data");
 
   const publicState = publicAccountControlState(data, { env });
   assert(publicState.runtimeLicense.blockers.includes("DEVICE_BINDING_REQUIRED"));
+  assert.strictEqual(data.adminControl.users[0].devices[0].name, "Browser Login");
 
   const missingBilling = buildBillingGatewayState(data, { env: { BILLING_PROVIDER: "alipay" } });
   assert.strictEqual(missingBilling.provider.status, "needs_config");
@@ -187,16 +356,20 @@ async function main() {
   alipayNotify.sign = alipaySignParams(alipayNotify, alipayKeys.privateKey);
   const alipayResult = applyPaymentNotification(data, "alipay", alipayNotify, { env });
   assert.strictEqual(alipayResult.activated, true);
+  const alipayUpgrade = applyPaidSubscriptionUpgrade(data, alipayResult, "alipay", { env });
+  assert.strictEqual(alipayUpgrade.accountControl.subscription.plan, "plus");
+  assert.strictEqual(alipayUpgrade.accountControl.subscription.paymentProvider, "alipay");
+  assert.strictEqual(data.accountControl.subscription.plan, "plus");
+  assert.strictEqual(data.accountControl.subscription.paymentProvider, "alipay");
+  assert.strictEqual(data.adminControl.users[0].plan, "plus");
+  assert.strictEqual(data.adminControl.subscriptions[0].plan, "plus");
+  assert.strictEqual(data.adminControl.subscriptions[0].paymentProvider, "alipay");
+  assert.strictEqual(data.adminControl.auditEvents[0].action, "subscription_upgraded");
   const duplicateAlipayResult = applyPaymentNotification(data, "alipay", alipayNotify, { env });
   assert.strictEqual(duplicateAlipayResult.activated, false);
   assert.strictEqual(duplicateAlipayResult.idempotent, true);
-  updateSubscriptionPlan(data, {
-    plan: alipayResult.order.plan,
-    activatedByOrderId: alipayResult.order.id,
-    paymentProvider: "alipay",
-  }, { env });
-  assert.strictEqual(data.accountControl.subscription.plan, "plus");
-  assert.strictEqual(data.accountControl.subscription.paymentProvider, "alipay");
+  applyPaidSubscriptionUpgrade(data, duplicateAlipayResult, "alipay", { env });
+  assert.strictEqual(data.adminControl.subscriptions.length, 1);
 
   let wechatCalled = false;
   const wechatCheckout = await createCheckoutOrder(data, { plan: "pro", email: "boss@example.com", provider: "wechat_pay" }, {
@@ -247,6 +420,15 @@ async function main() {
     headers: signWechatNotification(rawWechatBody, wechatPlatformKeys.privateKey),
   });
   assert.strictEqual(wechatResult.activated, true);
+  const wechatUpgrade = applyPaidSubscriptionUpgrade(data, wechatResult, "wechat_pay", { env });
+  assert.strictEqual(wechatUpgrade.accountControl.subscription.plan, "pro");
+  assert.strictEqual(wechatUpgrade.accountControl.subscription.paymentProvider, "wechat_pay");
+  assert.strictEqual(data.accountControl.subscription.plan, "pro");
+  assert.strictEqual(data.accountControl.subscription.paymentProvider, "wechat_pay");
+  assert.strictEqual(data.adminControl.users[0].plan, "pro");
+  assert.strictEqual(data.adminControl.subscriptions[0].plan, "pro");
+  assert.strictEqual(data.adminControl.subscriptions[0].paymentProvider, "wechat_pay");
+  assert.strictEqual(data.adminControl.auditEvents[0].action, "subscription_upgraded");
   const duplicateWechatResult = applyPaymentNotification(data, "wechat_pay", wechatPayload, {
     env,
     rawBody: rawWechatBody,
@@ -254,15 +436,10 @@ async function main() {
   });
   assert.strictEqual(duplicateWechatResult.activated, false);
   assert.strictEqual(duplicateWechatResult.idempotent, true);
-  updateSubscriptionPlan(data, {
-    plan: wechatResult.order.plan,
-    activatedByOrderId: wechatResult.order.id,
-    paymentProvider: "wechat_pay",
-  }, { env });
-  assert.strictEqual(data.accountControl.subscription.plan, "pro");
-  assert.strictEqual(data.accountControl.subscription.paymentProvider, "wechat_pay");
+  applyPaidSubscriptionUpgrade(data, duplicateWechatResult, "wechat_pay", { env });
+  assert.strictEqual(data.adminControl.subscriptions.length, 1);
 
-  console.log("auth-billing regression checks passed: email OTP, Alipay, WeChat Pay, and subscription activation are wired.");
+  console.log("auth-billing regression checks passed: email OTP creates users/subscriptions/devices/audits, and paid orders upgrade subscriptions.");
 }
 
 main().catch((error) => {

@@ -287,6 +287,23 @@ async function main() {
     });
     assert.equal(revoked.payload.admin.devices.find((device) => device.id === adminHttpDevice.id).status, "revoked");
 
+    const logout = await jsonFetch(baseUrl, "/api/account/logout", {
+      method: "POST",
+      cookie,
+    });
+    assert.equal(logout.payload.accountControl.account.status, "guest");
+    assert.equal(logout.payload.accountControl.account.accountId, "");
+    assert.match(logout.response.headers.get("set-cookie") || "", /lamboo_cloud_session=;/);
+
+    let loggedOutStatusError = null;
+    try {
+      await jsonFetch(baseUrl, "/api/account/status", { cookie });
+    } catch (error) {
+      loggedOutStatusError = error;
+    }
+    assert.equal(loggedOutStatusError?.status, 401);
+    assert.equal(loggedOutStatusError?.code, "ACCOUNT_LOGIN_REQUIRED");
+
     process.env.CLOUD_AUTH_RETURN_CODE = "0";
     delete process.env.CLOUD_SMTP_HOST;
     delete process.env.CLOUD_SMTP_USERNAME;
