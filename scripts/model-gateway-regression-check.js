@@ -88,7 +88,7 @@ async function main() {
       label: "quota_overflow",
       estimatedTokens: 5000,
     }, { env: strictEnv }),
-    /Token quota exhausted/,
+    /Token 额度不足/,
   );
 
   console.log("Model gateway regression passed: advisory usage, strict preflight, device/account checks, and quota accounting are wired.");

@@ -39,6 +39,12 @@ const expectedSkillIds = [
   "better_auth_identity",
 ];
 
+const clientHiddenSystemSkillIds = new Set([
+  "web_research",
+]);
+
+const expectedClientVisibleSkillIds = expectedSkillIds.filter((id) => !clientHiddenSystemSkillIds.has(id));
+
 const externalConfigRequiredSkillIds = [
   "composio_external_apps",
   "google_workspace",
@@ -922,7 +928,22 @@ async function main() {
     }
     assert.equal(clientState.profile.email.smtpPassword, "<configured>", "client state should preserve email configured status");
     assert.equal(clientState.profile.notifications.secret, "<configured>", "client state should preserve notification secret configured status");
-    assert.ok(clientState.skillCapabilities.length >= expectedSkillIds.length, "client state should expose all skill groups to Integration Center");
+    assert.ok(
+      clientState.skillCapabilities.length >= expectedClientVisibleSkillIds.length,
+      "client state should expose all customer-configurable skill groups to Integration Center",
+    );
+    for (const id of expectedClientVisibleSkillIds) {
+      assert.ok(
+        clientState.skillCapabilities.some((capability) => capability.id === id),
+        `${id} client-visible capability should be available in Integration Center`,
+      );
+    }
+    for (const id of clientHiddenSystemSkillIds) {
+      assert.ok(
+        !clientState.skillCapabilities.some((capability) => capability.id === id),
+        `${id} is a server-owned capability and should be hidden from Integration Center`,
+      );
+    }
     for (const capability of clientState.skillCapabilities) {
       for (const internalField of ["provider", "configSchema", "missingConfig", "adapterModes", "interface", "actions"]) {
         assert.ok(
@@ -952,12 +973,21 @@ async function main() {
     }
     const configuredClientState = buildClientState(configCoverageData);
     const configuredClientJson = JSON.stringify(configuredClientState);
-    for (const id of expectedSkillIds) {
+    for (const id of expectedClientVisibleSkillIds) {
       assert.ok(configuredClientState.profile.integrations[id], `${id} client state should expose a masked configuration record`);
       assert.equal(configuredClientState.profile.integrations[id].apiKey, "<configured>", `${id} client state should mask configured API key`);
       assert.ok(
         configuredClientState.skillCapabilities.some((capability) => capability.id === id),
         `${id} configured capability should still be visible in Integration Center`,
+      );
+      assert.ok(!configuredClientJson.includes(`test-${id}-api-key`), `${id} configured client state must not leak raw API key`);
+    }
+    for (const id of clientHiddenSystemSkillIds) {
+      assert.ok(configuredClientState.profile.integrations[id], `${id} server-side configuration should still be saved`);
+      assert.equal(configuredClientState.profile.integrations[id].apiKey, "<configured>", `${id} client state should mask server-side configured API key`);
+      assert.ok(
+        !configuredClientState.skillCapabilities.some((capability) => capability.id === id),
+        `${id} configured server-owned capability should remain hidden from Integration Center`,
       );
       assert.ok(!configuredClientJson.includes(`test-${id}-api-key`), `${id} configured client state must not leak raw API key`);
     }

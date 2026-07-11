@@ -173,9 +173,11 @@ async function main() {
   const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const appSource = fs.readFileSync(path.join(root, "public", "app.js"), "utf8");
   const serverSource = fs.readFileSync(path.join(root, "server.js"), "utf8");
+  const runtimeSource = fs.readFileSync(path.join(root, "packages", "skill-runtime", "index.js"), "utf8");
   const e2eSource = fs.readFileSync(path.join(root, "scripts", "skill-platform-e2e-regression-check.js"), "utf8");
   const missionPlanBehaviorSource = fs.readFileSync(path.join(root, "scripts", "mission-plan-behavior-check.js"), "utf8");
   const skillRegressionSource = fs.readFileSync(path.join(root, "scripts", "skill-capability-regression-check.js"), "utf8");
+  const skillRuntimeTestSource = fs.readFileSync(path.join(root, "scripts", "skill-runtime-regression-check.js"), "utf8");
   const imageVisionAuditSource = fs.readFileSync(path.join(root, "scripts", "docreader-image-vision-audit.js"), "utf8");
 
   try {
@@ -221,8 +223,30 @@ async function main() {
       assert.ok(capability.ownerVisibleSummary, "Client skill capability view should include owner-visible summary");
       assert.ok(capability.ownerNextStep, "Client skill capability view should include owner-visible next step");
       assert.ok(capability.ownerStatusLabel, "Client skill capability view should include owner-visible status");
+      assert.ok(capability.productionStatus, "Client skill capability view should include production readiness status");
+      assert.equal(typeof capability.productionReady, "boolean", "Client skill capability view should include production readiness boolean");
+      assert.ok(capability.productionStatusLabel, "Client skill capability view should include owner-facing production readiness label");
+      assert.ok(capability.productionNextStep, "Client skill capability view should include production readiness next step");
     }
-    assert.deepEqual(buildClientState(data).skillCapabilities, clientCapabilities, "Client state should use the owner-facing skill capability view");
+    const clientStateCapabilities = buildClientState(data).skillCapabilities;
+    assert.ok(Array.isArray(clientStateCapabilities), "Client state should expose skill capabilities as a list");
+    for (const [id] of expectedSkills) {
+      assert.ok(
+        clientStateCapabilities.some((capability) => capability.id === id),
+        `Client state owner-facing capability view should include ${id}`,
+      );
+    }
+    for (const capability of clientStateCapabilities) {
+      for (const internalField of ["provider", "configSchema", "missingConfig", "adapterModes", "interface", "actions"]) {
+        assert.ok(
+          !Object.prototype.hasOwnProperty.call(capability, internalField),
+          `Client state owner-facing capability view should not expose ${internalField}`,
+        );
+      }
+      assert.ok(capability.ownerVisibleSummary, "Client state owner-facing capability view should include summary");
+      assert.ok(capability.ownerNextStep, "Client state owner-facing capability view should include next step");
+      assert.ok(capability.ownerStatusLabel, "Client state owner-facing capability view should include status label");
+    }
 
     for (const [id] of expectedSkills) {
       const result = await executeSkillCapability(makeData(), id, { audit: true }, { mode: "mock" });
@@ -296,6 +320,64 @@ async function main() {
     assert.ok(appSource.includes("item.ownerVisibleSummary"), "Integration Center should prefer backend owner-visible summaries");
     assert.ok(appSource.includes("item.ownerNextStep"), "Integration Center should prefer backend owner-visible next steps");
     assert.ok(appSource.includes("item.ownerStatusLabel"), "Integration Center should prefer backend owner-visible status labels");
+    assert.ok(appSource.includes("plugin.productionStatusLabel"), "Integration Center should render production readiness labels");
+    assert.ok(appSource.includes("plugin-production-pill"), "Integration Center should style production readiness status pills");
+    assert.ok(appSource.includes("skillMarketplaceNotice"), "Skill Marketplace should show in-page runtime notices instead of browser alerts");
+    assert.ok(appSource.includes("marketplace-governance"), "Skill Marketplace should render approval/install/smoke/rollback governance state");
+    assert.ok(appSource.includes("marketplaceApprovalForEntry(entry, \"approved\")"), "Isolated install actions should require an approved skill install request");
+    assert.ok(appSource.includes("data-marketplace-real-approval"), "Skill Marketplace should require explicit permission before real install execution");
+    assert.ok(appSource.includes("data-marketplace-real-install"), "Skill Marketplace should expose a real install action separate from dry-run planning");
+    assert.ok(appSource.includes("/api/skills/rollback"), "Skill Marketplace rollback action should call the runtime rollback API");
+    assert.ok(appSource.includes("function marketplaceRollbackSnapshotId"), "Skill Marketplace should resolve rollback snapshot ids from isolated install records");
+    assert.ok(appSource.includes("data-marketplace-rollback-id"), "Skill Marketplace rollback buttons should carry the selected rollback snapshot id");
+    assert.ok(appSource.includes("rollbackId: button.dataset.marketplaceRollbackId"), "Skill Marketplace rollback calls should submit rollbackId to the runtime API");
+    assert.ok(appSource.includes("function marketplacePackageProtocolText"), "Skill Marketplace should display signed skill_package protocol status");
+    assert.ok(appSource.includes("function marketplacePackageFormatText"), "Skill Marketplace should display supported skill_package format status");
+    assert.ok(appSource.includes("function marketplaceSecurityText"), "Skill Marketplace should show permission/security review status");
+    assert.ok(appSource.includes("function marketplaceInstallStageText"), "Skill Marketplace should show install stage instead of a vague ready state");
+    assert.ok(appSource.includes("function marketplaceRiskChecklist"), "Skill Marketplace should render a production admission checklist");
+    assert.ok(appSource.includes("marketplace-risk-list"), "Skill Marketplace should style production admission checks");
+    assert.ok(serverSource.includes("function buildWebResearchUsageAudit"), "Built-in web_research should record provider usage and estimated cost");
+    assert.ok(serverSource.includes("function buildWebResearchProviderHealth"), "Built-in web_research should record provider health for system-owned search");
+    assert.ok(serverSource.includes("function buildOriginalMissionResumePlan"), "Capability acquisition lifecycle should build a reusable original mission resume plan");
+    assert.ok(serverSource.includes("continuedOriginalMission"), "Executor should record whether the original mission continued after acquisition");
+    assert.ok(runtimeSource.includes("originalMissionResume"), "Skill Runtime resolution reports should persist original mission resume metadata");
+    assert.ok(serverSource.includes("function buildImageGenerationUsageAudit"), "Image generation should record provider usage and estimated cost");
+    assert.ok(serverSource.includes("function buildImageGenerationProviderHealth"), "Image generation should expose provider health and commercial SLA caveats");
+    assert.ok(appSource.includes("包格式"), "Skill Marketplace detail should expose package format");
+    assert.ok(appSource.includes("安装阶段"), "Skill Marketplace detail should expose install stage");
+    assert.ok(appSource.includes("安全审查"), "Skill Marketplace detail should expose security review");
+    assert.ok(appSource.includes("回滚快照"), "Skill Marketplace detail should expose rollback snapshots");
+    assert.ok(!appSource.includes("回滚入口已就绪"), "Skill Marketplace must not show fake rollback-ready alerts");
+    assert.ok(serverSource.includes("sanitizeSkillInstallApprovalForClient"), "Server should sanitize skill install approvals for the frontend");
+    assert.ok(serverSource.includes("realInstallApproved"), "Server should persist explicit real-install approval separately from dry-run approval");
+    assert.ok(serverSource.includes("SKILL_ROLLBACK_ID_REQUIRED"), "Server should block rollback requests that do not name an explicit rollback snapshot id");
+    assert.ok(serverSource.includes("clientState.skillInstallApprovals"), "Client state should include skill install approval status");
+    assert.ok(serverSource.includes("productionStatusLabel"), "Server should expose owner-facing production readiness labels");
+    assert.ok(serverSource.includes("productionReady: readiness.productionReady"), "Server should expose productionReady separately from ready/configured");
+    assert.ok(runtimeSource.includes("function validateSkillPackageProtocol"), "Skill Runtime should validate third-party skill_package protocol metadata");
+    assert.ok(runtimeSource.includes("function verifySkillPackageArtifact"), "Skill Runtime should verify real skill_package artifacts before promotion");
+    assert.ok(runtimeSource.includes("DOWNLOAD_SKILL_PACKAGE_SCRIPT"), "Skill Runtime should download or copy skill_package artifacts inside isolated runtime");
+    assert.ok(runtimeSource.includes("EXTRACT_SKILL_PACKAGE_MANIFEST_SCRIPT"), "Skill Runtime should extract skill manifests from skill_package artifacts");
+    assert.ok(runtimeSource.includes("SKILL_PACKAGE_ARTIFACT_MISSING"), "Skill Runtime should block skill_package promotion when the artifact is missing");
+    assert.ok(runtimeSource.includes("SKILL_PACKAGE_DIGEST_MISMATCH"), "Skill Runtime should block skill_package promotion when the digest does not match");
+    assert.ok(runtimeSource.includes("SUPPORTED_SKILL_PACKAGE_FORMATS"), "Skill Runtime should restrict skill_package promotion to supported package formats");
+    assert.ok(runtimeSource.includes("SKILL_PACKAGE_FORMAT_UNSUPPORTED"), "Skill Runtime should block unsupported skill_package formats");
+    assert.ok(runtimeSource.includes("packageProtocolRequired"), "Skill Runtime approvals should mark skill_package protocol metadata as required");
+    assert.ok(runtimeSource.includes("packageProtocol:"), "Skill Runtime install records should persist skill_package protocol metadata");
+    assert.ok(runtimeSource.includes("packageVerification"), "Skill Runtime lock and install records should persist package verification evidence");
+    assert.ok(runtimeSource.includes("function auditInstalledSkillProductionReadiness"), "Skill Runtime should audit installed skills before marking them production-ready");
+    assert.ok(runtimeSource.includes("SKILL_LOCK_MISSING"), "Installed skill audit should block skills without a lock file");
+    assert.ok(runtimeSource.includes("SKILL_INSTALL_RECORD_MISSING"), "Installed skill audit should block skills without an install record");
+    assert.ok(runtimeSource.includes("SKILL_MANIFEST_LOCK_MISMATCH"), "Installed skill audit should detect manifest/lock mismatches");
+    assert.ok(runtimeSource.includes("SKILL_SECURITY_REVIEW_MISSING"), "Installed skill audit should require security review evidence");
+    assert.ok(skillRuntimeTestSource.includes("auditInstalledSkillProductionReadiness"), "Skill runtime regression should cover installed skill production readiness audit");
+    assert.ok(skillRuntimeTestSource.includes("manifest-only skills must not be production-ready"), "Regression should block manifest-only fake skills");
+    assert.ok(skillRuntimeTestSource.includes("unpinned external skills must not pass production readiness"), "Regression should block unpinned external skills");
+    assert.ok(skillRuntimeTestSource.includes("digest-mismatched skill_package installs must not pass production readiness"), "Regression should block digest-mismatched skill packages");
+    assert.ok(serverSource.includes("auditInstalledSkillProductionReadiness"), "Server registry should enforce installed skill production audit");
+    assert.ok(serverSource.includes("installedSkillAuditStatus"), "Server registry should expose installed skill audit status to CEO/UI readiness");
+    assert.ok(serverSource.includes("installed_audit_blocked"), "Production readiness should block installed skills that fail audit");
     for (const selector of ["data-test-skill", "data-config-skill", "data-validate-skill", "data-skill-toggle"]) {
       assert.ok(appSource.includes(selector), `Integration Center should expose ${selector} actions`);
     }
@@ -320,6 +402,7 @@ async function main() {
       "scripts/platform-safety-regression-check.js",
       "scripts/skill-capability-regression-check.js",
       "scripts/skill-platform-e2e-regression-check.js",
+      "scripts/skill-production-readiness-check.js",
       "scripts/mission-plan-architecture-check.js",
       "scripts/mission-plan-behavior-check.js",
       "scripts/docreader-production-audit.js",

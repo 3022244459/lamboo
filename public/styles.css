@@ -17,6 +17,259 @@
   color-scheme: light;
 }
 
+/* Customer service: real conversation inbox layout. */
+.enterprise-app .customer-service-page .cs-chat-panel {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+}
+
+.enterprise-app .customer-service-page .cs-chat-layout {
+  display: grid;
+  grid-template-columns: clamp(168px, 23%, 230px) minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+  border-right: 1px solid rgba(203, 213, 225, 0.72);
+  background: rgba(248, 251, 255, 0.72);
+}
+
+.enterprise-app .customer-service-page .cs-conversation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-head strong {
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 820;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-head span {
+  color: #64748b;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 3px;
+  scrollbar-width: none;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-list::-webkit-scrollbar {
+  display: none;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-item {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 9px;
+  width: 100%;
+  padding: 9px;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.04);
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-item:hover {
+  transform: translateY(-1px);
+  border-color: #bfdbfe;
+  box-shadow: 0 12px 24px rgba(37, 99, 235, 0.1);
+}
+
+.enterprise-app .customer-service-page .cs-conversation-item.active {
+  border-color: #6ea0ff;
+  background: linear-gradient(180deg, #ffffff, #eff6ff);
+  box-shadow: 0 14px 30px rgba(37, 99, 235, 0.14);
+}
+
+.enterprise-app .customer-service-page .cs-conversation-avatar {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 13px;
+  background: #eaf2ff;
+  color: #2563eb;
+  font-size: 13px;
+  font-weight: 850;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-avatar.tone-0,
+.enterprise-app .customer-service-page .cs-avatar.tone-0 {
+  background: #eaf2ff;
+  color: #2563eb;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-avatar.tone-1,
+.enterprise-app .customer-service-page .cs-avatar.tone-1 {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-avatar.tone-2,
+.enterprise-app .customer-service-page .cs-avatar.tone-2 {
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-avatar.tone-3,
+.enterprise-app .customer-service-page .cs-avatar.tone-3 {
+  background: #f5f3ff;
+  color: #6d28d9;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-avatar.tone-4,
+.enterprise-app .customer-service-page .cs-avatar.tone-4 {
+  background: #f0fdfa;
+  color: #0f766e;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-avatar.tone-5,
+.enterprise-app .customer-service-page .cs-avatar.tone-5 {
+  background: #fdf2f8;
+  color: #be185d;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-avatar.image,
+.enterprise-app .customer-service-page .cs-avatar.image {
+  overflow: hidden;
+  padding: 0;
+  background: #e2e8f0;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-avatar.image img,
+.enterprise-app .customer-service-page .cs-avatar.image img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-copy strong,
+.enterprise-app .customer-service-page .cs-conversation-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-copy strong {
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 780;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-copy span {
+  color: #64748b;
+  font-size: 11px;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-meta em {
+  flex: 0 0 auto;
+  color: #64748b;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 720;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-meta em.high {
+  color: #e11d48;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-empty {
+  display: grid;
+  gap: 5px;
+  padding: 14px 12px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.7);
+  color: #64748b;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-empty strong {
+  color: #0f172a;
+  font-size: 12px;
+}
+
+.enterprise-app .customer-service-page .cs-conversation-empty span {
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.enterprise-app .customer-service-page .cs-chat-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.enterprise-app .customer-service-page .cs-chat-main .cs-chat-head,
+.enterprise-app .customer-service-page .cs-chat-main .cs-escalation-banner,
+.enterprise-app .customer-service-page .cs-chat-main .cs-composer {
+  flex: 0 0 auto;
+}
+
+.enterprise-app .customer-service-page .cs-chat-main .cs-chat-stream {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.enterprise-app .customer-service-page .cs-message p {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.enterprise-app .customer-service-page .cs-message-row.customer .cs-message {
+  min-width: 180px;
+  max-width: min(72%, 520px);
+}
+
+@media (max-width: 1500px) {
+  .enterprise-app .customer-service-page .cs-chat-layout {
+    grid-template-columns: 170px minmax(0, 1fr);
+  }
+
+  .enterprise-app .customer-service-page .cs-conversation-panel {
+    padding: 10px;
+  }
+}
+
 * {
   box-sizing: border-box;
 }
@@ -1625,6 +1878,144 @@ button {
   background: #fff;
   box-shadow: 2px 3px 0 var(--ink);
   font-weight: 900;
+}
+
+.industry-watch-blueprint {
+  display: grid;
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid #dbe7ff;
+  border-radius: 22px;
+  background:
+    radial-gradient(circle at 1px 1px, rgba(37, 99, 235, 0.13) 1px, transparent 0) 0 0 / 18px 18px,
+    linear-gradient(135deg, rgba(239, 246, 255, 0.92), rgba(255, 255, 255, 0.96));
+  box-shadow: 0 20px 56px rgba(15, 23, 42, 0.08);
+}
+
+.industry-watch-head {
+  display: grid;
+  gap: 8px;
+}
+
+.industry-watch-head h3 {
+  margin: 0;
+  color: #0f172a;
+  font-size: clamp(22px, 2vw, 32px);
+  font-weight: 850;
+  letter-spacing: -0.02em;
+}
+
+.industry-watch-head p {
+  max-width: 860px;
+  color: #475467;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.7;
+}
+
+.industry-template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+}
+
+.industry-template-card {
+  display: grid;
+  gap: 8px;
+  min-height: 128px;
+  padding: 16px;
+  border: 1px solid #d7e3f5;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 16px 34px rgba(37, 99, 235, 0.08);
+  color: #0f172a;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.industry-template-card:hover {
+  transform: translateY(-3px);
+  border-color: #93c5fd;
+  box-shadow: 0 22px 48px rgba(37, 99, 235, 0.16);
+}
+
+.industry-template-card strong {
+  font-size: 16px;
+  font-weight: 850;
+}
+
+.industry-template-card span {
+  width: fit-content;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.industry-template-card small {
+  color: #667085;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.industry-watch-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(220px, 0.75fr);
+  gap: 12px;
+}
+
+.industry-watch-meta article {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid #e4e7ec;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.86);
+}
+
+.industry-watch-meta h4 {
+  margin: 0 0 10px;
+  color: #101828;
+  font-size: 13px;
+  font-weight: 850;
+}
+
+.industry-source-list,
+.industry-field-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.industry-source-list span,
+.industry-field-list span {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #dbe7ff;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #344054;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.industry-source-list span {
+  display: grid;
+  gap: 2px;
+  border-radius: 14px;
+}
+
+.industry-source-list small {
+  color: #667085;
+  font-size: 11px;
+}
+
+@media (max-width: 980px) {
+  .industry-watch-meta {
+    grid-template-columns: 1fr;
+  }
 }
 
 .watch-kpi-grid strong,
@@ -3699,6 +4090,175 @@ button {
   background: #f43f5e;
   box-shadow: 0 0 0 5px rgba(244, 63, 94, 0.12), 0 0 16px rgba(244, 63, 94, 0.28);
   animation: none;
+}
+
+.ceo-floating-approval {
+  display: grid;
+  gap: 8px;
+  margin: 0 12px 12px;
+  padding: 12px;
+  border: 1px solid rgba(37, 99, 235, 0.2);
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(239, 246, 255, 0.98), rgba(255, 255, 255, 0.96));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 10px 24px rgba(37, 99, 235, 0.08);
+}
+
+.ceo-floating-approval strong {
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1.35;
+}
+
+.ceo-floating-approval small {
+  color: #475569;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.ceo-floating-approval-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.ceo-approval-decision {
+  display: inline-grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  color: #fff;
+  font-size: 17px;
+  font-weight: 950;
+  cursor: pointer;
+  box-shadow: 0 10px 20px rgba(15, 23, 42, 0.12);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.ceo-approval-decision:hover {
+  transform: translateY(-1px) scale(1.04);
+  box-shadow: 0 14px 26px rgba(15, 23, 42, 0.16);
+}
+
+.ceo-approval-decision.approve {
+  background: linear-gradient(135deg, #22c55e, #16a34a);
+}
+
+.ceo-approval-decision.reject {
+  background: linear-gradient(135deg, #fb7185, #e11d48);
+}
+
+.runtime-approval-card {
+  margin-top: 16px;
+}
+
+.runtime-approval-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.runtime-approval-option {
+  position: relative;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 18px;
+  gap: 10px;
+  align-items: flex-start;
+  min-height: 96px;
+  padding: 14px;
+  border: 1px solid rgba(203, 213, 225, 0.82);
+  border-radius: 18px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.96), rgba(248, 250, 252, 0.92));
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.06);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease, background 0.18s ease;
+}
+
+.runtime-approval-option:hover {
+  transform: translateY(-1px);
+  border-color: rgba(37, 99, 235, 0.32);
+  box-shadow: 0 18px 42px rgba(37, 99, 235, 0.1);
+}
+
+.runtime-approval-option.selected {
+  border-color: rgba(37, 99, 235, 0.64);
+  background:
+    radial-gradient(circle at 92% 12%, rgba(37, 99, 235, 0.14), transparent 30%),
+    linear-gradient(135deg, rgba(239, 246, 255, 0.98), rgba(255, 255, 255, 0.96));
+  box-shadow: 0 20px 48px rgba(37, 99, 235, 0.16);
+}
+
+.runtime-approval-option:has(input:checked) {
+  border-color: rgba(37, 99, 235, 0.64);
+  background:
+    radial-gradient(circle at 92% 12%, rgba(37, 99, 235, 0.14), transparent 30%),
+    linear-gradient(135deg, rgba(239, 246, 255, 0.98), rgba(255, 255, 255, 0.96));
+  box-shadow: 0 20px 48px rgba(37, 99, 235, 0.16);
+}
+
+.runtime-approval-option input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.runtime-approval-icon {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid rgba(203, 213, 225, 0.78);
+  border-radius: 12px;
+  color: #2563eb;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 10px 22px rgba(15, 23, 42, 0.06);
+  font-size: 15px;
+  font-weight: 900;
+}
+
+.runtime-approval-option strong {
+  display: block;
+  margin-bottom: 5px;
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 850;
+  line-height: 1.25;
+}
+
+.runtime-approval-option small {
+  display: block;
+  color: #64748b;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.runtime-approval-option em {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  color: #2563eb;
+  font-style: normal;
+  font-size: 14px;
+  font-weight: 950;
+}
+
+@media (max-width: 1180px) {
+  .runtime-approval-options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .runtime-approval-options {
+    grid-template-columns: 1fr;
+  }
 }
 
 @keyframes capabilityPulse {
@@ -9167,6 +9727,11 @@ body,
   font-weight: 850;
 }
 
+.user-chip.guest > span {
+  background: #eef4ff;
+  color: #155eef;
+}
+
 .user-chip strong,
 .user-chip small {
   display: block;
@@ -9278,6 +9843,10 @@ body,
 
 .account-menu-item.danger {
   color: #344054;
+}
+
+.account-menu-item.primary {
+  color: #155eef;
 }
 
 .account-menu-icon {
@@ -10481,20 +11050,27 @@ body,
 .risk-table {
   display: grid;
   margin-top: 14px;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
   border-radius: 8px;
+  scrollbar-width: thin;
 }
 
 .risk-row {
   display: grid;
-  grid-template-columns: 58px minmax(210px, 1.35fr) minmax(130px, 0.9fr) 110px 118px 105px 86px;
+  grid-template-columns: 72px minmax(220px, 1.35fr) minmax(140px, 0.9fr) 120px 118px 110px 92px;
   align-items: center;
   gap: 12px;
+  min-width: 940px;
   min-height: 56px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--line-soft);
   color: #344054;
   font-size: 12px;
+}
+
+.risk-head span {
+  white-space: nowrap;
 }
 
 .risk-row:last-child {
@@ -11716,7 +12292,9 @@ body,
   gap: 0;
   border: 1px solid var(--line);
   border-radius: 10px;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
 }
 
 .signal-row {
@@ -11724,6 +12302,7 @@ body,
   grid-template-columns: 96px minmax(220px, 1.2fr) minmax(180px, 1fr) minmax(220px, 1fr) 116px;
   gap: 12px;
   align-items: center;
+  min-width: 920px;
   min-height: 58px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--line-soft);
@@ -11741,6 +12320,10 @@ body,
   color: #667085;
   font-size: 11px;
   font-weight: 820;
+}
+
+.signal-head span {
+  white-space: nowrap;
 }
 
 .signal-row strong,
@@ -12856,6 +13439,45 @@ body,
   -webkit-line-clamp: 1;
 }
 
+.plugin-production-pill {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 6px;
+  padding: 2px 8px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 999px;
+  background: rgba(248, 250, 252, 0.92);
+  color: #475569;
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 760;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.plugin-production-pill.ready {
+  border-color: rgba(34, 197, 94, 0.24);
+  background: rgba(220, 252, 231, 0.84);
+  color: #047857;
+}
+
+.plugin-production-pill.warning {
+  border-color: rgba(245, 158, 11, 0.28);
+  background: rgba(254, 243, 199, 0.82);
+  color: #b45309;
+}
+
+.plugin-production-pill.blocked {
+  border-color: rgba(248, 113, 113, 0.28);
+  background: rgba(254, 226, 226, 0.82);
+  color: #b91c1c;
+}
+
+.plugin-production-pill.muted {
+  color: #64748b;
+}
+
 .plugin-lights {
   display: inline-flex;
   flex-direction: column;
@@ -13597,6 +14219,206 @@ body,
   color: #475467;
   font-size: 13px;
   line-height: 1.55;
+}
+
+.enterprise-app .capability-report-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.enterprise-app .capability-report-card {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid rgba(203, 213, 225, 0.78);
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(248, 250, 252, 0.88));
+  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.04);
+}
+
+.enterprise-app button.capability-report-card {
+  width: 100%;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.enterprise-app .capability-report-card.actionable {
+  transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
+}
+
+.enterprise-app .capability-report-card.actionable:hover {
+  transform: translateY(-1px);
+  border-color: rgba(37, 99, 235, 0.34);
+  box-shadow: 0 14px 28px rgba(37, 99, 235, 0.1);
+}
+
+.enterprise-app .capability-report-card span {
+  display: block;
+  margin-bottom: 5px;
+  color: #667085;
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.enterprise-app .capability-report-card strong {
+  display: -webkit-box;
+  overflow: hidden;
+  color: #101828;
+  font-size: 12px;
+  line-height: 1.4;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+
+.enterprise-app .capability-report-card.ready {
+  border-color: rgba(34, 197, 94, 0.28);
+  background: linear-gradient(180deg, rgba(240, 253, 244, 0.92), rgba(255, 255, 255, 0.9));
+}
+
+.enterprise-app .capability-report-card.blocked {
+  border-color: rgba(249, 115, 22, 0.3);
+  background: linear-gradient(180deg, rgba(255, 247, 237, 0.96), rgba(255, 255, 255, 0.9));
+}
+
+.capability-resolution-modal {
+  width: min(1040px, calc(100vw - 48px));
+}
+
+.capability-report-view {
+  display: grid;
+  gap: 18px;
+}
+
+.capability-report-summary {
+  display: grid;
+  gap: 14px;
+}
+
+.capability-report-hero {
+  padding: 18px;
+  border: 1px solid rgba(203, 213, 225, 0.86);
+  border-radius: 20px;
+  background:
+    radial-gradient(circle at 8% 20%, rgba(37, 99, 235, 0.12), transparent 34%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.96), rgba(248, 250, 252, 0.92));
+  box-shadow: 0 18px 46px rgba(15, 23, 42, 0.08);
+}
+
+.capability-report-hero.ready {
+  border-color: rgba(34, 197, 94, 0.28);
+  background:
+    radial-gradient(circle at 8% 20%, rgba(34, 197, 94, 0.14), transparent 34%),
+    linear-gradient(135deg, rgba(240, 253, 244, 0.94), rgba(255, 255, 255, 0.92));
+}
+
+.capability-report-hero.blocked {
+  border-color: rgba(249, 115, 22, 0.28);
+  background:
+    radial-gradient(circle at 8% 20%, rgba(249, 115, 22, 0.13), transparent 34%),
+    linear-gradient(135deg, rgba(255, 247, 237, 0.96), rgba(255, 255, 255, 0.92));
+}
+
+.capability-report-hero span,
+.capability-report-summary-grid span {
+  display: block;
+  margin-bottom: 8px;
+  color: #667085;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.capability-report-hero strong {
+  display: block;
+  color: #101828;
+  font-size: 22px;
+  line-height: 1.35;
+}
+
+.capability-report-hero p,
+.capability-report-summary-grid p {
+  margin: 8px 0 0;
+  color: #667085;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.capability-report-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.capability-report-summary-grid > div {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid rgba(226, 232, 240, 0.92);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.045);
+}
+
+.capability-report-summary-grid strong {
+  display: block;
+  color: #101828;
+  font-size: 26px;
+  line-height: 1;
+}
+
+.capability-report-readable {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.capability-report-section {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.capability-report-section h4 {
+  margin: 0 0 10px;
+  color: #101828;
+  font-size: 14px;
+}
+
+.capability-report-section ul {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding-left: 18px;
+  color: #344054;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.capability-report-empty {
+  margin: 0;
+  color: #98a2b3;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.capability-report-raw pre {
+  max-height: min(66vh, 720px);
+  overflow: auto;
+  white-space: pre;
+}
+
+@media (max-width: 900px) {
+  .capability-report-summary-grid,
+  .capability-report-readable {
+    grid-template-columns: 1fr;
+  }
 }
 
 .enterprise-app .capability-step-list {
@@ -16582,7 +17404,7 @@ body,
 }
 
 .enterprise-app .ceo-mission-desk.ops-drawer-open .task-split-card {
-  transform: translate3d(-12px, -2px, 0);
+  transform: translate3d(-12px, 0, 0);
 }
 
 .enterprise-app .ceo-mission-desk .agent-flow-map,
@@ -16772,7 +17594,7 @@ body,
 }
 
 .enterprise-app .ceo-mission-desk.ops-drawer-open .task-split-card {
-  transform: translate3d(-10px, -1px, 0);
+  transform: translate3d(-10px, 0, 0);
 }
 
 .enterprise-app .ceo-mission-desk.ops-drawer-open .agent-flow-map {
@@ -17179,23 +18001,25 @@ body,
   z-index: 110;
   display: grid;
   place-items: center;
-  padding: 28px;
+  padding: 20px;
   background: rgba(15, 23, 42, 0.66);
   backdrop-filter: blur(10px);
 }
 
 .pricing-modal {
   position: relative;
-  width: min(1220px, calc(100vw - 56px));
-  max-height: min(88vh, 820px);
-  overflow: hidden;
-  padding: 62px 32px 28px;
+  width: min(1240px, calc(100vw - 40px));
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  padding: 52px 24px 22px;
   border: 1px solid rgba(226, 232, 240, 0.9);
   border-radius: 18px;
   background:
     radial-gradient(circle at 50% 0%, rgba(59, 130, 246, 0.08), transparent 36%),
     linear-gradient(180deg, #ffffff 0%, #fbfdff 100%);
   box-shadow: 0 26px 70px rgba(15, 23, 42, 0.32);
+  scrollbar-gutter: stable;
 }
 
 .pricing-close {
@@ -17224,23 +18048,23 @@ body,
 }
 
 .pricing-modal-head {
-  margin: 0 auto 36px;
+  margin: 0 auto 24px;
   text-align: center;
 }
 
 .pricing-modal-head h3 {
   margin: 0;
   color: #0f172a;
-  font-size: clamp(34px, 3vw, 48px);
+  font-size: clamp(30px, 2.6vw, 44px);
   font-weight: 950;
   line-height: 1.05;
   letter-spacing: 0;
 }
 
 .pricing-modal-head p {
-  margin: 16px 0 0;
+  margin: 12px 0 0;
   color: #64748b;
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 650;
   letter-spacing: 0;
 }
@@ -17255,8 +18079,8 @@ body,
   position: relative;
   display: flex;
   flex-direction: column;
-  min-height: 514px;
-  padding: 26px 22px 22px;
+  min-height: 442px;
+  padding: 22px 18px 18px;
   border: 1px solid #dbe3ef;
   border-radius: 14px;
   background:
@@ -17310,14 +18134,14 @@ body,
 .pricing-icon {
   display: grid;
   place-items: center;
-  width: 68px;
-  height: 68px;
-  margin: 0 auto 20px;
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 14px;
   border: 1px solid #dbe3ef;
   border-radius: 16px;
   background: linear-gradient(180deg, #ffffff, #f8fafc);
   color: #16a34a;
-  font-size: 34px;
+  font-size: 28px;
   font-weight: 800;
 }
 
@@ -17349,7 +18173,7 @@ body,
 .pricing-card h4 {
   margin: 0;
   color: #0f172a;
-  font-size: 27px;
+  font-size: 24px;
   font-weight: 900;
   line-height: 1.12;
   text-align: center;
@@ -17360,8 +18184,8 @@ body,
   align-items: baseline;
   justify-content: center;
   gap: 8px;
-  min-height: 58px;
-  margin-top: 10px;
+  min-height: 48px;
+  margin-top: 8px;
   color: #0f172a;
 }
 
@@ -17371,7 +18195,7 @@ body,
 }
 
 .pricing-price strong {
-  font-size: 44px;
+  font-size: 38px;
   font-weight: 950;
   line-height: 1;
 }
@@ -17384,19 +18208,19 @@ body,
 }
 
 .pricing-orange .pricing-price strong {
-  font-size: 24px;
+  font-size: 22px;
 }
 
 .pricing-divider {
   height: 1px;
-  margin: 20px 0 22px;
+  margin: 14px 0 16px;
   background: #e2e8f0;
 }
 
 .pricing-card ul {
   display: grid;
-  gap: 14px;
-  min-height: 168px;
+  gap: 10px;
+  min-height: 132px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -17408,7 +18232,7 @@ body,
   gap: 9px;
   align-items: start;
   color: #334155;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 650;
   line-height: 1.35;
 }
@@ -17457,7 +18281,7 @@ body,
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  margin: 14px 0 10px;
+  margin: 10px 0 10px;
 }
 
 .pricing-pay-options button {
@@ -17480,7 +18304,7 @@ body,
 
 .pricing-cta {
   width: 100%;
-  min-height: 52px;
+  min-height: 46px;
   margin-top: auto;
   border: 1px solid #cbd5e1;
   border-radius: 10px;
@@ -17520,7 +18344,7 @@ body,
 }
 
 .pricing-notice {
-  margin: 18px auto 0;
+  margin: 14px auto 0;
   max-width: 720px;
   padding: 11px 14px;
   border: 1px solid #bfdbfe;
@@ -17535,16 +18359,41 @@ body,
 .pricing-modal-foot {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 16px;
+  color: #64748b;
+}
+
+.pricing-modal-foot > div {
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
   gap: 8px;
-  margin-top: 22px;
-  color: #64748b;
+  min-width: 0;
 }
 
 .pricing-modal-foot p {
   margin: 0;
   font-size: 14px;
   font-weight: 700;
+}
+
+.pricing-modal-foot button {
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #0f172a;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.pricing-modal-foot button:hover {
+  border-color: #2563eb;
+  color: #2563eb;
 }
 
 .pricing-lock {
@@ -17570,6 +18419,9 @@ body,
 .auth-modal {
   position: relative;
   width: min(520px, calc(100vw - 36px));
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
   padding: 42px 28px 24px;
   border: 1px solid rgba(226, 232, 240, 0.95);
   border-radius: 18px;
@@ -17668,6 +18520,13 @@ body,
   box-shadow: 0 12px 24px rgba(37, 99, 235, 0.2);
 }
 
+.auth-actions button.danger {
+  border-color: #dc2626;
+  background: linear-gradient(180deg, #ef4444, #dc2626);
+  color: #ffffff;
+  box-shadow: 0 12px 24px rgba(220, 38, 38, 0.18);
+}
+
 .auth-actions button:disabled {
   cursor: not-allowed;
   opacity: 0.62;
@@ -17675,7 +18534,7 @@ body,
 
 @media (max-width: 1180px) {
   .pricing-modal {
-    overflow: auto;
+    width: min(760px, calc(100vw - 40px));
   }
 
   .pricing-plan-grid {
@@ -17683,7 +18542,87 @@ body,
   }
 
   .pricing-card {
-    min-height: 440px;
+    min-height: 390px;
+  }
+}
+
+@media (max-height: 820px) and (min-width: 1181px) {
+  .pricing-backdrop {
+    padding: 14px;
+  }
+
+  .pricing-modal {
+    width: min(1280px, calc(100vw - 28px));
+    max-height: calc(100vh - 28px);
+    max-height: calc(100dvh - 28px);
+    padding: 44px 20px 18px;
+  }
+
+  .pricing-close {
+    top: 16px;
+    right: 16px;
+    width: 36px;
+    height: 36px;
+    font-size: 26px;
+  }
+
+  .pricing-modal-head {
+    margin-bottom: 18px;
+  }
+
+  .pricing-modal-head h3 {
+    font-size: clamp(28px, 2.4vw, 38px);
+  }
+
+  .pricing-modal-head p {
+    font-size: 15px;
+  }
+
+  .pricing-card {
+    min-height: 392px;
+    padding: 18px 16px 16px;
+  }
+
+  .pricing-icon {
+    width: 48px;
+    height: 48px;
+    margin-bottom: 10px;
+    font-size: 24px;
+  }
+
+  .pricing-card h4 {
+    font-size: 22px;
+  }
+
+  .pricing-price {
+    min-height: 42px;
+  }
+
+  .pricing-price strong {
+    font-size: 34px;
+  }
+
+  .pricing-card ul {
+    gap: 8px;
+    min-height: 118px;
+  }
+
+  .pricing-card li {
+    font-size: 13px;
+  }
+
+  .pricing-pay-options button {
+    min-height: 30px;
+    font-size: 12px;
+  }
+
+  .pricing-cta {
+    min-height: 42px;
+    font-size: 14px;
+  }
+
+  .pricing-modal-foot {
+    margin-top: 12px;
   }
 }
 
@@ -19201,6 +20140,10 @@ body,
   overflow: hidden;
 }
 
+.cs-chat-panel.has-escalation {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
 .cs-chat-head {
   justify-content: space-between;
   gap: 12px;
@@ -19235,6 +20178,26 @@ body,
   gap: 8px;
 }
 
+.cs-conversation-select {
+  width: min(260px, 32vw);
+  min-width: 136px;
+  height: 30px;
+  padding: 0 30px 0 12px;
+  border: 1px solid #dbeafe;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 720;
+  outline: none;
+  box-shadow: 0 10px 24px rgba(37, 99, 235, 0.08);
+}
+
+.cs-conversation-select:focus {
+  border-color: #93c5fd;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.14);
+}
+
 .cs-pill,
 .cs-chat-actions button {
   display: inline-flex;
@@ -19259,6 +20222,50 @@ body,
   border-color: #fef3c7;
   background: #fffbeb;
   color: #d97706;
+}
+
+.cs-pill.risk {
+  border-color: #fecaca;
+  background: #fff1f2;
+  color: #be123c;
+}
+
+.cs-escalation-banner {
+  margin: 10px 14px 0;
+  padding: 10px 12px;
+  border: 1px solid #fecaca;
+  border-radius: 16px;
+  background:
+    linear-gradient(135deg, rgba(255, 241, 242, 0.98), rgba(255, 247, 237, 0.96));
+  color: #7f1d1d;
+  box-shadow: 0 14px 32px rgba(225, 29, 72, 0.08);
+}
+
+.cs-escalation-banner span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: #fb7185;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 820;
+}
+
+.cs-escalation-banner strong {
+  display: block;
+  margin-top: 6px;
+  color: #881337;
+  font-size: 13px;
+  font-weight: 840;
+}
+
+.cs-escalation-banner p {
+  margin: 4px 0 0;
+  color: #9f1239;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .cs-chat-stream {
@@ -19338,6 +20345,33 @@ body,
   color: #94a3b8;
   font-size: 11px;
   text-align: right;
+}
+
+.cs-message-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  margin-left: 6px;
+  padding: 0 7px;
+  border: 1px solid #bfdbfe;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 10px;
+  font-weight: 820;
+  vertical-align: middle;
+}
+
+.cs-message-tag.high {
+  border-color: #fecaca;
+  background: #fff1f2;
+  color: #be123c;
+}
+
+.cs-message-tag.warn {
+  border-color: #fed7aa;
+  background: #fff7ed;
+  color: #c2410c;
 }
 
 .cs-composer {
@@ -19507,6 +20541,97 @@ body,
   color: #64748b;
   font-size: 12px;
   line-height: 1.6;
+}
+
+.cs-risk-card {
+  padding: 14px;
+  border: 1px solid #fecaca;
+  border-radius: 18px;
+  background:
+    radial-gradient(circle at 12% 0%, rgba(251, 113, 133, 0.16), transparent 34%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(255, 247, 237, 0.96));
+  box-shadow: 0 16px 34px rgba(225, 29, 72, 0.08);
+}
+
+.cs-risk-head {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+}
+
+.cs-risk-head > span {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 14px;
+  background: #fff1f2;
+  color: #e11d48;
+}
+
+.cs-risk-head svg {
+  width: 17px;
+  height: 17px;
+}
+
+.cs-risk-head h3 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 15px;
+  font-weight: 840;
+}
+
+.cs-risk-head p,
+.cs-risk-summary {
+  margin: 3px 0 0;
+  color: #9f1239;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.cs-risk-head strong {
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #fff1f2;
+  color: #be123c;
+  font-size: 11px;
+}
+
+.cs-risk-summary {
+  margin-top: 10px;
+}
+
+.cs-risk-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.cs-risk-grid div {
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid #fee2e2;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.8);
+}
+
+.cs-risk-grid small {
+  display: block;
+  color: #94a3b8;
+  font-size: 10px;
+  font-weight: 760;
+}
+
+.cs-risk-grid strong {
+  display: block;
+  overflow: hidden;
+  margin-top: 3px;
+  color: #7f1d1d;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cs-ai-flow h3,
@@ -20220,6 +21345,13 @@ body,
   flex: 0 1 auto;
 }
 
+.enterprise-app .customer-service-page .cs-conversation-select {
+  width: min(220px, 26vw);
+  max-width: 100%;
+  height: 26px;
+  font-size: 11px;
+}
+
 .enterprise-app .customer-service-page .cs-chat-actions .cs-pill:nth-of-type(1) {
   max-width: 112px;
 }
@@ -20228,6 +21360,32 @@ body,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.enterprise-app .customer-service-page .cs-escalation-banner {
+  margin: 7px 12px 0;
+  padding: 8px 10px;
+  border-radius: 14px;
+}
+
+.enterprise-app .customer-service-page .cs-escalation-banner span {
+  min-height: 20px;
+  padding: 0 8px;
+  font-size: 10px;
+}
+
+.enterprise-app .customer-service-page .cs-escalation-banner strong {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.enterprise-app .customer-service-page .cs-escalation-banner p {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 3px;
+  font-size: 11px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .enterprise-app .customer-service-page .cs-empty-chat {
@@ -20253,6 +21411,40 @@ body,
 
 .enterprise-app .customer-service-page .cs-brain-panel > section {
   min-height: 0;
+}
+
+.enterprise-app .customer-service-page .cs-risk-card {
+  padding: 10px;
+  border-radius: 15px;
+}
+
+.enterprise-app .customer-service-page .cs-risk-head {
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.enterprise-app .customer-service-page .cs-risk-head > span {
+  width: 30px;
+  height: 30px;
+  border-radius: 12px;
+}
+
+.enterprise-app .customer-service-page .cs-risk-head h3 {
+  font-size: 13px;
+}
+
+.enterprise-app .customer-service-page .cs-risk-head p,
+.enterprise-app .customer-service-page .cs-risk-summary {
+  font-size: 11px;
+}
+
+.enterprise-app .customer-service-page .cs-risk-grid {
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.enterprise-app .customer-service-page .cs-risk-grid div {
+  padding: 6px 7px;
 }
 
 .enterprise-app .customer-service-page .cs-knowledge-grid {
@@ -20447,6 +21639,10 @@ body,
 
 .enterprise-app .plugin-module.slotted .plugin-copy strong {
   font-size: 10.5px !important;
+}
+
+.enterprise-app .plugin-module.slotted .plugin-production-pill {
+  display: none !important;
 }
 
 .enterprise-app .plugin-module .plugin-actions,
@@ -21023,4 +22219,2226 @@ body .enterprise-app .ceo-mission-desk .worker-card-head .enterprise-status {
 body .enterprise-app .ceo-ops-popover:not(.entering):not(.closing) {
   animation: none !important;
   transform: translate3d(0, 0, 0) scale(1) !important;
+}
+
+/* 2026-07-03: customer-service knowledge modal + CEO drawer final stabilizers. */
+body .enterprise-app .cs-knowledge-modal,
+body .enterprise-app .cs-knowledge-modal * {
+  writing-mode: horizontal-tb !important;
+  text-orientation: mixed !important;
+  word-break: normal !important;
+  overflow-wrap: anywhere !important;
+}
+
+body .enterprise-app .cs-knowledge-modal {
+  width: min(880px, calc(100vw - 56px)) !important;
+  max-height: min(78vh, 720px) !important;
+  overflow: hidden !important;
+}
+
+body .enterprise-app .cs-knowledge-modal .readme-modal-body {
+  max-height: calc(min(78vh, 720px) - 96px) !important;
+  overflow: auto !important;
+}
+
+body .enterprise-app .cs-knowledge-modal-body section {
+  display: grid !important;
+  gap: 10px !important;
+  padding: 16px 18px !important;
+  border: 1px solid rgba(219, 234, 254, 0.9) !important;
+  border-radius: 18px !important;
+  background: rgba(255, 255, 255, 0.86) !important;
+}
+
+body .enterprise-app .cs-knowledge-modal-body strong {
+  color: #0f172a !important;
+  font-size: 15px !important;
+  line-height: 1.4 !important;
+}
+
+body .enterprise-app .cs-knowledge-modal-body p {
+  margin: 0 !important;
+  color: #334155 !important;
+  font-size: 14px !important;
+  line-height: 1.75 !important;
+}
+
+body .enterprise-app .cs-knowledge-examples {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 8px !important;
+}
+
+body .enterprise-app .cs-knowledge-examples span {
+  max-width: 100% !important;
+  padding: 7px 11px !important;
+  border: 1px solid rgba(191, 219, 254, 0.88) !important;
+  border-radius: 999px !important;
+  background: rgba(248, 251, 255, 0.92) !important;
+  color: #2563eb !important;
+  font-size: 13px !important;
+  font-weight: 760 !important;
+  line-height: 1.35 !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .mission-desk-column,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .mission-desk-column {
+  transform: translate3d(-8px, 0, 0) !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .task-split-card {
+  transform: translate3d(-10px, 0, 0) !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .agent-flow-map {
+  transform: translate3d(-3px, 0, 0) scale(0.992) !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .pixel-ceo-command {
+  transform: translate3d(-7px, 0, 0) !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .agent-flow-ceo,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .agent-flow-ceo,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card {
+  animation: none !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card:nth-child(1),
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card:nth-child(1) {
+  transform: translate3d(-2px, 0, 0) !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card:nth-child(2),
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card:nth-child(2) {
+  transform: translate3d(-8px, 0, 0) !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card:nth-child(3),
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card:nth-child(3) {
+  transform: translate3d(-14px, 0, 0) !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card:nth-child(4),
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card:nth-child(4) {
+  transform: translate3d(-20px, 0, 0) !important;
+}
+
+/* Codex-style settings console */
+body .enterprise-app .settings-page {
+  max-width: none !important;
+  width: 100% !important;
+  min-height: calc(100vh - 72px) !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  background:
+    radial-gradient(circle at 18% 0%, rgba(219, 234, 254, 0.55), transparent 34%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(248, 250, 252, 0.96)) !important;
+}
+
+body .enterprise-app .settings-shell {
+  display: grid !important;
+  grid-template-columns: 282px minmax(0, 1fr) !important;
+  min-height: calc(100vh - 72px) !important;
+  width: 100% !important;
+}
+
+body .enterprise-app .settings-nav-panel {
+  position: sticky !important;
+  top: 0 !important;
+  align-self: start !important;
+  height: calc(100vh - 72px) !important;
+  padding: 18px 10px 18px 12px !important;
+  overflow: auto !important;
+  border-right: 1px solid rgba(203, 213, 225, 0.72) !important;
+  background: rgba(241, 245, 249, 0.86) !important;
+  backdrop-filter: blur(18px) !important;
+}
+
+body .enterprise-app .settings-back-button {
+  width: 100% !important;
+  height: 38px !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: #64748b !important;
+  text-align: left !important;
+  font-size: 14px !important;
+  font-weight: 680 !important;
+  cursor: pointer !important;
+}
+
+body .enterprise-app .settings-search-box {
+  display: flex !important;
+  align-items: center !important;
+  height: 38px !important;
+  margin: 6px 0 22px !important;
+  padding: 0 13px !important;
+  border: 1px solid rgba(203, 213, 225, 0.85) !important;
+  border-radius: 12px !important;
+  background: rgba(255, 255, 255, 0.8) !important;
+  color: #94a3b8 !important;
+  font-size: 14px !important;
+}
+
+body .enterprise-app .settings-nav-group {
+  display: grid !important;
+  gap: 3px !important;
+  margin: 0 0 22px !important;
+}
+
+body .enterprise-app .settings-nav-group > span {
+  margin: 0 0 6px 4px !important;
+  color: #94a3b8 !important;
+  font-size: 13px !important;
+  font-weight: 760 !important;
+}
+
+body .enterprise-app .settings-nav-item {
+  display: grid !important;
+  grid-template-columns: 24px minmax(0, 1fr) auto !important;
+  align-items: center !important;
+  gap: 10px !important;
+  min-height: 42px !important;
+  padding: 0 12px !important;
+  border: 0 !important;
+  border-radius: 14px !important;
+  background: transparent !important;
+  color: #0f172a !important;
+  text-align: left !important;
+  cursor: pointer !important;
+  transition: background 0.16s ease, color 0.16s ease, transform 0.16s ease !important;
+}
+
+body .enterprise-app .settings-nav-item:hover {
+  background: rgba(255, 255, 255, 0.78) !important;
+}
+
+body .enterprise-app .settings-nav-item.active {
+  background: rgba(15, 23, 42, 0.06) !important;
+}
+
+body .enterprise-app .settings-nav-item > span {
+  color: #0f172a !important;
+  font-size: 17px !important;
+  line-height: 1 !important;
+}
+
+body .enterprise-app .settings-nav-item strong {
+  font-size: 15px !important;
+  font-weight: 720 !important;
+}
+
+body .enterprise-app .settings-nav-item small {
+  color: #94a3b8 !important;
+  font-size: 12px !important;
+  font-weight: 650 !important;
+}
+
+body .enterprise-app .settings-detail-panel {
+  width: min(1040px, calc(100vw - 340px)) !important;
+  height: calc(100vh - 72px) !important;
+  margin: 0 auto !important;
+  padding: clamp(46px, 6vh, 74px) 40px 80px !important;
+  overflow: auto !important;
+}
+
+body .enterprise-app .settings-detail-head {
+  display: flex !important;
+  align-items: flex-start !important;
+  justify-content: space-between !important;
+  gap: 24px !important;
+  margin-bottom: 42px !important;
+}
+
+body .enterprise-app .settings-kicker {
+  display: block !important;
+  margin-bottom: 10px !important;
+  color: #2563eb !important;
+  font-size: 12px !important;
+  font-weight: 820 !important;
+  letter-spacing: 0.08em !important;
+  text-transform: uppercase !important;
+}
+
+body .enterprise-app .settings-detail-head h1 {
+  margin: 0 0 8px !important;
+  color: #0f172a !important;
+  font-size: 34px !important;
+  line-height: 1.08 !important;
+  letter-spacing: -0.035em !important;
+}
+
+body .enterprise-app .settings-detail-head p {
+  margin: 0 !important;
+  color: #64748b !important;
+  line-height: 1.6 !important;
+}
+
+body .enterprise-app .settings-detail-form {
+  display: grid !important;
+  gap: 38px !important;
+}
+
+body .enterprise-app .settings-section-block {
+  display: grid !important;
+  gap: 0 !important;
+  padding: 0 2px !important;
+}
+
+body .enterprise-app .settings-section-block h2 {
+  margin: 0 0 18px !important;
+  color: #0f172a !important;
+  font-size: 20px !important;
+  letter-spacing: -0.02em !important;
+}
+
+body .enterprise-app .settings-block-desc {
+  margin: -8px 0 16px !important;
+  color: #64748b !important;
+  line-height: 1.65 !important;
+}
+
+body .enterprise-app .settings-row {
+  display: grid !important;
+  grid-template-columns: minmax(230px, 0.86fr) minmax(360px, 1.14fr) !important;
+  gap: 36px !important;
+  align-items: center !important;
+  min-height: 76px !important;
+  padding: 18px 0 !important;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.95) !important;
+}
+
+body .enterprise-app .settings-row.stacked {
+  grid-template-columns: 1fr !important;
+  align-items: start !important;
+}
+
+body .enterprise-app .settings-row strong {
+  display: block !important;
+  margin-bottom: 5px !important;
+  color: #111827 !important;
+  font-size: 15px !important;
+  font-weight: 720 !important;
+}
+
+body .enterprise-app .settings-row small {
+  display: block !important;
+  color: #8a94a6 !important;
+  font-size: 13px !important;
+  line-height: 1.5 !important;
+}
+
+body .enterprise-app .settings-row-control {
+  min-width: 0 !important;
+  display: flex !important;
+  justify-content: flex-end !important;
+  align-items: center !important;
+}
+
+body .enterprise-app .settings-row-control .field {
+  width: min(100%, 560px) !important;
+  min-height: 40px !important;
+  padding-inline: 14px !important;
+  border-radius: 12px !important;
+  border-color: rgba(203, 213, 225, 0.9) !important;
+  background: rgba(248, 250, 252, 0.9) !important;
+}
+
+body .enterprise-app .settings-inline-control {
+  width: min(100%, 560px) !important;
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) 128px !important;
+  gap: 10px !important;
+}
+
+body .enterprise-app .settings-choice-grid {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 12px !important;
+}
+
+body .enterprise-app .settings-choice {
+  position: relative !important;
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) 22px !important;
+  gap: 12px !important;
+  align-items: center !important;
+  min-height: 78px !important;
+  padding: 16px 18px !important;
+  border: 1px solid rgba(226, 232, 240, 0.92) !important;
+  border-radius: 16px !important;
+  background: rgba(255, 255, 255, 0.72) !important;
+  cursor: pointer !important;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease !important;
+}
+
+body .enterprise-app .settings-choice input {
+  position: absolute !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+body .enterprise-app .settings-choice.selected {
+  border-color: rgba(37, 99, 235, 0.36) !important;
+  background: rgba(239, 246, 255, 0.82) !important;
+  box-shadow: 0 14px 34px rgba(37, 99, 235, 0.09) !important;
+}
+
+body .enterprise-app .settings-choice:has(input:checked) {
+  border-color: rgba(37, 99, 235, 0.36) !important;
+  background: rgba(239, 246, 255, 0.82) !important;
+  box-shadow: 0 14px 34px rgba(37, 99, 235, 0.09) !important;
+}
+
+body .enterprise-app .settings-choice em {
+  width: 20px !important;
+  height: 20px !important;
+  border: 2px solid rgba(203, 213, 225, 0.96) !important;
+  border-radius: 999px !important;
+}
+
+body .enterprise-app .settings-choice.selected em {
+  border-color: #3b82f6 !important;
+  background: radial-gradient(circle, #3b82f6 42%, transparent 45%) !important;
+}
+
+body .enterprise-app .settings-choice:has(input:checked) em {
+  border-color: #3b82f6 !important;
+  background: radial-gradient(circle, #3b82f6 42%, transparent 45%) !important;
+}
+
+body .enterprise-app .settings-toggle {
+  position: relative !important;
+  display: inline-flex !important;
+  width: 48px !important;
+  height: 28px !important;
+  cursor: pointer !important;
+}
+
+body .enterprise-app .settings-toggle input {
+  position: absolute !important;
+  opacity: 0 !important;
+}
+
+body .enterprise-app .settings-toggle span {
+  position: absolute !important;
+  inset: 0 !important;
+  border-radius: 999px !important;
+  background: #cbd5e1 !important;
+  transition: background 0.16s ease !important;
+}
+
+body .enterprise-app .settings-toggle span::after {
+  content: "" !important;
+  position: absolute !important;
+  top: 3px !important;
+  left: 3px !important;
+  width: 22px !important;
+  height: 22px !important;
+  border-radius: 999px !important;
+  background: #fff !important;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18) !important;
+  transition: transform 0.16s ease !important;
+}
+
+body .enterprise-app .settings-toggle input:checked + span {
+  background: #3b82f6 !important;
+}
+
+body .enterprise-app .settings-toggle input:checked + span::after {
+  transform: translateX(20px) !important;
+}
+
+body .enterprise-app .settings-save-bar {
+  position: sticky !important;
+  bottom: 18px !important;
+  z-index: 4 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 16px !important;
+  margin-top: 10px !important;
+  padding: 14px 16px !important;
+  border: 1px solid rgba(203, 213, 225, 0.88) !important;
+  border-radius: 18px !important;
+  background: rgba(255, 255, 255, 0.88) !important;
+  box-shadow: 0 18px 45px rgba(15, 23, 42, 0.08) !important;
+  backdrop-filter: blur(18px) !important;
+}
+
+body .enterprise-app .settings-save-bar span {
+  color: #64748b !important;
+  font-size: 13px !important;
+}
+
+body .enterprise-app .settings-enterprise-security .settings-section,
+body .enterprise-app .settings-enterprise-security .form-grid {
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+}
+
+body .enterprise-app .settings-enterprise-security .settings-section h4 {
+  margin: 20px 0 12px !important;
+  font-size: 16px !important;
+}
+
+body .enterprise-app .settings-enterprise-security .form-grid {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  gap: 12px !important;
+}
+
+body .enterprise-app .settings-enterprise-security .field.wide {
+  grid-column: 1 / -1 !important;
+}
+
+@media (max-width: 1180px) {
+  body .enterprise-app .settings-shell {
+    grid-template-columns: 246px minmax(0, 1fr) !important;
+  }
+
+  body .enterprise-app .settings-detail-panel {
+    width: auto !important;
+    padding-inline: 28px !important;
+  }
+
+  body .enterprise-app .settings-row {
+    grid-template-columns: 1fr !important;
+    gap: 10px !important;
+    align-items: start !important;
+  }
+
+  body .enterprise-app .settings-row-control {
+    justify-content: stretch !important;
+  }
+}
+
+@media (max-width: 820px) {
+  body .enterprise-app .settings-shell {
+    grid-template-columns: 1fr !important;
+  }
+
+  body .enterprise-app .settings-nav-panel {
+    position: relative !important;
+    height: auto !important;
+    border-right: 0 !important;
+    border-bottom: 1px solid rgba(203, 213, 225, 0.72) !important;
+  }
+
+  body .enterprise-app .settings-detail-panel {
+    height: auto !important;
+    width: auto !important;
+    padding: 28px 18px 56px !important;
+  }
+
+  body .enterprise-app .settings-choice-grid,
+  body .enterprise-app .settings-enterprise-security .form-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+/* Skill Marketplace */
+.marketplace-backdrop {
+  z-index: 1100;
+}
+
+.marketplace-modal {
+  width: min(1180px, calc(100vw - 52px)) !important;
+  max-height: min(820px, calc(100vh - 56px)) !important;
+  overflow: hidden !important;
+  border: 1px solid rgba(203, 213, 225, 0.9) !important;
+  border-radius: 28px !important;
+  background:
+    radial-gradient(circle at 16% 12%, rgba(96, 165, 250, 0.12), transparent 26%),
+    radial-gradient(circle at 82% 8%, rgba(34, 197, 94, 0.1), transparent 22%),
+    rgba(255, 255, 255, 0.96) !important;
+  box-shadow: 0 30px 90px rgba(15, 23, 42, 0.18) !important;
+}
+
+.marketplace-modal-head {
+  padding: 24px 28px !important;
+}
+
+.marketplace-runtime-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  padding: 0 28px 18px;
+}
+
+.marketplace-runtime-strip span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 58px;
+  padding: 12px 16px;
+  border: 1px solid rgba(203, 213, 225, 0.84);
+  border-radius: 18px;
+  background: rgba(248, 250, 252, 0.78);
+}
+
+.marketplace-runtime-strip strong {
+  font-size: 24px;
+  letter-spacing: -0.03em;
+  color: #0f172a;
+}
+
+.marketplace-runtime-strip small {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.marketplace-body {
+  display: grid;
+  grid-template-columns: 420px minmax(0, 1fr);
+  gap: 18px;
+  padding: 0 28px 28px;
+  min-height: 520px;
+}
+
+.marketplace-list-panel,
+.marketplace-detail {
+  min-height: 0;
+  border: 1px solid rgba(203, 213, 225, 0.86);
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.8);
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.06);
+}
+
+.marketplace-list-panel {
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+}
+
+.marketplace-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 12px;
+}
+
+.marketplace-filter-row button {
+  border: 1px solid rgba(191, 219, 254, 0.95);
+  border-radius: 999px;
+  background: #fff;
+  color: #334155;
+  font-weight: 800;
+  font-size: 12px;
+  padding: 8px 11px;
+  cursor: pointer;
+}
+
+.marketplace-filter-row button.active {
+  border-color: rgba(37, 99, 235, 0.35);
+  background: #2563eb;
+  color: #fff;
+  box-shadow: 0 10px 24px rgba(37, 99, 235, 0.18);
+}
+
+.marketplace-card-list {
+  display: grid;
+  gap: 10px;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.marketplace-card {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 72px;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid rgba(203, 213, 225, 0.82);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.92);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.marketplace-card:hover,
+.marketplace-card.selected {
+  transform: translateY(-1px);
+  border-color: rgba(37, 99, 235, 0.34);
+  box-shadow: 0 18px 44px rgba(37, 99, 235, 0.12);
+}
+
+.marketplace-card-icon,
+.marketplace-detail-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #eef6ff, #fff);
+  border: 1px solid rgba(191, 219, 254, 0.9);
+}
+
+.marketplace-card-main {
+  min-width: 0;
+}
+
+.marketplace-card-main strong,
+.marketplace-card-main small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.marketplace-card-main strong {
+  color: #0f172a;
+  font-size: 14px;
+}
+
+.marketplace-card-main small {
+  margin-top: 4px;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.marketplace-card-status,
+.marketplace-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.marketplace-card-status.ok,
+.marketplace-pill.ok {
+  color: #047857;
+  background: #d1fae5;
+  border: 1px solid #86efac;
+}
+
+.marketplace-card-status.warn,
+.marketplace-pill.warn {
+  color: #92400e;
+  background: #fef3c7;
+  border: 1px solid #fde68a;
+}
+
+.marketplace-card-status.blocked,
+.marketplace-pill.blocked {
+  color: #b91c1c;
+  background: #fee2e2;
+  border: 1px solid #fecaca;
+}
+
+.marketplace-pill.neutral {
+  color: #475569;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.marketplace-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  overflow: auto;
+}
+
+.marketplace-detail-head {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: start;
+}
+
+.marketplace-detail h3 {
+  margin: 0 0 6px;
+  color: #0f172a;
+  font-size: 24px;
+  letter-spacing: -0.03em;
+}
+
+.marketplace-detail p {
+  margin: 0;
+  color: #475569;
+  line-height: 1.65;
+}
+
+.marketplace-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.marketplace-detail-grid.production-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.marketplace-detail-grid div {
+  min-height: 74px;
+  padding: 12px 14px;
+  border: 1px solid rgba(203, 213, 225, 0.82);
+  border-radius: 16px;
+  background: rgba(248, 250, 252, 0.82);
+}
+
+.marketplace-detail-grid small {
+  display: block;
+  margin-bottom: 6px;
+  color: #64748b;
+  font-weight: 800;
+}
+
+.marketplace-detail-grid strong {
+  display: block;
+  color: #0f172a;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.marketplace-notice {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid rgba(203, 213, 225, 0.9);
+  border-radius: 16px;
+  background: rgba(248, 250, 252, 0.92);
+  color: #334155;
+}
+
+.marketplace-notice strong {
+  color: #0f172a;
+  font-size: 14px;
+}
+
+.marketplace-notice span {
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.marketplace-notice.ok {
+  border-color: rgba(34, 197, 94, 0.32);
+  background: rgba(240, 253, 244, 0.82);
+}
+
+.marketplace-notice.warn {
+  border-color: rgba(245, 158, 11, 0.32);
+  background: rgba(255, 251, 235, 0.9);
+}
+
+.marketplace-notice.blocked {
+  border-color: rgba(244, 63, 94, 0.32);
+  background: rgba(255, 241, 242, 0.86);
+}
+
+.marketplace-governance {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid rgba(203, 213, 225, 0.9);
+  border-radius: 18px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(248, 250, 252, 0.86)),
+    radial-gradient(circle at 90% 10%, rgba(37, 99, 235, 0.08), transparent 28%);
+}
+
+.marketplace-governance-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.marketplace-governance-head strong {
+  color: #0f172a;
+  font-size: 15px;
+}
+
+.marketplace-governance-head small {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.marketplace-governance-row {
+  display: grid;
+  grid-template-columns: 92px 104px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.76);
+}
+
+.marketplace-governance-row span {
+  color: #64748b;
+  font-weight: 800;
+  font-size: 12px;
+}
+
+.marketplace-governance-row strong {
+  justify-self: start;
+  padding: 5px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: #334155;
+  background: #f1f5f9;
+  white-space: nowrap;
+}
+
+.marketplace-governance-row strong.ok {
+  color: #047857;
+  background: rgba(209, 250, 229, 0.86);
+}
+
+.marketplace-governance-row strong.warn {
+  color: #b45309;
+  background: rgba(254, 243, 199, 0.9);
+}
+
+.marketplace-governance-row strong.blocked {
+  color: #be123c;
+  background: rgba(255, 228, 230, 0.92);
+}
+
+.marketplace-governance-row small {
+  min-width: 0;
+  overflow: hidden;
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.marketplace-risk-list {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid rgba(191, 219, 254, 0.86);
+  border-radius: 18px;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.9), rgba(239, 246, 255, 0.72)),
+    radial-gradient(circle at 96% 12%, rgba(37, 99, 235, 0.08), transparent 28%);
+}
+
+.marketplace-risk-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.marketplace-risk-head strong {
+  color: #0f172a;
+  font-size: 15px;
+}
+
+.marketplace-risk-head small {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.marketplace-risk-item {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  min-height: 40px;
+  padding: 9px 11px;
+  border: 1px solid rgba(226, 232, 240, 0.95);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.marketplace-risk-item span {
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.marketplace-risk-item strong {
+  color: #0f172a;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.marketplace-risk-item.ok {
+  border-color: rgba(34, 197, 94, 0.22);
+}
+
+.marketplace-risk-item.warn {
+  border-color: rgba(245, 158, 11, 0.3);
+  background: rgba(255, 251, 235, 0.74);
+}
+
+.marketplace-risk-item.blocked {
+  border-color: rgba(244, 63, 94, 0.28);
+  background: rgba(255, 241, 242, 0.76);
+}
+
+.marketplace-policy {
+  padding: 16px;
+  border: 1px solid rgba(191, 219, 254, 0.88);
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(239, 246, 255, 0.78), rgba(255, 255, 255, 0.88));
+}
+
+.marketplace-policy h4 {
+  margin: 0 0 10px;
+  color: #0f172a;
+}
+
+.marketplace-policy ul {
+  margin: 0;
+  padding-left: 18px;
+  color: #475569;
+  line-height: 1.75;
+}
+
+.marketplace-permissions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.marketplace-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: auto;
+}
+
+.marketplace-empty {
+  padding: 24px;
+  color: #64748b;
+  text-align: center;
+}
+
+@media (max-width: 980px) {
+  .marketplace-body {
+    grid-template-columns: 1fr;
+  }
+
+  .marketplace-detail-grid.production-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .marketplace-runtime-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .marketplace-detail-grid.production-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+body .enterprise-app .industry-pack-grid {
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)) !important;
+  gap: 14px !important;
+}
+
+body .enterprise-app .industry-pack-choice {
+  align-items: flex-start !important;
+  cursor: default !important;
+  min-height: 220px !important;
+  position: relative !important;
+  padding: 18px !important;
+}
+
+body .enterprise-app .industry-pack-grid-readonly .industry-pack-choice.locked {
+  opacity: 0.56 !important;
+}
+
+body .enterprise-app .industry-pack-grid-readonly .industry-pack-choice.locked:hover {
+  transform: none !important;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.06) !important;
+}
+
+body .enterprise-app .industry-pack-lock {
+  position: absolute !important;
+  top: 14px !important;
+  right: 14px !important;
+  border: 1px solid rgba(37, 99, 235, 0.14) !important;
+  border-radius: 999px !important;
+  background: rgba(239, 246, 255, 0.96) !important;
+  color: #2563eb !important;
+  font-size: 11px !important;
+  font-weight: 820 !important;
+  line-height: 1 !important;
+  padding: 6px 9px !important;
+}
+
+body .enterprise-app .industry-pack-choice.locked .industry-pack-lock {
+  border-color: rgba(148, 163, 184, 0.25) !important;
+  background: rgba(248, 250, 252, 0.95) !important;
+  color: #64748b !important;
+}
+
+body .enterprise-app .industry-pack-choice > span {
+  display: grid !important;
+  gap: 8px !important;
+  min-width: 0 !important;
+}
+
+body .enterprise-app .industry-pack-choice b,
+body .enterprise-app .industry-pack-choice small {
+  overflow-wrap: anywhere !important;
+}
+
+body .enterprise-app .industry-pack-choice b {
+  color: #0f172a !important;
+  font-size: 18px !important;
+  letter-spacing: -0.01em !important;
+}
+
+body .enterprise-app .industry-pack-name {
+  color: #2563eb !important;
+  font-weight: 760 !important;
+}
+
+body .enterprise-app .industry-pack-tags {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 6px !important;
+}
+
+body .enterprise-app .industry-pack-tags i,
+body .enterprise-app .industry-delivery-grid span {
+  display: inline-flex !important;
+  align-items: center !important;
+  width: fit-content !important;
+  max-width: 100% !important;
+  border: 1px solid rgba(37, 99, 235, 0.14) !important;
+  border-radius: 999px !important;
+  background: rgba(239, 246, 255, 0.92) !important;
+  color: #1e3a8a !important;
+  font-size: 12px !important;
+  font-style: normal !important;
+  font-weight: 720 !important;
+  line-height: 1.2 !important;
+  padding: 5px 9px !important;
+  white-space: normal !important;
+}
+
+body .enterprise-app .industry-pack-foot {
+  margin-top: 2px !important;
+  color: #475569 !important;
+  font-weight: 720 !important;
+}
+
+body .enterprise-app .industry-pack-runtime-summary {
+  border: 1px solid rgba(148, 163, 184, 0.26) !important;
+  border-radius: 22px !important;
+  background:
+    radial-gradient(circle at 14% 0%, rgba(37, 99, 235, 0.10), transparent 36%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.96), rgba(248, 250, 252, 0.92)) !important;
+  box-shadow: 0 18px 44px rgba(15, 23, 42, 0.06) !important;
+  margin-top: 18px !important;
+  padding: 18px !important;
+}
+
+body .enterprise-app .industry-pack-runtime-summary > strong {
+  display: block !important;
+  color: #0f172a !important;
+  font-size: 18px !important;
+  margin: 8px 0 6px !important;
+}
+
+body .enterprise-app .industry-pack-runtime-summary > p {
+  color: #64748b !important;
+  line-height: 1.7 !important;
+  margin: 0 0 14px !important;
+}
+
+body .enterprise-app .industry-pack-runtime-grid {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 12px !important;
+}
+
+body .enterprise-app .industry-pack-runtime-grid article,
+body .enterprise-app .industry-delivery-grid article {
+  min-width: 0 !important;
+  border: 1px solid rgba(203, 213, 225, 0.72) !important;
+  border-radius: 18px !important;
+  background: rgba(255, 255, 255, 0.86) !important;
+  padding: 14px !important;
+}
+
+body .enterprise-app .industry-pack-runtime-grid strong,
+body .enterprise-app .industry-delivery-grid strong {
+  display: block !important;
+  color: #0f172a !important;
+  font-size: 14px !important;
+  margin-bottom: 10px !important;
+}
+
+body .enterprise-app .industry-pack-runtime-grid ul {
+  display: grid !important;
+  gap: 8px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  list-style: none !important;
+}
+
+body .enterprise-app .industry-pack-runtime-grid li {
+  color: #334155 !important;
+  font-size: 13px !important;
+  line-height: 1.55 !important;
+}
+
+body .enterprise-app .industry-delivery-standard {
+  display: grid !important;
+  gap: 14px !important;
+  margin: 12px 0 16px !important;
+  padding: 16px !important;
+  border: 1px solid rgba(191, 219, 254, 0.88) !important;
+  border-radius: 24px !important;
+  background:
+    radial-gradient(circle at 4% 0%, rgba(37, 99, 235, 0.12), transparent 34%),
+    radial-gradient(circle at 96% 12%, rgba(16, 185, 129, 0.10), transparent 32%),
+    rgba(255, 255, 255, 0.94) !important;
+  box-shadow: 0 20px 52px rgba(15, 23, 42, 0.06) !important;
+}
+
+body .enterprise-app .industry-delivery-head {
+  display: flex !important;
+  align-items: flex-start !important;
+  justify-content: space-between !important;
+  gap: 16px !important;
+}
+
+body .enterprise-app .industry-delivery-head h4 {
+  color: #0f172a !important;
+  font-size: 20px !important;
+  letter-spacing: -0.02em !important;
+  line-height: 1.25 !important;
+  margin: 8px 0 4px !important;
+}
+
+body .enterprise-app .industry-delivery-head p {
+  color: #64748b !important;
+  line-height: 1.65 !important;
+  margin: 0 !important;
+}
+
+body .enterprise-app .industry-delivery-grid {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 10px !important;
+}
+
+body .enterprise-app .industry-delivery-grid div {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 6px !important;
+}
+
+body .enterprise-app .industry-delivery-grid em {
+  color: #94a3b8 !important;
+  font-size: 13px !important;
+  font-style: normal !important;
+}
+
+@media (max-width: 1180px) {
+  body .enterprise-app .industry-delivery-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (max-width: 760px) {
+  body .enterprise-app .industry-pack-runtime-grid,
+  body .enterprise-app .industry-delivery-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  body .enterprise-app .industry-delivery-head {
+    display: grid !important;
+  }
+}
+
+/* 2026-07-06: CEO drawer motion final guard.
+   A single parent transform owns drawer avoidance; child cards do not run
+   drawer-specific transforms, preventing MissionPlan from hopping vertically. */
+body .enterprise-app .ceo-mission-desk {
+  --ceo-drawer-avoid-x: 0px;
+  --ceo-drawer-avoid-scale: 1;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter {
+  --ceo-drawer-avoid-x: clamp(-34px, -2.5vw, -18px);
+  --ceo-drawer-avoid-scale: 0.992;
+}
+
+body .enterprise-app .ceo-mission-desk .mission-desk-column {
+  width: 100% !important;
+  transform: translate3d(var(--ceo-drawer-avoid-x), 0, 0) scale(var(--ceo-drawer-avoid-scale)) !important;
+  transform-origin: center center !important;
+  transition:
+    transform 720ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 520ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 320ms ease !important;
+  will-change: transform;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .mission-desk-column {
+  --ceo-drawer-avoid-x: 0px;
+  --ceo-drawer-avoid-scale: 1;
+  transform: translate3d(0, 0, 0) scale(1) !important;
+  transition: transform 700ms cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .agent-flow-ceo,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .agent-flow-ceo,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card {
+  transform: none !important;
+  animation: none !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .task-card-grid {
+  transition: none !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card {
+  transition:
+    box-shadow 220ms ease,
+    border-color 220ms ease,
+    background-color 220ms ease !important;
+}
+
+body .enterprise-app .ceo-ops-stack.open {
+  transition:
+    transform 700ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 360ms ease !important;
+}
+
+body .enterprise-app .ceo-ops-popover {
+  transform-origin: right center !important;
+  contain: layout paint;
+  transition:
+    transform 680ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 380ms ease,
+    filter 520ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 520ms cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+body .enterprise-app .ceo-ops-popover.entering {
+  animation: ceoOpsPopoverEnterSmooth 680ms cubic-bezier(0.16, 1, 0.3, 1) both !important;
+}
+
+body .enterprise-app .ceo-ops-popover.closing {
+  transition:
+    transform 520ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 320ms ease,
+    filter 420ms ease !important;
+}
+
+@keyframes ceoOpsPopoverEnterSmooth {
+  0% {
+    opacity: 0;
+    transform: translate3d(34px, 0, 0) scale(0.986);
+    filter: blur(8px);
+  }
+
+  64% {
+    opacity: 1;
+    transform: translate3d(-1px, 0, 0) scale(1.002);
+    filter: blur(0);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
+  }
+}
+
+/* 2026-07-06: CEO drawer motion hard lock.
+   The drawer must never resize the CEO workbench. Older rules changed
+   padding-right, which made MissionPlan reflow vertically. Keep the grid
+   stable and move the agent area only with one compositor transform. */
+body .enterprise-app .ceo-mission-desk,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing {
+  grid-template-columns: minmax(0, 1fr) 58px !important;
+  gap: 16px !important;
+  padding: 10px !important;
+  padding-right: 10px !important;
+  transition: none !important;
+  overflow: hidden !important;
+}
+
+body .enterprise-app .ceo-mission-desk {
+  --ceo-drawer-avoid-x: 0px;
+  --ceo-drawer-avoid-scale: 1;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter {
+  --ceo-drawer-avoid-x: clamp(-30px, -2.1vw, -16px);
+  --ceo-drawer-avoid-scale: 0.994;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing {
+  --ceo-drawer-avoid-x: 0px;
+  --ceo-drawer-avoid-scale: 1;
+}
+
+body .enterprise-app .ceo-mission-desk .mission-desk-column {
+  width: 100% !important;
+  transform: translate3d(var(--ceo-drawer-avoid-x), 0, 0) scale(var(--ceo-drawer-avoid-scale)) !important;
+  transform-origin: center center !important;
+  transition:
+    transform 860ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 680ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 320ms ease !important;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .mission-desk-column,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .mission-desk-column {
+  filter: saturate(0.99) !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .mission-desk-column {
+  transform: translate3d(0, 0, 0) scale(1) !important;
+  transition:
+    transform 820ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 620ms cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .agent-flow-ceo,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .agent-flow-ceo,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .agent-flow-ceo,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .worker-task-card {
+  transform: none !important;
+  animation: none !important;
+  transition:
+    box-shadow 220ms ease,
+    border-color 220ms ease,
+    background-color 220ms ease,
+    opacity 220ms ease !important;
+}
+
+body .enterprise-app .ceo-ops-stack.open {
+  transition:
+    transform 820ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 420ms ease !important;
+}
+
+body .enterprise-app .ceo-ops-stack.closing {
+  transform: translate3d(24px, 0, 0) scale(0.992) !important;
+  opacity: 0 !important;
+  transition:
+    transform 760ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 420ms ease !important;
+}
+
+body .enterprise-app .ceo-ops-popover {
+  transform-origin: right center !important;
+  contain: layout paint;
+  transition:
+    transform 760ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 420ms ease,
+    filter 620ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 620ms cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+body .enterprise-app .ceo-ops-popover.entering {
+  animation: ceoOpsPopoverSpringInHardLock 760ms cubic-bezier(0.16, 1, 0.3, 1) both !important;
+}
+
+body .enterprise-app .ceo-ops-popover.closing {
+  transform: translate3d(30px, 0, 0) scale(0.988) !important;
+  opacity: 0 !important;
+  filter: blur(4px) !important;
+  transition:
+    transform 640ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 360ms ease,
+    filter 460ms ease !important;
+}
+
+@keyframes ceoOpsPopoverSpringInHardLock {
+  0% {
+    opacity: 0;
+    transform: translate3d(36px, 0, 0) scale(0.982);
+    filter: blur(8px);
+  }
+
+  72% {
+    opacity: 1;
+    transform: translate3d(-2px, 0, 0) scale(1.002);
+    filter: blur(0);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
+  }
+}
+
+/* 2026-07-06: final MissionPlan drawer correction.
+   Keep the agent canvas on a single horizontal compositor track. MissionPlan
+   used to trigger one preserved render plus child transforms, which showed up
+   as an extra upward jump. From here down, opening a drawer may only move the
+   left stage on X; children keep their own layout position. */
+body .enterprise-app .ceo-mission-desk,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing {
+  position: relative !important;
+  grid-template-columns: minmax(0, 1fr) 58px !important;
+  align-items: stretch !important;
+  align-content: stretch !important;
+  padding: 10px !important;
+  padding-right: 10px !important;
+  overflow: hidden !important;
+}
+
+body .enterprise-app .ceo-mission-desk {
+  --ceo-drawer-avoid-x: 0px;
+  --ceo-drawer-avoid-scale: 1;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter {
+  --ceo-drawer-avoid-x: clamp(-30px, -2.1vw, -16px);
+  --ceo-drawer-avoid-scale: 1;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing {
+  --ceo-drawer-avoid-x: 0px;
+  --ceo-drawer-avoid-scale: 1;
+}
+
+body .enterprise-app .ceo-mission-desk .mission-desk-column,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .mission-desk-column,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .mission-desk-column,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .mission-desk-column {
+  width: 100% !important;
+  min-height: 0 !important;
+  height: 100% !important;
+  align-self: stretch !important;
+  transform: translate3d(var(--ceo-drawer-avoid-x), 0, 0) !important;
+  transform-origin: center center !important;
+  transition: transform 820ms cubic-bezier(0.16, 1, 0.3, 1) !important;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .mission-desk-column {
+  transform: translate3d(0, 0, 0) !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .agent-flow-ceo,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .agent-flow-ceo,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .agent-flow-ceo,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .worker-task-card {
+  transform: none !important;
+  translate: none !important;
+  animation: none !important;
+}
+
+body .enterprise-app .ceo-ops-stack.open {
+  position: fixed !important;
+  top: 174px !important;
+  right: 110px !important;
+  z-index: 96 !important;
+  width: min(350px, 30vw) !important;
+  max-height: calc(100vh - 190px) !important;
+}
+
+/* 2026-07-06: CEO drawer compositor lock.
+   The CEO page is re-rendered when a drawer opens, so regular transitions can
+   start from the final layout and feel like a jump. This block makes the
+   rebuilt stage animate on a single X-only compositor track and prevents
+   MissionPlan from changing the vertical layout. */
+body .enterprise-app .ceo-mission-desk {
+  --ceo-drawer-open-x: clamp(-30px, -2.1vw, -16px);
+  --ceo-drawer-avoid-x: 0px;
+}
+
+body .enterprise-app .ceo-mission-desk,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) 58px !important;
+  grid-template-rows: minmax(0, 1fr) !important;
+  align-items: stretch !important;
+  align-content: stretch !important;
+  justify-items: stretch !important;
+  justify-content: stretch !important;
+  gap: 16px !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  padding: 10px !important;
+  padding-right: 10px !important;
+  overflow: hidden !important;
+  transition: none !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter {
+  --ceo-drawer-avoid-x: var(--ceo-drawer-open-x);
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing {
+  --ceo-drawer-avoid-x: 0px;
+}
+
+body .enterprise-app .ceo-mission-desk .mission-desk-column,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .mission-desk-column,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .mission-desk-column,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .mission-desk-column {
+  grid-column: 1 !important;
+  grid-row: 1 !important;
+  align-self: stretch !important;
+  justify-self: stretch !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  inset: auto !important;
+  transform: translate3d(var(--ceo-drawer-avoid-x), 0, 0) !important;
+  transform-origin: 50% 50% !important;
+  transition: transform 820ms cubic-bezier(0.16, 1, 0.3, 1) !important;
+  will-change: transform !important;
+  backface-visibility: hidden !important;
+  contain: layout paint !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .mission-desk-column {
+  animation: lambooCeoDrawerStageIn 820ms cubic-bezier(0.16, 1, 0.3, 1) both !important;
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .mission-desk-column {
+  animation: lambooCeoDrawerStageOut 820ms cubic-bezier(0.16, 1, 0.3, 1) both !important;
+}
+
+@keyframes lambooCeoDrawerStageIn {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+
+  to {
+    transform: translate3d(var(--ceo-drawer-open-x), 0, 0);
+  }
+}
+
+@keyframes lambooCeoDrawerStageOut {
+  from {
+    transform: translate3d(var(--ceo-drawer-open-x), 0, 0);
+  }
+
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .mission-desk-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .mission-desk-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .mission-desk-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .task-split-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .agent-flow-map,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .agent-flow-ceo,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .agent-flow-ceo,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .agent-flow-ceo,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .pixel-ceo-command,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .worker-task-card {
+  translate: none !important;
+  transform: none !important;
+  animation-name: none !important;
+}
+
+body .enterprise-app .ceo-ops-stack.open,
+body .enterprise-app .ceo-ops-stack.closing {
+  position: fixed !important;
+  top: 174px !important;
+  right: 110px !important;
+  z-index: 96 !important;
+  width: min(350px, 30vw) !important;
+  max-height: calc(100vh - 190px) !important;
+  transition: none !important;
+}
+
+body .enterprise-app .ceo-ops-stack.closing {
+  transform: none !important;
+  opacity: 1 !important;
+}
+
+body .enterprise-app .ceo-ops-popover.entering {
+  animation: lambooCeoDrawerPanelIn 760ms cubic-bezier(0.16, 1, 0.3, 1) both !important;
+}
+
+body .enterprise-app .ceo-ops-popover.closing {
+  animation: lambooCeoDrawerPanelOut 640ms cubic-bezier(0.16, 1, 0.3, 1) both !important;
+}
+
+@keyframes lambooCeoDrawerPanelIn {
+  from {
+    opacity: 0;
+    transform: translate3d(34px, 0, 0) scale(0.982);
+    filter: blur(8px);
+  }
+
+  76% {
+    opacity: 1;
+    transform: translate3d(-2px, 0, 0) scale(1.002);
+    filter: blur(0);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes lambooCeoDrawerPanelOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
+  }
+
+  to {
+    opacity: 0;
+    transform: translate3d(30px, 0, 0) scale(0.988);
+    filter: blur(4px);
+  }
+}
+
+/* 2026-07-06: malformed empty inline nodes must not enter the app grid.
+   If an old cached template creates an empty <small>, keep it out of layout so
+   drawer opening/closing cannot shrink the main stage and cause vertical jumps. */
+body .enterprise-app > small:empty,
+body .enterprise-app .enterprise-frame > small:empty,
+body .enterprise-app .main > small:empty,
+body .enterprise-app .main-content > small:empty,
+body .enterprise-app .ceo-mission-desk > small:empty {
+  position: absolute !important;
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+}
+
+/* 2026-07-06: stage motion is now owned by JS FLIP.
+   CSS keyframes on the rebuilt stage were racing the drawer layout state and
+   made Mission Plan look like it moved upward or snapped on close. */
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .mission-desk-column,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .mission-desk-column {
+  animation: none !important;
+}
+
+/* 2026-07-06: hide the transient horizontal scrollbar drawn by Chromium while
+   the CEO stage is FLIP-transformed during drawer close/open. Vertical scrolling
+   remains owned by the inner panels; the stage itself should never expose an X
+   scrollbar or gray underline. */
+body .enterprise-app .ceo-mission-desk,
+body .enterprise-app .ceo-mission-desk .mission-desk-column,
+body .enterprise-app .ceo-mission-desk .mission-desk-card,
+body .enterprise-app .ceo-mission-desk .task-split-card,
+body .enterprise-app .ceo-mission-desk .agent-flow-map,
+body .enterprise-app .ceo-mission-desk .task-card-grid,
+body .enterprise-app .ceo-mission-desk .pixel-ceo-command {
+  overflow-x: hidden !important;
+}
+
+body .enterprise-app .ceo-mission-desk .mission-desk-column::-webkit-scrollbar:horizontal,
+body .enterprise-app .ceo-mission-desk .mission-desk-card::-webkit-scrollbar:horizontal,
+body .enterprise-app .ceo-mission-desk .task-split-card::-webkit-scrollbar:horizontal,
+body .enterprise-app .ceo-mission-desk .agent-flow-map::-webkit-scrollbar:horizontal,
+body .enterprise-app .ceo-mission-desk .task-card-grid::-webkit-scrollbar:horizontal,
+body .enterprise-app .ceo-mission-desk .pixel-ceo-command::-webkit-scrollbar:horizontal {
+  display: none !important;
+  height: 0 !important;
+}
+
+body .enterprise-app .ceo-mission-desk .mission-desk-column > .mission-desk-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .mission-desk-column > .mission-desk-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .mission-desk-column > .mission-desk-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .mission-desk-column > .mission-desk-card {
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+}
+
+body .enterprise-app .ceo-mission-desk .mission-desk-column > .mission-desk-card::-webkit-scrollbar:horizontal {
+  display: none !important;
+  height: 0 !important;
+}
+
+/* 2026-07-06: the right CEO drawers should never draw a horizontal scrollbar.
+   Some drawer cards used overflow:auto, which Chromium rendered as a delayed gray
+   underline during the FLIP close/open animation. Keep vertical scroll only. */
+body .enterprise-app .ceo-ops-stack,
+body .enterprise-app .ceo-ops-stack.open,
+body .enterprise-app .ceo-ops-stack.closing,
+body .enterprise-app .ceo-ops-stack .enterprise-subcard,
+body .enterprise-app .ceo-ops-stack .mission-plan-table,
+body .enterprise-app .ceo-ops-stack .ceo-ops-card,
+body .enterprise-app .ceo-ops-stack .enterprise-table,
+body .enterprise-app .ceo-ops-stack .worker-queue-table,
+body .enterprise-app .ceo-ops-stack .recent-run-list,
+body .enterprise-app .mission-history-drawer-list {
+  overflow-x: hidden !important;
+}
+
+body .enterprise-app .ceo-ops-stack,
+body .enterprise-app .ceo-ops-stack.open,
+body .enterprise-app .ceo-ops-stack.closing {
+  overflow-y: auto !important;
+}
+
+body .enterprise-app .ceo-ops-stack .enterprise-subcard,
+body .enterprise-app .ceo-ops-stack .mission-plan-table,
+body .enterprise-app .ceo-ops-stack .ceo-ops-card,
+body .enterprise-app .ceo-ops-stack .enterprise-table,
+body .enterprise-app .ceo-ops-stack .worker-queue-table,
+body .enterprise-app .ceo-ops-stack .recent-run-list {
+  overflow-y: visible !important;
+}
+
+body .enterprise-app .mission-history-drawer-list {
+  overflow-y: auto !important;
+}
+
+body .enterprise-app .ceo-ops-stack *,
+body .enterprise-app .ceo-ops-stack .enterprise-subcard *,
+body .enterprise-app .ceo-ops-stack .mission-plan-table * {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+body .enterprise-app .ceo-ops-stack::-webkit-scrollbar:horizontal,
+body .enterprise-app .ceo-ops-stack .enterprise-subcard::-webkit-scrollbar:horizontal,
+body .enterprise-app .ceo-ops-stack .mission-plan-table::-webkit-scrollbar:horizontal,
+body .enterprise-app .ceo-ops-stack .ceo-ops-card::-webkit-scrollbar:horizontal,
+body .enterprise-app .ceo-ops-stack .enterprise-table::-webkit-scrollbar:horizontal,
+body .enterprise-app .ceo-ops-stack .worker-queue-table::-webkit-scrollbar:horizontal,
+body .enterprise-app .ceo-ops-stack .recent-run-list::-webkit-scrollbar:horizontal,
+body .enterprise-app .mission-history-drawer-list::-webkit-scrollbar:horizontal {
+  display: none !important;
+  height: 0 !important;
+}
+
+/* 2026-07-06: drawer close settle lock.
+   The right drawer motion should move only the outer CEO stage. Older rules let
+   the worker grid and each worker card transition independently, so closing the
+   drawer looked like: stage moves first, then card gaps settle a frame later.
+   Keep the four-agent layout static while the parent stage FLIP handles motion. */
+body .enterprise-app .ceo-mission-desk .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .task-card-grid,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .task-card-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 14px !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  transform: none !important;
+  translate: none !important;
+  animation: none !important;
+  transition: none !important;
+  will-change: auto !important;
+}
+
+body .enterprise-app .ceo-mission-desk .worker-task-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .worker-task-card,
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card:nth-child(1),
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card:nth-child(2),
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card:nth-child(3),
+body .enterprise-app .ceo-mission-desk.ops-drawer-open .worker-task-card:nth-child(4),
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card:nth-child(1),
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card:nth-child(2),
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card:nth-child(3),
+body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card:nth-child(4),
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .worker-task-card:nth-child(1),
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .worker-task-card:nth-child(2),
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .worker-task-card:nth-child(3),
+body .enterprise-app .ceo-mission-desk.ops-drawer-closing .worker-task-card:nth-child(4) {
+  transform: translate3d(0, 0, 0) !important;
+  translate: none !important;
+  animation: none !important;
+  transition:
+    border-color 220ms ease,
+    box-shadow 220ms ease,
+    background-color 220ms ease,
+    opacity 220ms ease !important;
+  will-change: auto !important;
+}
+
+body .enterprise-app .ceo-mission-desk .worker-task-card:hover {
+  transform: translate3d(0, -3px, 0) !important;
+}
+
+/* 2026-07-07: customer service real inbox final override.
+   Keep only verified callback/Webhook conversations visible in a WeChat-like
+   left conversation list, with the chat window on the right. This block is
+   intentionally placed at EOF so older customer-service rules cannot override it. */
+body .enterprise-app .customer-service-page .cs-chat-panel {
+  display: block !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+
+body .enterprise-app .customer-service-page .cs-chat-layout {
+  display: grid !important;
+  grid-template-columns: clamp(168px, 23%, 230px) minmax(0, 1fr) !important;
+  height: 100% !important;
+  min-height: 0 !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-panel {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 10px !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 12px !important;
+  border-right: 1px solid rgba(203, 213, 225, 0.72) !important;
+  background: rgba(248, 251, 255, 0.72) !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-head {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 8px !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-head strong {
+  color: #0f172a !important;
+  font-size: 13px !important;
+  font-weight: 820 !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-head span {
+  color: #64748b !important;
+  font-size: 11px !important;
+  white-space: nowrap !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-list {
+  display: flex !important;
+  flex: 1 1 auto !important;
+  flex-direction: column !important;
+  gap: 8px !important;
+  min-height: 0 !important;
+  overflow: auto !important;
+  padding-right: 3px !important;
+  scrollbar-width: none !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-list::-webkit-scrollbar {
+  display: none !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-item {
+  display: grid !important;
+  grid-template-columns: 34px minmax(0, 1fr) !important;
+  gap: 9px !important;
+  width: 100% !important;
+  padding: 9px !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 16px !important;
+  background: rgba(255, 255, 255, 0.9) !important;
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.04) !important;
+  color: inherit !important;
+  cursor: pointer !important;
+  text-align: left !important;
+  transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease, background 160ms ease !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-item:hover {
+  transform: translateY(-1px) !important;
+  border-color: #bfdbfe !important;
+  box-shadow: 0 12px 24px rgba(37, 99, 235, 0.1) !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-item.active {
+  border-color: #6ea0ff !important;
+  background: linear-gradient(180deg, #ffffff, #eff6ff) !important;
+  box-shadow: 0 14px 30px rgba(37, 99, 235, 0.14) !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-avatar {
+  display: grid !important;
+  place-items: center !important;
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 13px !important;
+  background: #eaf2ff !important;
+  color: #2563eb !important;
+  font-size: 13px !important;
+  font-weight: 850 !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-avatar.tone-0,
+body .enterprise-app .customer-service-page .cs-avatar.tone-0 {
+  background: #eaf2ff !important;
+  color: #2563eb !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-avatar.tone-1,
+body .enterprise-app .customer-service-page .cs-avatar.tone-1 {
+  background: #ecfdf5 !important;
+  color: #047857 !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-avatar.tone-2,
+body .enterprise-app .customer-service-page .cs-avatar.tone-2 {
+  background: #fff7ed !important;
+  color: #c2410c !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-avatar.tone-3,
+body .enterprise-app .customer-service-page .cs-avatar.tone-3 {
+  background: #f5f3ff !important;
+  color: #6d28d9 !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-avatar.tone-4,
+body .enterprise-app .customer-service-page .cs-avatar.tone-4 {
+  background: #f0fdfa !important;
+  color: #0f766e !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-avatar.tone-5,
+body .enterprise-app .customer-service-page .cs-avatar.tone-5 {
+  background: #fdf2f8 !important;
+  color: #be185d !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-avatar.image,
+body .enterprise-app .customer-service-page .cs-avatar.image {
+  overflow: hidden !important;
+  padding: 0 !important;
+  background: #e2e8f0 !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-avatar.image img,
+body .enterprise-app .customer-service-page .cs-avatar.image img {
+  width: 100% !important;
+  height: 100% !important;
+  display: block !important;
+  object-fit: cover !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-copy {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 3px !important;
+  min-width: 0 !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-copy strong,
+body .enterprise-app .customer-service-page .cs-conversation-copy span {
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-copy strong {
+  color: #0f172a !important;
+  font-size: 12px !important;
+  font-weight: 780 !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-copy span {
+  color: #64748b !important;
+  font-size: 11px !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-meta {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 6px !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-meta em {
+  flex: 0 0 auto !important;
+  color: #64748b !important;
+  font-size: 10px !important;
+  font-style: normal !important;
+  font-weight: 720 !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-meta em.high {
+  color: #e11d48 !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-empty {
+  display: grid !important;
+  gap: 5px !important;
+  padding: 14px 12px !important;
+  border: 1px dashed #cbd5e1 !important;
+  border-radius: 16px !important;
+  background: rgba(255, 255, 255, 0.7) !important;
+  color: #64748b !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-empty strong {
+  color: #0f172a !important;
+  font-size: 12px !important;
+}
+
+body .enterprise-app .customer-service-page .cs-conversation-empty span {
+  font-size: 11px !important;
+  line-height: 1.55 !important;
+}
+
+body .enterprise-app .customer-service-page .cs-chat-main {
+  display: flex !important;
+  flex-direction: column !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  height: 100% !important;
+}
+
+body .enterprise-app .customer-service-page .cs-chat-main .cs-chat-head,
+body .enterprise-app .customer-service-page .cs-chat-main .cs-escalation-banner,
+body .enterprise-app .customer-service-page .cs-chat-main .cs-composer {
+  flex: 0 0 auto !important;
+}
+
+body .enterprise-app .customer-service-page .cs-chat-main .cs-chat-stream {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+}
+
+body .enterprise-app .customer-service-page .cs-message p {
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+}
+
+body .enterprise-app .customer-service-page .cs-message-row.customer .cs-message {
+  min-width: 180px !important;
+  max-width: min(72%, 520px) !important;
+}
+
+@media (max-width: 1500px) {
+  body .enterprise-app .customer-service-page .cs-chat-layout {
+    grid-template-columns: 170px minmax(0, 1fr) !important;
+  }
+
+  body .enterprise-app .customer-service-page .cs-conversation-panel {
+    padding: 10px !important;
+  }
+}
+
+/* 2026-07-10: task feedback handoff. The final CEO message links directly to
+   the persistent deliverables drawer, while drawer-to-drawer switches reuse
+   the existing compositor animation instead of snapping between panels. */
+body .enterprise-app .ceo-inline-delivery-link {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 0 0 4px;
+  padding: 2px 8px;
+  border: 1px solid #bfd2ff;
+  border-radius: 6px;
+  background: #eef4ff;
+  color: #1749c6;
+  font: inherit;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+body .enterprise-app .ceo-inline-delivery-link:hover {
+  background: #e1ebff;
+}
+
+body .enterprise-app .ceo-inline-delivery-link:focus-visible {
+  outline: 2px solid rgba(37, 99, 235, 0.42);
+  outline-offset: 3px;
+}
+
+body .enterprise-app .ceo-ops-popover.closing {
+  pointer-events: none;
 }

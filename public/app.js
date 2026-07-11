@@ -1,31 +1,31 @@
 ﻿const app = document.getElementById("app");
 
 const tabs = [
-  { id: "ceo", label: "CEO 宸ヤ綔鍙?", sub: "Mission Desk" },
-  { id: "runs", label: "杩愯杩借釜", sub: "Runs / Tracing" },
-  { id: "watch", label: "鐩戞帶浠诲姟", sub: "Watch Missions" },
-  { id: "deliveries", label: "浜や粯浜х墿", sub: "Deliverables" },
-  { id: "knowledge", label: "鐭ヨ瘑搴?", sub: "Knowledge Base" },
-  { id: "datasources", label: "鏁版嵁婧?", sub: "Data Sources" },
-  { id: "integrations", label: "闆嗘垚涓績", sub: "Integrations" },
+  { id: "ceo", label: "CEO 工作台", sub: "Mission Desk" },
+  { id: "runs", label: "运行追踪", sub: "Runs / Tracing" },
+  { id: "watch", label: "监控任务", sub: "Watch Missions" },
+  { id: "deliveries", label: "交付产物", sub: "Deliverables" },
+  { id: "knowledge", label: "知识库", sub: "Knowledge Base" },
+  { id: "datasources", label: "数据源", sub: "Data Sources" },
+  { id: "integrations", label: "集成中心", sub: "Integrations" },
 ];
 
 const appTabs = [
-  { id: "ceo", label: "CEO 宸ヤ綔鍙?", sub: "Mission Desk" },
-  { id: "watch", label: "鏅鸿兘浠诲姟", sub: "Watch Missions" },
-  { id: "customerService", label: "鏅鸿兘瀹㈡湇", sub: "Customer Service" },
-  { id: "deliveries", label: "浜や粯浜х墿", sub: "Deliverables" },
-  { id: "knowledge", label: "鐭ヨ瘑搴?", sub: "Knowledge Base" },
-  { id: "integrations", label: "闆嗘垚涓績", sub: "Integrations" },
+  { id: "ceo", label: "CEO 工作台", sub: "Mission Desk" },
+  { id: "watch", label: "智能任务", sub: "Watch Missions" },
+  { id: "customerService", label: "智能客服", sub: "Customer Service" },
+  { id: "deliveries", label: "交付产物", sub: "Deliverables" },
+  { id: "knowledge", label: "知识库", sub: "Knowledge Base" },
+  { id: "integrations", label: "集成中心", sub: "Integrations" },
 ];
 
 const pipeline = [
-  ["Receive", "鎺ユ敹瀹㈡埛娑堟伅"],
-  ["Classify", "璇嗗埆鎰忓浘鍜岄闄?"],
-  ["Retrieve", "妫€绱紒涓氱煡璇嗗簱"],
-  ["Generate", "鐢熸垚甯︿緷鎹殑鍥炲"],
-  ["Route", "鑷姩鍥炲鎴栬浆浜哄伐"],
-  ["Review", "澶嶇洏骞舵矇娣€鐭ヨ瘑"],
+  ["Receive", "接收客户消息"],
+  ["Classify", "识别意图和风险"],
+  ["Retrieve", "检索企业知识库"],
+  ["Generate", "生成有依据的回复"],
+  ["Route", "自动回复或转人工"],
+  ["Review", "复盘并沉淀知识"],
 ];
 
 const agentStages = [
@@ -53,6 +53,7 @@ let selectedRunId = null;
 let selectedAgentRunId = null;
 let selectedWatchId = null;
 let selectedCustomerStoreId = localStorage.getItem("selectedCustomerStoreId") || "douyin_orchid";
+let activeCustomerServiceConversationId = localStorage.getItem("activeCustomerServiceConversationId") || "";
 let expandedCustomerKnowledge = localStorage.getItem("expandedCustomerKnowledge") || "orders";
 let customerStoreAiOverrides = (() => {
   try {
@@ -71,6 +72,9 @@ let customerServiceMessages = (() => {
 })();
 let customerServiceSocket = null;
 let customerServiceSocketRetry = null;
+let customerServiceRealtimeRefreshTimer = null;
+let customerServiceRealtimeRefreshInFlight = false;
+let customerServiceRealtimePoller = null;
 let customerServiceRealtimeStatus = "idle";
 let customerServiceNotice = "";
 let editingKnowledgeId = null;
@@ -86,6 +90,7 @@ let runtimeTick = Date.now();
 let runtimeTicker = null;
 let readmeModal = null;
 let manifestModal = null;
+let capabilityReportModal = null;
 let videoModal = null;
 let pricingModal = null;
 let pricingOrderPoller = null;
@@ -97,6 +102,11 @@ let liveStateLastError = "";
 let authModal = null;
 let accountSyncError = "";
 let accountMenuOpen = false;
+let logoutConfirmModal = null;
+let accountLogoutInFlight = false;
+let accountScopedStateReloadInFlight = false;
+const accountLogoutOverrideKey = "accountLogoutOverride";
+let startupAuthPromptDismissed = sessionStorage.getItem("startupAuthPromptDismissed") === "true";
 let skillConfigModal = null;
 let profileConfigModal = null;
 let customerServiceChannelModal = null;
@@ -111,6 +121,7 @@ let ceoBlueprintCollapsed = localStorage.getItem("ceoBlueprintCollapsed") !== "f
 let ceoBlueprintModal = false;
 let ceoPlanPreviewMission = null;
 let profileSection = localStorage.getItem("profileSection") || "overview";
+let settingsSection = localStorage.getItem("settingsSection") || "general";
 let douyinReplyDraft = null;
 let expandedMissionGroups = new Set();
 let missionHistoryCollapsed = localStorage.getItem("missionHistoryCollapsed") !== "false";
@@ -119,7 +130,7 @@ let ceoOpsDrawer = localStorage.getItem("ceoOpsDrawer") || "";
 let ceoOpsDrawers = (() => {
   try {
     const saved = JSON.parse(localStorage.getItem("ceoOpsDrawers") || "[]");
-    return Array.isArray(saved) ? saved.filter(Boolean) : [];
+    return Array.isArray(saved) ? saved.filter(Boolean).slice(-1) : [];
   } catch {
     return ceoOpsDrawer ? [ceoOpsDrawer] : [];
   }
@@ -128,12 +139,25 @@ let ceoOpsMotion = "";
 let ceoOpsEnteringDrawer = "";
 let ceoOpsMotionTimer = null;
 let ceoOpsMotionStartedAt = 0;
+let ceoOpsSwitchTarget = "";
+let ceoOpsSwitchTimer = null;
+let ceoOpsAutoTimer = null;
+let ceoOpsAutoOpenedAt = 0;
+let ceoOpsAutoPendingPhase = "";
+let ceoOpsManualOverrideUntil = 0;
+const ceoOpsAutoPhaseByMission = new Map();
+let ceoStageMotionFrame = null;
+let ceoStageMotionToken = 0;
 let ceoCanvasMode = localStorage.getItem("ceoCanvasMode") === "true";
 let pendingAttachments = [];
 let uploadingAttachments = [];
 let attachmentUploadError = "";
 let pendingCeoCommand = null;
 let integrationWorkbenchPlacements = null;
+let skillMarketplaceOpen = false;
+let skillMarketplaceFilter = localStorage.getItem("skillMarketplaceFilter") || "all";
+let skillMarketplaceSelectedId = localStorage.getItem("skillMarketplaceSelectedId") || "";
+let skillMarketplaceNotice = null;
 let ceoAssistantMessage = localStorage.getItem("ceoAssistantMessage") || "";
 let ceoAssistantPosition = (() => {
   try {
@@ -148,16 +172,16 @@ const attachmentUploadTimeoutMs = 30000;
 const pageSize = 10;
 const verticalWatchTemplates = [
   {
-    title: "鎶栭煶鍟嗘埛缁忚惀寮傚父鐩戞帶",
-    prompt: "姣忓ぉ鏃╀笂 8 鐐圭洃鎺ф垜鎶栭煶鍚庡彴鐨勫晢鎴锋暟鎹紝閲嶇偣鐪嬮€€娆剧巼寮傚父銆佹柊澧炲樊璇勩€佺嚎绱㈡湭璺熻繘銆佹垚浜や笅闄嶏紝鏈€澶氱粰鎴?5 鏉★紝鐢熸垚涓€灞忔竻鍗曘€?",
+    title: "抖音商户经营异常监控",
+    prompt: "每天早上 8 点监控我抖音后台的商户数据，重点看退款率异常、新增差评、线索未跟进、成交下降，最多给我 5 条，生成一屏清单。",
   },
   {
-    title: "瀹㈡埛娴佸け / 鏈窡杩涚洃鎺?",
-    prompt: "姣忓ぉ涓嬪崍 6 鐐瑰府鎴戠湅瀹㈡埛娴佸け鍜屾湭璺熻繘椋庨櫓锛屼粠閭銆丆RM銆佸伐鍗曞拰瀹㈡埛琛ㄩ噷鎵惧紓甯革紝鏈€澶氱粰鎴?5 鏉★紝骞剁粰鍑轰笅涓€姝ュ姩浣溿€?",
+    title: "客户流失 / 未跟进监控",
+    prompt: "每天下午 6 点帮我看客户流失和未跟进风险，从邮箱、CRM、工单和客户表里找异常，最多给我 5 条，并给出下一步动作。",
   },
   {
-    title: "鎶ヤ环 / 璁㈠崟 / 搴撳瓨寮傚父鐩戞帶",
-    prompt: "姣忓ぉ鏃╀笂 9 鐐圭洃鎺ц鍗曡〃銆佹姤浠疯〃鍜屽簱瀛樿〃锛屽彂鐜颁綆姣涘埄鎶ヤ环銆佸紓甯歌鍗曘€佸簱瀛樹綆浜庡畨鍏ㄧ嚎鏃舵渶澶氱粰鎴?5 鏉★紝鍙戠粰璐熻矗浜恒€?",
+    title: "报价 / 订单 / 库存异常监控",
+    prompt: "每天早上 9 点监控订单表、报价表和库存表，发现低毛利报价、异常订单、库存低于安全线时最多给我 5 条，发给负责人。",
   },
 ];
 let runPages = {
@@ -187,7 +211,7 @@ const mojibakeTextFixes = [
   ["鐏炴洖绱戠€佃壈鍩?", "灞曞紑瀵艰埅"],
   ["閺€鎯版崳鐎佃壈鍩?", "鏀惰捣瀵艰埅"],
   ["閺€鎯版崳娓氀勭埉", "鏀惰捣渚ф爮"],
-  ["鏉╂ɑ鐥呴張?Mission", "杩樻病鏈?Mission"],
+  ["鏉╂ɑ鐥呴張?Mission", "还没有 Mission"],
   ["娴犺濮?", "浠诲姟"],
   ["瀹搞儰缍旈崣", "宸ヤ綔鍙?"],
   ["鏉╂劘顢?", "杩愯"],
@@ -264,12 +288,306 @@ const mojibakeTextFixes = [
   ["闂嗚棙鍨氭稉顓炵妇", "集成中心"],
 ];
 
+const mojibakeFinalTextFixes = [
+  ["BYOK 妯’澧 KEY", "BYOK 模型 Key"],
+  ["BYOK 妯'澧 KEY", "BYOK 模型 Key"],
+  ["BYOK 妯�澧 KEY", "BYOK 模型 Key"],
+  ["妯’澧", "模型"],
+  ["妯'澧", "模型"],
+  ["妯�澧", "模型"],
+  ["滢文支妯“纷", "模型配置"],
+  ["滢文支妯", "模型配置"],
+  ["缃屾€", "配置"],
+  ["滑集", "设置"],
+  ["阁绵", "个人"],
+  ["闾€绫虹牭烽", "个人资料"],
+  ["璁捐", "设置"],
+  ["杩愯杩借釜", "运行追踪"],
+  ["鐩戞帶浠诲姟", "监控任务"],
+  ["鏅鸿兘浠诲姟", "智能任务"],
+  ["鏅鸿兘瀹㈡湇", "智能客服"],
+  ["鐭ヨ瘑搴?", "知识库"],
+  ["鏁版嵁婧?", "数据源"],
+  ["浜や粯浜х墿", "交付产物"],
+  ["闆嗘垚涓績", "集成中心"],
+  ["鏂囨。涓績", "文档中心"],
+  ["API & 闆嗘垚", "API & 集成"],
+  ["甯姪涓績", "帮助中心"],
+  ["褰撳墠绌洪棿", "当前空间"],
+  ["鎶栭煶鍟嗘埛鍚庡彴鏁版嵁婧?", "抖音商户后台数据源"],
+  ["Excel/CSV 涓氬姟琛ㄦ暟鎹簮", "Excel/CSV 业务表数据源"],
+  ["浜嬩欢鎺ユ敹鏁版嵁婧?", "事件接收数据源"],
+  ["鎶栭煶鍟嗘埛缁忚惀寮傚父鐩戞帶", "抖音商户经营异常监控"],
+  ["瀹㈡埛娴佸け / 鏈窡杩涚洃鎺?", "客户流失 / 未跟进监控"],
+  ["鎶ヤ环 / 璁㈠崟 / 搴撳瓨寮傚父鐩戞帶", "报价 / 订单 / 库存异常监控"],
+  ["姣忓ぉ鏃╀笂", "每天早上"],
+  ["姣忓ぉ涓嬪崍", "每天下午"],
+  ["鎶栭煶鍚庡彴", "抖音后台"],
+  ["鍟嗘埛鏁版嵁", "商户数据"],
+  ["閫€娆剧巼寮傚父", "退款率异常"],
+  ["鏂板宸瘎", "新增差评"],
+  ["绾跨储鏈窡杩涒", "线索未跟进"],
+  ["鎴愪氦涓嬮檷", "成交下降"],
+  ["鏈€澶氱粰鎴?", "最多给我"],
+  ["鐢熸垚涓€灞忔竻鍗?", "生成一屏清单"],
+  ["鎺ユ敹瀹㈡埛娑堟伅", "接收客户消息"],
+  ["璇嗗埆鎰忓浘鍜岄闄?", "识别意图和风险"],
+  ["妫€绱紒涓氱煡璇嗗簱", "检索企业知识库"],
+  ["鐢熸垚甯︿緷鎹殑鍥炲", "生成有依据的回复"],
+  ["鑷姩鍥炲鎴栬浆浜哄伐", "自动回复或转人工"],
+  ["澶嶇洏骞舵矇娣€鐭ヨ瘑", "复盘并沉淀知识"],
+  ["涓婁竴椤?", "上一页"],
+  ["涓嬩竴椤?", "下一页"],
+  ["绗?", "第"],
+  ["椤?", "页"],
+  ["褰撳墠璺熻繘闇€姹?", "当前跟进需求"],
+  ["鍘熷闇€姹?", "原始需求"],
+  ["浜や粯鏂囨。", "交付文档"],
+  ["浜や粯搴旂敤", "交付应用"],
+  ["杩炴帴", "连接"],
+  ["閰嶇疆", "配置"],
+  ["寮€鍚?", "启用"],
+  ["鍋滅敤", "停用"],
+  ["鍏抽棴", "关闭"],
+  ["鍙栨秷", "取消"],
+  ["淇濆瓨閰嶇疆", "保存配置"],
+  ["淇濆瓨骞惰繛鎺?", "保存并连接"],
+  ["鏌ョ湅瀹樻柟璇存槑", "查看官方说明"],
+  ["闄勪欢", "附件"],
+  ["涓婁紶", "上传"],
+  ["璧勬簮", "资源"],
+  ["姝ｅ湪璇诲彇鏂囨。...", "正在读取文档..."],
+  ["璇锋眰澶辫触", "请求失败"],
+  ["鏂囦欢璇诲彇澶辫触", "文件读取失败"],
+  ["闄勪欢涓婁紶澶辫触", "附件上传失败"],
+  ["闄勪欢涓婁紶瓒呮椂锛岃纭鏂囦欢澶у皬鍚庨噸璇?", "附件上传超时，请确认文件大小后重试"],
+  ["涓嬪崟鍜ㄨ", "下单咨询"],
+  ["鍞悗闂", "售后问题"],
+  ["鐗╂祦闂", "物流问题"],
+  ["浜у搧鍜ㄨ", "产品咨询"],
+  ["閫€娆鹃€€璐?", "退款退货"],
+  ["浼樻儬娲诲姩", "优惠活动"],
+  ["浠锋牸銆佸簱瀛樸€佽鏍笺€佷笅鍗曡矾寰勫拰鏀粯璇存槑銆?", "价格、库存、规格、下单路径和支付说明。"],
+  ["鎹㈣揣銆佺淮淇€佽ˉ鍙戙€佸彂绁ㄥ拰鍞悗宸ュ崟澶勭悊瑙勫垯銆?", "换货、维修、补发、发票和售后工单处理规则。"],
+  ["鍙戣揣鏃舵晥銆佽繍鍗曞彿銆佺鏀跺紓甯稿拰鐗╂祦鏀瑰潃銆?", "发货时效、运单号、签收异常和物流改址。"],
+  ["鍟嗗搧鍙傛暟銆侀€傞厤鍦烘櫙銆佸瑁呭樊寮傚拰鎺ㄨ崘璇濇湳銆?", "商品参数、适配场景、套装差异和推荐话术。"],
+  ["涓冨ぉ鏃犵悊鐢便€侀€€璐у湴鍧€銆侀€€娆炬椂鏁堝拰鍑瘉瑕佹眰銆?", "七天无理由、退货地址、退款时效和凭证要求。"],
+  ["浼氬憳浠枫€佸ソ璇勮繑銆佹弧鍑忓拰澶嶈喘浼樻儬銆?", "会员价、好评返、满减和复购优惠。"],
+  ["鐩爣", "目标"],
+  ["棰勬湡浜у嚭", "预期产出"],
+  ["浜у嚭", "产出"],
+  ["鏌ョ湅璇︽儏", "查看详情"],
+  ["浠诲姟璇︽儏", "任务详情"],
+  ["CEO 鐞嗚В璇︽儏", "CEO 理解详情"],
+  ["瀹屾暣 Mission Plan", "完整 Mission Plan"],
+  ["浠诲姟鐘舵€?", "任务状态"],
+  ["浠诲姟绫诲瀷", "任务类型"],
+  ["宸ュ叿 / 澶囨敞", "工具 / 备注"],
+  ["褰撳墠闇€姹?", "当前需求"],
+  ["鑰佹澘鍙鍥炲", "老板可见回复"],
+  ["瀹屾暣 JSON", "完整 JSON"],
+  ["娲惧彂浠诲姟", "派发任务"],
+  ["鎵ц璁″垝", "执行计划"],
+  ["缁х画杈撳叆鎮ㄧ殑闇€姹?", "继续输入您的需求"],
+  ["寮€濮嬫椂闂?", "开始时间"],
+  ["棰勮瀹屾垚", "预计完成"],
+  ["鐘舵€?", "状态"],
+  ["鏌ョ湅鍏ㄩ儴浠诲姟", "查看全部任务"],
+  ["娌℃湁 Worker 浠诲姟", "没有 Worker 任务"],
+  ["鏈鍙兘鍙渶瑕?CEO 鍥炲銆?", "本次可能只需要 CEO 回复。"],
+  ["鏆傛棤浜や粯鐗?", "暂无交付物"],
+  ["Worker 瀹屾垚鍚庝細鍑虹幇鍦ㄨ繖閲屻€?", "Worker 完成后会出现在这里。"],
+  ["鏆傛棤杩愯璁板綍", "暂无运行记录"],
+  ["鎵ц浠诲姟鍚庝細鏄剧ず銆?", "执行任务后会显示。"],
+  ["浠诲姟鍘嗗彶", "任务历史"],
+  ["鏀惰捣浠诲姟鍘嗗彶", "收起任务历史"],
+  ["灞曞紑浠诲姟鍘嗗彶", "展开任务历史"],
+  ["鍏抽棴浠诲姟鍘嗗彶", "关闭任务历史"],
+  ["鏆傛棤鍘嗗彶浠诲姟", "暂无历史任务"],
+  ["CEO 娲惧彂浠诲姟鍚庝細鍑虹幇鍦ㄨ繖閲屻€?", "CEO 派发任务后会出现在这里。"],
+  ["鎷栧姩 CEO 灏忓姪鎵?", "拖动 CEO 小助手"],
+  ["鎴戞槸 lamboo 鐨?CEO Brain锛屽綋鍓嶆寜绯荤粺閰嶇疆鐨勬ā鍨嬬綉鍏宠繍琛屻€傛垜鐨勮亴璐ｆ槸鐞嗚В浣犵殑鐩爣銆佽鍙栦笂涓嬫枃鍜屽凡閰嶇疆鑳藉姏锛岀敓鎴?Mission Plan锛屽苟璋冨害鍥涗釜 Worker 鎵ц銆?", "我是 lamboo 的 CEO Brain，当前按系统配置的模型网关运行。我的职责是理解你的目标、读取上下文和已配置能力，生成 Mission Plan，并调度四个 Worker 执行。"],
+  ["鏀惰捣渚ф爮", "收起侧栏"],
+  ["灞曞紑瀵艰埅", "展开导航"],
+  ["鏀惰捣瀵艰埅", "收起导航"],
+  ["灞曞紑钃濆浘", "展开蓝图"],
+  ["鏀惰捣钃濆浘", "收起蓝图"],
+  ["钃濆浘", "蓝图"],
+  ["CEO 鍏堢悊瑙ｇ洰鏍囥€佷笂涓嬫枃鍜岀己澶遍厤缃紝鍐嶆媶鎴愬憳宸ヤ换鍔°€?", "CEO 先理解目标、上下文和缺失配置，再拆成员工任务。"],
+  ["鑷劧璇█鎸囦护锛堜笌 CEO 瀵硅瘽锛?", "自然语言指令（与 CEO 对话）"],
+  ["寮曠敤璧勬簮", "引用资源"],
+  ["涓婁紶鏂囦欢", "上传文件"],
+  ["上传鏂囦欢", "上传文件"],
+  ["鑰佹澘涓€灞忛闄╂竻鍗?(Top 5)", "老板一屏风险清单 (Top 5)"],
+  ["鑰佹澘涓€灞忛闄╂竻鍗?", "老板一屏风险清单"],
+  ["浼樺厛绾?/span>", "优先级"],
+  ["椋庨櫓淇″彿", "风险信号"],
+  ["褰卞搷瀹㈡埛 / 搴楅摵鎸囨爣鍙樺寲瓒嬪娍", "影响客户 / 店铺指标变化趋势"],
+  ["褰卞搷瀹㈡埛 / 搴楅摵", "影响客户 / 店铺"],
+  ["鎸囨爣鍙樺寲", "指标变化"],
+  ["瓒嬪娍", "趋势"],
+  ["棣栨鍙戠幇", "首次发现"],
+  ["状态/span>", "状态"],
+  ["鏆傛棤椋庨櫓淇″彿", "暂无风险信号"],
+  ["鏆傛棤", "暂无"],
+  ["鏈€杩戜竴娆℃壂鎻忔病鏈夊懡涓渶瑕佽€佹澘澶勭悊鐨勫紓甯搞€?/p>", "最近一次扫描没有命中需要老板处理的异常。"],
+  ["鏁版嵁婧愬仴搴?/h3>", "数据源健康度"],
+  ["宸茶鍙栭厤缃?", "已读取配置"],
+  ["AI Orchestration 杩愯姒傝", "AI Orchestration 运行概览"],
+  ["鏌ョ湅杩愯璇︽儏", "查看运行详情"],
+  ["鎬濊€冧腑", "思考中"],
+  ["智能客服绠＄悊", "智能客服管理"],
+  ["AI 椹卞姩鐨勫叏娓犻亾瀹㈡湇锛?×24 灏忔椂鑷姩鍥炲锛屾彁鍗囧鎴蜂綋楠屻€?/p>", "AI 驱动的全渠道客服，7×24 小时自动回复，提升客户体验。"],
+  ["鍦ㄧ嚎搴楅摵", "在线店铺"],
+  ["杈冩槰鏃?", "较昨日 "],
+  ["AI 鎵樼涓?/small>", "AI 托管中"],
+  ["鎵樼鐜?", "托管率 "],
+  ["浠婃棩浼氳瘽", "今日会话"],
+  ["鑷姩瑙ｅ喅鐜?/small>", "自动解决率"],
+  ["Shopify 绾у悗鍙?/em>", "Shopify 级后台"],
+  ["搴楅摵鏍?/h2>", "店铺栏"],
+  ["娣诲姞搴楅摵", "添加店铺"],
+  ["鍦ㄧ嚎", "在线"],
+  ["宸查厤缃?", "已配置"],
+  ["绠＄悊", "管理"],
+  ["浜哄伐鎺ョ", "人工接管"],
+  ["AI 鑽夌", "AI 草稿"],
+  ["AI 鑷姩", "AI 自动"],
+  ["楂樼疆淇¤嚜鍔?", "高置信自动"],
+  ["绂荤嚎", "离线"],
+  ["闇€连接", "需连接"],
+  ["鏇村搴楅摵锛?锛?", "更多店铺（6）"],
+  ["更多店铺（6）/button>", "更多店铺（6）"],
+  ["褰撳墠浼氳瘽锛?", "当前会话："],
+  ["瀹炴椂宸茶繛鎺?", "实时已连接"],
+  ["AI 鍙弬涓?", "AI 可参与"],
+  ["杞汉宸ユ帴鍏?", "转人工接入"],
+  ["瀹?/span>", "客"],
+  ["瀹㈡埛涓嶉渶瑕佽繘鏂囦欢澶癸紝鎵€鏈夋湰鍦伴瑙堛€佸叕缃戝彂甯冭鍒掋€佸悗鍙板叆鍙ｉ兘鍦ㄨ繖閲屾煡鏀?/p>", "客户不需要进文件夹，所有本地预览、公网发布计划、后台入口都在这里查收。"],
+  ["鍥惧舰浜や粯", "图形交付"],
+  ["浜や粯娓呭崟", "交付清单"],
+  ["CEO 鍥炲", "CEO 回复"],
+  ["宸叉樉绀?", "已显示"],
+  ["鐭ヨ瘑搴撴潯", "知识库条"],
+  ["绗竴鐗堜娇鐢ㄧ畝鍗曞叧閿瘝妫€绱紝鍚庣画鍙浛鎹㈠悜閲忔暟鎹簱", "第一版使用简单关键词检索，后续可替换向量数据库"],
+  ["鍏ㄩ儴鐭ヨ瘑", "全部知识"],
+  ["智能客服知识库/button>", "智能客服知识库"],
+  ["浜哄伐娌夋穩", "人工沉淀"],
+  ["鍚敤", "启用"],
+  ["缂栬緫", "编辑"],
+  ["Python 实战班课程说?", "Python 实战班课程说明"],
+  ["报名价格与优惠规?", "报名价格与优惠规则"],
+  ["知识库未覆盖问?", "知识库未覆盖问题"],
+  ["企业客户需要合同模?", "企业客户需要合同模板"],
+  ["Python 实战班课程说？", "Python 实战班课程说明"],
+  ["报名价格与优惠规？", "报名价格与优惠规则"],
+  ["试听课预约流？", "试听课预约流程"],
+  ["课程周8 周", "课程周期 8 周"],
+  ["课1 次", "课 1 次"],
+  ["开？", "开课"],
+  ["退？", "退款"],
+  ["尾款？", "尾款。"],
+  ["处理？", "处理。"],
+  ["灏嗗閮ㄨ兘鍔涙嫋鍏ユ帴鍙ｆЫ锛岃 CEO Agent 璋冪敤瀹冧滑瀹屾垚浠诲姟銆?/p>", "将外部能力拖入接口槽，让 CEO Agent 调用它们完成任务。"],
+  ["鏍稿績连接", "核心连接"],
+  ["寰呮巿鏉?/small>", "待授权"],
+  ["杩愯状态/small>", "运行状态"],
+  ["绋冲畾", "稳定"],
+  ["鍏抽敭鑳藉姏宸插氨缁悗锛孋EO 鎵嶄細鍦?Mission Plan 涓皟鐢ㄥ畠浠€?/p>", "关键能力已就绪后，CEO 才会在 Mission Plan 中调用它们。"],
+  ["鎶栭煶鍟嗘埛鍚庡彴", "抖音商户后台"],
+  ["鏀粯缃戝叧", "支付网关"],
+  ["浼佷笟数据源", "企业数据源"],
+  ["閭鏀跺彂", "邮箱收发"],
+  ["鍙敤鎻掍欢搴?/h3>", "可用插件库"],
+  ["鎷栨嫿鎻掍欢鍒拌建閬撴彃妲借繘琛岃繛鎺?/p>", "拖拽插件到轨道插槽进行连接。"],
+  ["鎻掍欢甯傚満", "插件市场"],
+  ["鍏ㄩ儴绫诲瀷", "全部类型"],
+  ["鎶栭煶绉佷俊鍥炲鍔╂墜", "抖音私信回复助手"],
+  ["鏌ョ湅鎵弿缁撴灉涓庝俊鍙?/small>", "查看扫描结果与信号"],
+  ["澶嶅埗缁欏憳宸ユ垨瀹㈡埛", "复制给员工或客户"],
+  ["姣?\"1 day / 08:00", "每 1 day / 08:00"],
+  ["姣?\"1 澶? / 08:00", "每 1 天 / 08:00"],
+  ["姣?\"30 鍒嗛挓", "每 30 分钟"],
+  ["璁㈠崟鏌ヨ", "订单查询"],
+  ["鐗╂祦鏌ヨ", "物流查询"],
+  ["鍞悗澶勭悊", "售后处理"],
+  ["鎺ㄨ崘璇濇湳", "推荐话术"],
+  ["知识库/strong>AI 鍥炲绛栫暐", "知识库 / AI 回复策略"],
+  ["AI 鍥炲绛栫暐", "AI 回复策略"],
+  ["瀛︿範知识库+ 澶фā鍨嬫帹鐞?= 鏅鸿兘鑷姩鍥炲", "学习知识库 + 大模型推理 = 智能自动回复"],
+  ["鐭ヨ瘑搴撳涔?/strong>搴楅摵鐭ヨ瘑娌夋穩缁欑煡璇嗗簱", "知识库学习：店铺知识沉淀给知识库"],
+  ["鐭ヨ瘑搴撳涔?", "知识库学习"],
+  ["搴楅摵鐭ヨ瘑娌夋穩缁欑煡璇嗗簱", "店铺知识沉淀给知识库"],
+  ["澶фā鍨嬫帹鐞?/strong>鐞嗚В鎰忓浘鐢熸垚鏈€浼樼瓟妗?/small>", "大模型推理：理解意图生成最优答案"],
+  ["澶фā鍨嬫帹鐞?", "大模型推理"],
+  ["鐞嗚В鎰忓浘鐢熸垚鏈€浼樼瓟妗?", "理解意图生成最优答案"],
+  ["鐭ヨ瘑搴撳仴搴峰害", "知识库健康度"],
+  ["浼樼 92 鍒?/strong>", "优秀 92 分"],
+  ["鏈€杩戞洿鏂?/span>浠婂ぉ 09:32", "最近更新 今天 09:32"],
+  ["鏈€杩戞洿鏂?", "最近更新"],
+  ["浠婂ぉ 09:32", "今天 09:32"],
+  ["鍘讳紭鍖栫煡璇嗗簱", "去优化知识库"],
+  ["配置妫€鏌?", "配置检查"],
+  ["鍏ㄩ儴姝ｅ父", "全部正常"],
+  ["姝ｅ父", "正常"],
+  ["鎵撳紑浠婃棩椋庨櫓鎶ュ憡", "打开今日风险报告"],
+  ["鎵撳紑 PDF", "打开 PDF"],
+  ["鎵撳紑 Markdown", "打开 Markdown"],
+  ["鍙戦€", "发送"],
+  ["鐭ヨ瘑瑕嗙洊鐜?", "知识覆盖率"],
+  ["鐭ヨ瘑鍑嗙‘鐜?", "知识准确率"],
+  ["绛夊緟楠屾敹", "等待验收"],
+  ["鎵嬪姩褰曞叆", "手动录入"],
+  ["浼佷笟娑堟伅鎺ㄩ€?", "企业消息推送"],
+  ["鎵撳紑瑙嗛", "打开视频"],
+  ["绛夊緟鐢熸垚", "等待生成"],
+  ["閮ㄧ讲銆侀€氱煡銆佸彂閭欢浠ュ悗閮戒細鍐欏叆 toolRuns锛屾柟渚?CEO/CS Agent 缁х画璺熻繘銆?/p>", "部署、通知、发邮件以后都会写入 toolRuns，方便 CEO/CS Agent 继续跟进。"],
+  ["缂哄皯配置鍙戝竷鏈嶅姟鍦板潃 / 鍙戝竷璐﹀彿 / 鍏綉鍩熷悕", "缺少配置发布服务地址 / 发布账号 / 公网域名"],
+  ["鏂板鐭ヨ瘑", "新增知识"],
+  ["鐢ㄧ湡瀹炲鎴烽棶棰樻寔缁ˉ鍏?FAQ銆佽鍒欏拰浜哄伐澶勭悊缁忛獙銆?", "用真实客户问题持续补充 FAQ、规则和人工处理经验。"],
+  ["淇濆瓨鐭ヨ瘑鏉＄洰", "保存知识条目"],
+  ["绛惧悕涓庢按鍗?", "签名与水印"],
+  ["鎶栭煶灏忓簵", "抖音小店"],
+  ["鍏板崥鏃楄埌搴?", "兰博旗舰店"],
+  ["娣樺疂搴楅摵", "淘宝店铺"],
+  ["鍏板崥鏁扮爜", "兰博数码"],
+  ["浜笢搴楅摵", "京东店铺"],
+  ["鍏板崥瀹樻柟搴?", "兰博官方店"],
+  ["寰俊灏忓簵 / 浼佸井", "企业微信 / 微信客服"],
+  ["寰俊灏忓簵", "微信小店"],
+  ["Lamboo 鐢熸椿棣?", "Lamboo 生活馆"],
+  ["鎷煎澶氬簵閾?", "拼多多店铺"],
+  ["鍏板崥浼橀€?", "兰博优选"],
+  ["蹇墜灏忓簵", "快手小店"],
+  ["鍏板崥浼樺搧", "兰博优品"],
+  ["鎶栭煶 / 鎶栧簵", "抖音 / 抖店"],
+  ["娣樺疂 / 澶╃尗", "淘宝 / 天猫"],
+  ["浜笢", "京东"],
+  ["鎷煎澶?", "拼多多"],
+  ["accessToken 鎴?Webhook 绛惧悕瀵嗛挜", "accessToken 或 Webhook 签名密钥"],
+  ["corpId 鎴?appId", "corpId 或 appId"],
+  ["鈱?/span>", "›"],
+  ["鈫?/button>", "→"],
+  ["鈱?/button>", "›"],
+  ["脳", "×"],
+];
+
 function repairMojibakeText(value) {
   let text = String(value ?? "");
-  for (const [broken, fixed] of mojibakeTextFixes) {
-    text = text.replaceAll(broken, fixed);
+  const fixes = [...mojibakeTextFixes, ...mojibakeFinalTextFixes];
+  for (let round = 0; round < 6; round += 1) {
+    const before = text;
+    for (const [broken, fixed] of fixes) {
+      text = text.replaceAll(broken, fixed);
+    }
+    if (text === before) break;
   }
-  return text;
+  return text
+    .replace(/上一页\?\/button>/g, "上一页</button>")
+    .replace(/下一页\?\/button>/g, "下一页</button>")
+    .replace(/\?\/(h[1-6]|p|span|small|strong|em|label|div)>/g, "</$1>")
+    .replace(/\?\/button>/g, "</button>")
+    .replace(/<\\\/button>/g, "</button>");
 }
 
 function cleanDisplayText(value) {
@@ -278,13 +596,27 @@ function cleanDisplayText(value) {
   const cjkCount = (text.match(/[\u4e00-\u9fff]/g) || []).length;
   const alphaNumberCount = (text.match(/[A-Za-z0-9]/g) || []).length;
   if (/\?{4,}/.test(text) && questionCount > cjkCount + alphaNumberCount) {
-    return "鍘嗗彶鏂囨湰缂栫爜鎹熷潖锛屽凡闅愯棌";
+    return "历史文本编码损坏，已隐藏";
+  }
+  return text;
+}
+
+function cleanInputDraft(value) {
+  const text = cleanDisplayText(value).trim();
+  if (!text) return "";
+  if (/[\uE000-\uF8FF]|鍜|鎸|鐢|闇|锛|銆|鈥|鑰|瀹|妯|澶|濡|搴|淇|鏂|姣|鏍|璇|鐩|鈫|脳|\?\/button/.test(text)) {
+    return "";
   }
   return text;
 }
 
 function repairRenderedHtml(html) {
   return repairMojibakeText(html);
+}
+
+function containsMojibakeText(value) {
+  if (!value) return false;
+  return /[\uFFFD]|锟|鐭|搴|鏉|鍏|閫|鍗|娆|褰|绱|瀹|湪|淇|湡|鍞|鍙|粯|嬬|杩|儴|忔/u.test(String(value));
 }
 
 function escapeHtml(value) {
@@ -315,10 +647,10 @@ function checkedIf(value) {
 }
 
 function watchSourceLabel(type = "") {
-  if (type === "douyin") return "鎶栭煶鍟嗘埛鍚庡彴鏁版嵁婧?";
-  if (type === "table") return "Excel/CSV 涓氬姟琛ㄦ暟鎹簮";
-  if (type === "webhook") return "浜嬩欢鎺ユ敹鏁版嵁婧?";
-  return "鏁版嵁婧?";
+  if (type === "douyin") return "抖音商户后台数据源";
+  if (type === "table") return "Excel/CSV 业务表数据源";
+  if (type === "webhook") return "事件接收数据源";
+  return "数据源";
 }
 
 function isOperationalDataSource(source = {}) {
@@ -353,9 +685,9 @@ function renderPagination(scope, pager) {
   }
   return `
     <div class="pagination-bar">
-      <button class="btn small" type="button" data-page-scope="${escapeHtml(scope)}" data-page-action="prev" ${pager.page <= 1 ? "disabled" : ""}>涓婁竴椤?/button>
-      <span>${pager.start}-${pager.end} / ${pager.total} 路 绗?"${pager.page}/${pager.pageCount} 椤?/span>
-      <button class="btn small" type="button" data-page-scope="${escapeHtml(scope)}" data-page-action="next" ${pager.page >= pager.pageCount ? "disabled" : ""}>涓嬩竴椤?/button>
+      <button class="btn small" type="button" data-page-scope="${escapeHtml(scope)}" data-page-action="prev" ${pager.page <= 1 ? "disabled" : ""}>上一页</button>
+      <span>${pager.start}-${pager.end} / ${pager.total} · 第 ${pager.page}/${pager.pageCount} 页</span>
+      <button class="btn small" type="button" data-page-scope="${escapeHtml(scope)}" data-page-action="next" ${pager.page >= pager.pageCount ? "disabled" : ""}>下一页</button>
     </div>
   `;
 }
@@ -381,7 +713,7 @@ function startRuntimeTicker() {
   if (runtimeTicker) return;
   runtimeTicker = setInterval(() => {
     runtimeTick = Date.now();
-    render();
+    render({ preserveCeoScroll: activeTab === "ceo" && ceoOpsDrawers.length > 0 });
   }, 1000);
 }
 
@@ -393,12 +725,17 @@ function stopRuntimeTicker() {
 }
 
 function setMissionExecution(nextExecution) {
+  const previousExecution = missionExecution;
   missionExecution = nextExecution;
   if (missionExecution) {
     startRuntimeTicker();
     startLiveStatePolling({ reason: "mission_execution", durationMs: 10 * 60 * 1000 });
+    syncCeoOpsAutoDrawer(getMissionById(missionExecution.missionId), { phase: "queue", renderNow: false });
   } else {
     stopRuntimeTicker();
+    if (previousExecution?.missionId) {
+      syncCeoOpsAutoDrawer(getMissionById(previousExecution.missionId), { renderNow: false });
+    }
   }
 }
 
@@ -437,6 +774,8 @@ function buildLiveStateSignature(nextState = state) {
       toolRunId: mission.capabilityAcquisition.toolRunId,
       missingCapabilities: mission.capabilityAcquisition.missingCapabilities,
       postGapStatus: mission.capabilityAcquisition.postGap?.status,
+      resolutionReportId: mission.capabilityAcquisition.resolutionReport?.id,
+      resolutionReportPath: mission.capabilityAcquisition.resolutionReportPath || mission.capabilityAcquisition.resolutionReport?.path,
       updatedAt: mission.capabilityAcquisition.updatedAt,
     } : null,
     workers: (mission.workers || []).map((worker) => ({
@@ -471,6 +810,10 @@ function buildLiveStateSignature(nextState = state) {
 }
 
 function ensureStateSelections() {
+  if (activeConversationId && !(state?.conversations || []).some((item) => item.id === activeConversationId)) activeConversationId = null;
+  if (selectedRunId && !(state?.workflowRuns || []).some((item) => item.id === selectedRunId)) selectedRunId = null;
+  if (selectedAgentRunId && !(state?.agentRuns || []).some((item) => item.id === selectedAgentRunId)) selectedAgentRunId = null;
+  if (selectedMissionId && !(state?.missions || []).some((item) => item.id === selectedMissionId)) selectedMissionId = null;
   if (!activeConversationId && state?.conversations?.[0]) activeConversationId = state.conversations[0].id;
   if (!selectedRunId && state?.workflowRuns?.[0]) selectedRunId = state.workflowRuns[0].id;
   if (!selectedAgentRunId && state?.agentRuns?.[0]) selectedAgentRunId = state.agentRuns[0].id;
@@ -496,6 +839,7 @@ function applyLiveStateSnapshot(nextState, { renderOnChange = true } = {}) {
     evalCases: nextState.evalCases || previousEvalCases,
   };
   ensureStateSelections();
+  syncCeoOpsAutoDrawer(getMissionById(selectedMissionId) || state?.missions?.[0] || null, { renderNow: false });
   const assistantChanged = syncCeoAssistantFromMission();
   const nextSignature = buildLiveStateSignature(state);
   const changed = assistantChanged || nextSignature !== previousSignature;
@@ -566,14 +910,14 @@ function captureScrollState() {
   };
 }
 
-function restoreScrollState(scrollState) {
+function restoreScrollState(scrollState, options = {}) {
   if (!scrollState) return;
   requestAnimationFrame(() => {
     const set = (selector, value) => {
       const node = document.querySelector(selector);
       if (node) node.scrollTop = value || 0;
     };
-    const shouldRestoreScroll = activeTab !== "ceo";
+    const shouldRestoreScroll = activeTab !== "ceo" || Boolean(options.preserveCeoScroll);
     if (shouldRestoreScroll) {
       set(".main-content", scrollState.mainContent);
       set(".ceo-main-column", scrollState.ceoMain);
@@ -599,12 +943,18 @@ function formatDuration(ms) {
   return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
 }
 
+function isMissionStageRunning(missionId, stageKey) {
+  return Boolean(
+    missionExecution
+      && missionId
+      && stageKey
+      && missionExecution.missionId === missionId
+      && missionExecution.runningKey === stageKey
+  );
+}
+
 function getRunningElapsed(missionId, stageKey) {
-  if (
-    missionExecution?.missionId !== missionId ||
-    missionExecution?.runningKey !== stageKey ||
-    !missionExecution?.startedAt
-  ) {
+  if (!isMissionStageRunning(missionId, stageKey) || !missionExecution.startedAt) {
     return "";
   }
   return formatDuration(runtimeTick - missionExecution.startedAt);
@@ -796,15 +1146,23 @@ function getCapabilityAcquisitionSummary(mission = {}) {
   const acquisition = output.acquisition || {};
   const sourceResolution = output.sourceResolution || {};
   const postGap = meta?.postGap || output.postGap || {};
+  const resolutionReport = meta?.resolutionReport || output.resolutionReport || null;
   const missingCapabilities = uniqueStrings([
     ...(meta?.missingCapabilities || []),
     ...(run?.input?.missingCapabilities || []),
     ...(output.gap?.missing || []),
+    ...(resolutionReport?.acquisitionPlan?.missingCapabilities || []),
   ]);
-  const installed = Array.isArray(acquisition.installed) ? acquisition.installed : [];
+  const installed = [
+    ...(Array.isArray(acquisition.installed) ? acquisition.installed : []),
+    ...(Array.isArray(resolutionReport?.installed) ? resolutionReport.installed : []),
+    ...(Array.isArray(resolutionReport?.acquisition?.installed) ? resolutionReport.acquisition.installed : []),
+  ];
   const blocked = [
     ...(Array.isArray(acquisition.blocked) ? acquisition.blocked : []),
     ...(Array.isArray(postGap.blocked) ? postGap.blocked : []),
+    ...(Array.isArray(resolutionReport?.blocked) ? resolutionReport.blocked : []),
+    ...(Array.isArray(resolutionReport?.acquisition?.blocked) ? resolutionReport.acquisition.blocked : []),
   ];
   const postMissing = uniqueStrings(postGap.missing || []);
   const status = meta?.status || output.status || run?.status || (postGap.status === "ready" ? "completed" : missingCapabilities.length ? "running" : "");
@@ -816,7 +1174,12 @@ function getCapabilityAcquisitionSummary(mission = {}) {
     installed,
     blocked,
     postMissing,
-    sourceResolutions: Array.isArray(sourceResolution.resolutions) ? sourceResolution.resolutions : [],
+    sourceResolutions: [
+      ...(Array.isArray(sourceResolution.resolutions) ? sourceResolution.resolutions : []),
+      ...(Array.isArray(resolutionReport?.sourceResolution?.resolutions) ? resolutionReport.sourceResolution.resolutions : []),
+    ],
+    resolutionReport,
+    resolutionReportPath: meta?.resolutionReportPath || output.resolutionReportPath || resolutionReport?.path || "",
     toolRun: run,
     updatedAt: meta?.updatedAt || run?.updatedAt || run?.finishedAt || run?.createdAt || "",
     ready: isCompleted && !isBlocked,
@@ -827,8 +1190,8 @@ function getCapabilityAcquisitionBlockers(mission = {}) {
   const summary = getCapabilityAcquisitionSummary(mission);
   if (!summary || summary.status === "completed") return [];
   return [
-    ...summary.postMissing.map((item) => `缂哄皯鑳藉姏锛?{item}`),
-    ...summary.blocked.map((item) => item.reason || item.code || item.requested || item.skillId || item.capability || "鑳藉姏琛ラ綈琚樆濉?"),
+    ...summary.postMissing.map((item) => `缺少能力：${item}`),
+    ...summary.blocked.map((item) => item.reason || item.code || item.requested || item.skillId || item.capability || "能力补齐被阻塞"),
   ];
 }
 
@@ -845,7 +1208,7 @@ const missionPlanDeliverableUiHandlers = [
   {
     id: "watch",
     kind: "watch",
-    title: "鐩戞帶浠诲姟",
+    title: "监控任务",
     families: ["watch"],
     action: buildWatchDeliverableAction,
     supplemental: (mission) => renderWatchMissionArtifactBoard(mission),
@@ -853,7 +1216,7 @@ const missionPlanDeliverableUiHandlers = [
   {
     id: "document",
     kind: "document",
-    title: "浜や粯鏂囨。",
+    title: "交付文档",
     families: ["document"],
     action: buildDocumentDeliverableAction,
     supplemental: (mission) => renderDocumentDeliveryPanel(mission),
@@ -861,7 +1224,7 @@ const missionPlanDeliverableUiHandlers = [
   {
     id: "app",
     kind: "app",
-    title: "浜や粯搴旂敤",
+    title: "交付应用",
     families: ["app"],
     action: buildAppDeliverableAction,
     supplemental: (mission) => renderDeliveryLaunchPanel(mission),
@@ -877,7 +1240,7 @@ const missionPlanDeliverableUiHandlers = [
   {
     id: "graphic",
     kind: "graphic",
-    title: "鍥惧舰浜や粯",
+    title: "图形交付",
     families: ["graphic"],
     action: buildGraphicDeliverableAction,
     supplemental: (mission) => renderGraphicDeliveryPanel(mission),
@@ -885,7 +1248,7 @@ const missionPlanDeliverableUiHandlers = [
   {
     id: "owner_reply",
     kind: "owner_reply",
-    title: "CEO 鍥炲",
+    title: "CEO 回复",
     families: ["owner_reply"],
     action: buildOwnerReplyDeliverableAction,
     supplemental: () => "",
@@ -893,7 +1256,7 @@ const missionPlanDeliverableUiHandlers = [
   {
     id: "worker_artifacts",
     kind: "worker_artifacts",
-    title: "Worker 浜х墿",
+    title: "Worker 产物",
     families: ["file", "worker_artifacts"],
     action: buildGenericDeliverableAction,
     supplemental: () => "",
@@ -993,6 +1356,142 @@ function getProfile() {
   return state?.profile || {};
 }
 
+function getIndustryPacksForUi() {
+  return Array.isArray(state?.industryPacks) ? state.industryPacks : [];
+}
+
+function getSelectedIndustryPack() {
+  const profilePackId = getProfile()?.industryPackId || state?.selectedIndustryPack?.id || "commerce";
+  return getIndustryPacksForUi().find((pack) => pack.id === profilePackId) || state?.selectedIndustryPack || getIndustryPacksForUi()[0] || null;
+}
+
+function getIndustryPackDisplayName(pack = {}) {
+  return pack.editionName || pack.name || pack.title || pack.id || "Industry Edition";
+}
+
+function getIndustryPackChineseName(pack = {}) {
+  return pack.chineseName || pack.localizedName || "";
+}
+
+function getIndustryPackPositioning(pack = {}) {
+  return pack.marketPositioning || pack.positioning || pack.summary || pack.valuePromise || "";
+}
+
+function getIndustryPackBuyer(pack = {}) {
+  return pack.primaryBuyer || pack.buyer || "";
+}
+
+function getIndustryPackValuePromise(pack = {}) {
+  return pack.valuePromise || pack.promise || "";
+}
+
+function getIndustryPackModules(pack = {}) {
+  return Array.isArray(pack.defaultModules) ? pack.defaultModules : Array.isArray(pack.modules) ? pack.modules : [];
+}
+
+function getIndustryPackConnectors(pack = {}) {
+  return Array.isArray(pack.connectors) ? pack.connectors : [];
+}
+
+function getIndustryPackKpis(pack = {}) {
+  return Array.isArray(pack.kpis) ? pack.kpis : [];
+}
+
+function getIndustryPackDeliverables(pack = {}) {
+  return Array.isArray(pack.deliverables) ? pack.deliverables : [];
+}
+
+function industryLabelFromId(value = "") {
+  const key = String(typeof value === "object" ? value.name || value.label || value.id : value || "");
+  const labels = {
+    multi_store_ai_inbox: "多店铺 AI Inbox",
+    knowledge_driven_auto_reply: "知识库自动回复",
+    after_sales_ticketing: "售后工单",
+    order_logistics_context: "订单物流上下文",
+    inventory_and_refund_watch: "库存/退款监控",
+    owner_daily_exception_report: "老板每日异常清单",
+    purchase_order_document_reader: "订单文档解析",
+    production_progress_watch: "生产进度监控",
+    material_shortage_alert: "缺料预警",
+    quality_issue_ticketing: "质检异常工单",
+    equipment_downtime_signal: "设备停机信号",
+    delivery_risk_daily_report: "交付风险日报",
+    lead_capture_and_followup: "线索收集跟进",
+    appointment_and_visit_watch: "预约/到店监控",
+    customer_review_alert: "差评预警",
+    service_ticketing: "服务工单",
+    approval_document_workflow: "审批文件流",
+    weekly_owner_report: "老板周报",
+  };
+  return labels[key] || key.replace(/_/g, " ");
+}
+
+function getIndustryProductBlueprint() {
+  return state?.industryProductBlueprint || getSelectedIndustryPack()?.productBlueprint || {};
+}
+
+function getCommerceCustomerServiceBlueprint() {
+  return getIndustryProductBlueprint()?.customerService || null;
+}
+
+function getFactoryOpsBlueprint() {
+  return getIndustryProductBlueprint()?.factoryOps || null;
+}
+
+function getServiceOpsBlueprint() {
+  return getIndustryProductBlueprint()?.serviceOps || null;
+}
+
+function getIndustryWatchBlueprint() {
+  return getFactoryOpsBlueprint() || getServiceOpsBlueprint() || null;
+}
+
+function getIndustryWatchTemplates() {
+  const blueprint = getIndustryWatchBlueprint();
+  if (!blueprint) return [];
+  return blueprint.watchTemplates || blueprint.workflowTemplates || [];
+}
+
+function getIndustryWatchSources() {
+  const blueprint = getIndustryWatchBlueprint();
+  if (!blueprint) return [];
+  return blueprint.dataSources || blueprint.leadSources || [];
+}
+
+function getIndustryOwnerReportFields() {
+  return getIndustryWatchBlueprint()?.ownerReportFields || [];
+}
+
+function getIndustryWatchBlueprintTitle() {
+  const pack = getSelectedIndustryPack();
+  if (pack?.id === "manufacturing") return "生产经营监控蓝图";
+  if (pack?.id === "local_service") return "门店经营跟进蓝图";
+  return "长期监控任务蓝图";
+}
+
+function buildIndustryWatchTemplatePrompt(template = {}) {
+  const pack = getSelectedIndustryPack();
+  const outputLimit = 5;
+  if (pack?.id === "manufacturing") {
+    return `${template.cadence || "每天 08:30"}监控${template.title || "生产经营风险"}，重点输出${template.output || "异常订单、责任部门和建议动作"}，最多给我 ${outputLimit} 条，生成生产负责人一屏清单。`;
+  }
+  if (pack?.id === "local_service") {
+    return `${template.cadence || "每天 09:00"}检查${template.title || "门店经营事项"}，重点输出${template.output || "客户、负责人和建议动作"}，最多给我 ${outputLimit} 条，生成门店负责人一屏清单。`;
+  }
+  return `${template.cadence || "每天 08:00"}监控${template.title || "业务风险"}，重点输出${template.output || "异常、负责人和建议动作"}，最多给我 ${outputLimit} 条，生成一屏清单。`;
+}
+
+function getVisibleAppTabs() {
+  const packId = getSelectedIndustryPack()?.id || "commerce";
+  const visibleByPack = {
+    commerce: ["ceo", "customerService", "watch", "deliveries", "knowledge", "integrations"],
+    manufacturing: ["ceo", "watch", "deliveries", "knowledge", "integrations"],
+    local_service: ["ceo", "customerService", "watch", "deliveries", "knowledge", "integrations"],
+  };
+  const allowed = new Set(visibleByPack[packId] || visibleByPack.commerce);
+  return appTabs.filter((tab) => allowed.has(tab.id));
+}
+
 function getEnterpriseSecurityConfig() {
   return state?.enterpriseSecurityConfig || {
     mode: "standard",
@@ -1052,6 +1551,27 @@ const skillConfigDefinitions = {
     setupUrl: "https://www.firecrawl.dev/app/api-keys",
     fields: [
       { name: "apiKey", label: "Firecrawl API Key", type: "password", required: true, placeholder: "Firecrawl 鎺у埗鍙?API Key" },
+    ],
+  },
+  web_research: {
+    title: "连接 Web Research 搜索能力",
+    summary: "用于让 CEO 主动检索公开网页、寻找资料来源、补齐未知能力线索。必须选择合法搜索提供商；直接读取公开 URL 不需要搜索 Key。",
+    docsUrl: "https://brave.com/search/api/",
+    setupUrl: "https://api-dashboard.search.brave.com/",
+    fields: [
+      {
+        name: "provider",
+        label: "搜索提供商",
+        required: true,
+        options: [
+          { value: "brave", label: "Brave Search API" },
+          { value: "bing", label: "Bing Web Search" },
+          { value: "tavily", label: "Tavily Search" },
+          { value: "serper", label: "Serper Google Search" },
+        ],
+      },
+      { name: "apiKey", label: "Search API Key", type: "password", required: true, placeholder: "填写所选搜索提供商的 API Key，保存后会真实搜索一次验证" },
+      { name: "accountLabel", label: "备注", placeholder: "例如：公司 Brave Search 账号" },
     ],
   },
   webapp_testing: {
@@ -1174,7 +1694,7 @@ function canRunStageFromMissionPlan(mission = {}, stageKey = "") {
 
 function getVisualStatus(worker, mission) {
   const stage = getStageForRole(worker.role);
-  if (missionExecution?.missionId === mission?.id && stage?.key === missionExecution.runningKey) {
+  if (stage && isMissionStageRunning(mission?.id, stage.key)) {
     return "running";
   }
   if (worker.status === "done" || (stage && getMissionArtifact(mission, stage.key))) return "done";
@@ -1200,7 +1720,7 @@ function isToolMission(mission = {}) {
 }
 
 function getArtifactPhase(mission, key) {
-  if (missionExecution?.missionId === mission?.id && missionExecution.runningKey === key) return "running";
+  if (isMissionStageRunning(mission?.id, key)) return "running";
   if (isStageInLatestDispatch(mission, key) && !isArtifactFreshForLatestFollowUp(mission, key)) return "waiting";
   if (getMissionArtifact(mission, key)) return "done";
   return "waiting";
@@ -1219,12 +1739,45 @@ async function api(path, options = {}) {
     payload = { error: text || "璇锋眰澶辫触" };
   }
   if (!response.ok) {
-    const error = new Error(payload.error || "璇锋眰澶辫触");
+    const error = new Error(userFriendlyApiErrorMessage(payload, response.status));
     Object.assign(error, payload);
     error.status = response.status;
     throw error;
   }
   return payload;
+}
+
+function userFriendlyApiErrorMessage(payload = {}, status = 0) {
+  const details = payload.details && typeof payload.details === "object" ? payload.details : {};
+  const blockers = Array.isArray(details.blockers)
+    ? details.blockers
+    : Array.isArray(payload.blockers)
+      ? payload.blockers
+      : [];
+  const code = String(payload.code || details.code || "").trim();
+  const raw = String(payload.error || payload.message || details.message || "").trim();
+  if (
+    code === "MODEL_GATEWAY_TOKEN_QUOTA_EXHAUSTED" ||
+    code === "TOKEN_QUOTA_EXHAUSTED" ||
+    blockers.includes("TOKEN_QUOTA_EXHAUSTED") ||
+    /Token quota exhausted|TOKEN_QUOTA_EXHAUSTED/i.test(raw)
+  ) {
+    return "当前套餐 Token 额度不足。请在运营后台补充额度或升级套餐后再让 CEO 执行。";
+  }
+  if (code === "MODEL_GATEWAY_PREFLIGHT_BLOCKED") {
+    if (blockers.includes("DEVICE_BINDING_REQUIRED")) return "当前设备还没有绑定到这个账号，请重新登录或在个人中心绑定本机。";
+    if (blockers.includes("ACCOUNT_LOGIN_REQUIRED")) return "需要先登录 lamboo 账号后才能调用 CEO。";
+    if (blockers.includes("SUBSCRIPTION_INACTIVE")) return "当前套餐未激活，请完成支付或联系管理员开通。";
+    if (blockers.includes("SUBSCRIPTION_EXPIRED")) return "当前套餐已到期，请续费后再调用 CEO。";
+    return "模型调用被账号、设备或套餐策略拦截，请检查账号状态和套餐权限。";
+  }
+  if (code === "ACCOUNT_LOGIN_REQUIRED" || status === 401) return "需要先登录 lamboo 账号。";
+  if (code === "DEVICE_LIMIT_REACHED") return "当前套餐的设备数量已达上限，请在运营后台解绑旧设备，或升级套餐后再绑定本机。";
+  if (code === "ACCOUNT_BANNED" || code === "MODEL_GATEWAY_ACCOUNT_BANNED") return "当前账号已被运营后台封禁，无法继续调用。";
+  if (code === "CEO_MODEL_NOT_CONFIGURED" || /DeepSeek CEO Mission Planner is not configured/i.test(raw)) {
+    return "CEO 模型尚未配置。请在集成中心配置 DeepSeek API Key，或联系管理员配置云端模型网关。";
+  }
+  return repairMojibakeText(raw || "请求失败");
 }
 
 async function apiWithTimeout(path, options = {}, timeoutMs = 30000) {
@@ -1352,8 +1905,13 @@ async function loadState() {
   state = await api("/api/state");
   await refreshControlPlaneState({ silent: true });
   ensureStateSelections();
+  maybeShowStartupAuthPrompt();
   liveStateLastSignature = buildLiveStateSignature(state);
+  if (hasActiveLiveState(state)) {
+    syncCeoOpsAutoDrawer(getMissionById(selectedMissionId) || state?.missions?.[0] || null, { renderNow: false });
+  }
   connectCustomerServiceSocket();
+  startCustomerServiceRealtimePolling();
   render();
   if (hasActiveLiveState(state)) {
     startLiveStatePolling({ reason: "initial", durationMs: 2 * 60 * 1000 });
@@ -1419,6 +1977,7 @@ function updateFromPayload(payload) {
     selectedWatchId = payload.watchMission.id;
   }
   const activeMissionForAssistant = getMissionById(selectedMissionId) || payload.mission || null;
+  syncCeoOpsAutoDrawer(activeMissionForAssistant, { renderNow: false });
   const finalAssistantMessage = getMissionVerifierCeoMessage(activeMissionForAssistant || {}) || getMissionFinalCeoMessage(activeMissionForAssistant || {});
   if (finalAssistantMessage) setCeoAssistantMessage(finalAssistantMessage);
   liveStateLastSignature = buildLiveStateSignature(state);
@@ -1462,7 +2021,7 @@ async function runAgentStage(missionId, stage, options = {}) {
     if (!options.keepBusy) {
       setMissionExecution(null);
       busy = false;
-      render();
+      render({ preserveCeoScroll: true });
     }
     return true;
   } catch (error) {
@@ -1470,7 +2029,7 @@ async function runAgentStage(missionId, stage, options = {}) {
     busy = false;
     const message = error.message || "Worker execution failed.";
     setCeoAssistantMessage(`杩欎竴姝ユ病鏈夊畬鎴愶細${message}`);
-    render();
+    render({ preserveCeoScroll: true });
     return false;
   }
 }
@@ -1488,6 +2047,37 @@ function scheduleCustomerServiceSocketReconnect() {
   }, 2000);
 }
 
+function scheduleCustomerServiceRealtimeStateRefresh() {
+  if (customerServiceRealtimeRefreshTimer) {
+    window.clearTimeout(customerServiceRealtimeRefreshTimer);
+  }
+  customerServiceRealtimeRefreshTimer = window.setTimeout(async () => {
+    customerServiceRealtimeRefreshTimer = null;
+    if (customerServiceRealtimeRefreshInFlight) {
+      scheduleCustomerServiceRealtimeStateRefresh();
+      return;
+    }
+    customerServiceRealtimeRefreshInFlight = true;
+    try {
+      const nextState = await api("/api/state");
+      customerServiceRealtimeStatus = "connected";
+      updateFromPayload(nextState);
+    } catch {
+      customerServiceRealtimeStatus = customerServiceSocket?.readyState === WebSocket.OPEN ? "connected" : "error";
+      if (activeTab === "customerService") render();
+    } finally {
+      customerServiceRealtimeRefreshInFlight = false;
+    }
+  }, 250);
+}
+
+function startCustomerServiceRealtimePolling() {
+  if (customerServiceRealtimePoller) return;
+  customerServiceRealtimePoller = window.setInterval(() => {
+    if (activeTab === "customerService") scheduleCustomerServiceRealtimeStateRefresh();
+  }, 2500);
+}
+
 function connectCustomerServiceSocket() {
   if (!("WebSocket" in window)) {
     customerServiceRealtimeStatus = "unsupported";
@@ -1502,14 +2092,15 @@ function connectCustomerServiceSocket() {
     customerServiceSocket = socket;
     socket.addEventListener("open", () => {
       customerServiceRealtimeStatus = "connected";
+      startCustomerServiceRealtimePolling();
       if (activeTab === "customerService") render();
     });
     socket.addEventListener("message", (event) => {
       try {
         const payload = JSON.parse(event.data || "{}");
-        if (payload.state) {
-          updateFromPayload(payload);
-          customerServiceRealtimeStatus = "connected";
+        customerServiceRealtimeStatus = "connected";
+        if (String(payload.type || "").startsWith("customer_service")) {
+          scheduleCustomerServiceRealtimeStateRefresh();
           if (activeTab === "customerService") render();
         }
       } catch {
@@ -1693,9 +2284,17 @@ function renderSkillConfigModal() {
     const inputType = field.type || "text";
     const value = skillConfigValue(config, field);
     const placeholder = skillConfigPlaceholder(config, field);
-    const control = field.textarea
-      ? `<textarea class="field skill-config-input" name="${escapeHtml(field.name)}" rows="4" placeholder="${escapeHtml(placeholder)}">${escapeHtml(value)}</textarea>`
-      : `<input class="field skill-config-input" name="${escapeHtml(field.name)}" type="${escapeHtml(inputType)}" value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}" autocomplete="off">`;
+    const control = Array.isArray(field.options)
+      ? `<select class="field skill-config-input" name="${escapeHtml(field.name)}">
+          <option value="">请选择</option>
+          ${field.options.map((option) => {
+            const optionValue = String(option.value || "");
+            return `<option value="${escapeHtml(optionValue)}" ${optionValue === value ? "selected" : ""}>${escapeHtml(option.label || optionValue)}</option>`;
+          }).join("")}
+        </select>`
+      : field.textarea
+        ? `<textarea class="field skill-config-input" name="${escapeHtml(field.name)}" rows="4" placeholder="${escapeHtml(placeholder)}">${escapeHtml(value)}</textarea>`
+        : `<input class="field skill-config-input" name="${escapeHtml(field.name)}" type="${escapeHtml(inputType)}" value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}" autocomplete="off">`;
     return `
       <label class="skill-config-field">
         <span>${escapeHtml(field.label || field.name)}${field.required ? " *" : ""}</span>
@@ -1712,31 +2311,867 @@ function renderSkillConfigModal() {
             <h3>${escapeHtml(definition.title)}</h3>
             <p>${escapeHtml(definition.summary || ownerSkillSummary(item))}</p>
           </div>
-          <button class="btn small" type="button" data-close-skill-config>鍏抽棴</button>
+          <button class="btn small" type="button" data-close-skill-config>关闭</button>
         </div>
         <form class="readme-modal-body skill-config-body" data-skill-config-form="${escapeHtml(skillId)}">
           <div class="skill-config-help">
-            <strong>閰嶇疆璇存槑</strong>
-            <p>${escapeHtml(definition.summary || "濉啓鏈嶅姟鍟嗗悗鍙版彁渚涚殑鎺堟潈淇℃伅锛屼繚瀛樺悗绯荤粺浼氳嚜鍔ㄦ鏌ヨ繛鎺ョ姸鎬併€?")}</p>
+            <strong>配置说明</strong>
+            <p>${escapeHtml(definition.summary || "填写服务商后台提供的授权信息，保存后系统会自动检查连接状态。")}</p>
             <div class="skill-config-links">
-              ${definition.setupUrl ? `<a class="btn small primary" href="${escapeHtml(definition.setupUrl)}" target="_blank" rel="noreferrer">鎵撳紑閰嶇疆椤甸潰</a>` : ""}
-              ${definition.docsUrl ? `<a class="btn small" href="${escapeHtml(definition.docsUrl)}" target="_blank" rel="noreferrer">鏌ョ湅瀹樻柟璇存槑</a>` : ""}
+              ${definition.setupUrl ? `<a class="btn small primary" href="${escapeHtml(definition.setupUrl)}" target="_blank" rel="noreferrer">打开配置页面</a>` : ""}
+              ${definition.docsUrl ? `<a class="btn small" href="${escapeHtml(definition.docsUrl)}" target="_blank" rel="noreferrer">查看官方说明</a>` : ""}
             </div>
           </div>
           ${
             definition.builtIn
-              ? `<div class="skill-config-built-in"><strong>鏈満鑳藉姏宸叉帴鍏?/strong><p>杩欎釜鑳藉姏涓嶉渶瑕佸鎴峰啀濉啓绗笁鏂规巿鏉冦€傝嫢鐘舵€佸紓甯革紝璇锋鏌ユ湇鍔″櫒杩愯鐜鎴栦緷璧栧畨瑁呫€?/p></div>`
+              ? `<div class="skill-config-built-in"><strong>系统内置能力已接入</strong><p>这个能力不需要客户再填写第三方授权。若状态异常，请检查服务器运行环境或依赖安装。</p></div>`
               : `<div class="skill-config-fields">${fieldHtml}</div>`
           }
           <div class="skill-config-status ${statusTone === "ok" ? "ok" : "warn"}">
             ${skillConfigModal.saving ? '<span class="spinner"></span>' : ""}
-            <span>${escapeHtml(statusText || "淇濆瓨鍚庝細鑷姩妫€鏌ヨ繛鎺ョ姸鎬?")}</span>
+            <span>${escapeHtml(statusText || "保存后会自动检查连接状态。")}</span>
           </div>
           <div class="modal-actions">
-            <button class="btn" type="button" data-close-skill-config>鍙栨秷</button>
-            ${definition.builtIn ? "" : `<button class="btn primary" type="submit" ${busy || skillConfigModal.saving ? "disabled" : ""}>淇濆瓨骞惰繛鎺?/button>`}
+            <button class="btn" type="button" data-close-skill-config>取消</button>
+            ${definition.builtIn ? "" : `<button class="btn primary" type="submit" ${busy || skillConfigModal.saving ? "disabled" : ""}>保存并连接</button>`}
           </div>
         </form>
+      </article>
+    </div>
+  `;
+}
+
+function marketplaceSlug(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function getMarketplaceCatalogEntries() {
+  return [
+    {
+      id: "image.pollinations",
+      name: "Image Generation",
+      provider: "Pollinations",
+      category: "media",
+      summary: "免费公网图像生成。适合原型和低风险素材，不承诺商业 SLA。",
+      capabilities: ["image_generation", "visual_asset_generation", "png_output"],
+      status: "ready",
+      realStatus: "best_effort",
+      sla: "free_best_effort",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://pollinations.ai/" },
+      permissions: ["network_write"],
+      requiresApproval: false,
+      configSkillId: "image_generation",
+    },
+    {
+      id: "image.comfyui.local",
+      name: "Local ComfyUI Runtime",
+      provider: "ComfyUI",
+      category: "media",
+      summary: "本地或自托管图像生成 Runtime。适合需要稳定、隐私和可控成本的商业场景。",
+      capabilities: ["image_generation", "visual_asset_generation", "local_runtime"],
+      status: "needs_config",
+      realStatus: "needs_config",
+      sla: "self_hosted",
+      adapterModes: ["real", "mock"],
+      source: { type: "local_scaffold", docsUrl: "https://github.com/comfyanonymous/ComfyUI" },
+      permissions: ["network_write", "filesystem_write"],
+      requiresApproval: true,
+      configSkillId: "image_generation",
+      installCandidate: {
+        id: "image.comfyui.local",
+        sourceType: "local_scaffold",
+        provider: "ComfyUI",
+        version: "pinned-by-runtime",
+        permissions: ["network_write", "filesystem_write"],
+        riskLevel: "local_runtime",
+      },
+    },
+    {
+      id: "web.playwright.qa",
+      name: "Web App Testing",
+      provider: "Playwright",
+      category: "qa",
+      summary: "网页、小程序和交付应用的自动验收能力。npm 安装必须使用精确版本并经过隔离 smoke test。",
+      capabilities: ["webapp_testing", "browser_testing", "qa_regression"],
+      status: "needs_install",
+      realStatus: "install_required",
+      sla: "self_hosted",
+      adapterModes: ["real", "mock"],
+      source: { type: "npm_package", packageName: "@playwright/test", version: "1.54.1", docsUrl: "https://playwright.dev/" },
+      permissions: ["browser_automation", "filesystem_write", "network_write"],
+      requiresApproval: true,
+      installCandidate: {
+        id: "web.playwright.qa",
+        sourceType: "npm_package",
+        packageName: "@playwright/test",
+        version: "1.54.1",
+        permissions: ["browser_automation", "filesystem_write", "network_write"],
+        riskLevel: "browser_automation",
+      },
+    },
+    {
+      id: "video.remotion.renderer",
+      name: "Product Video Generator",
+      provider: "Remotion",
+      category: "media",
+      summary: "生成产品宣传视频和交付说明视频。需要本地渲染环境、超时控制和 QA 时长校验。",
+      capabilities: ["video_generation", "mp4_render", "delivery_video"],
+      status: "needs_install",
+      realStatus: "install_required",
+      sla: "self_hosted",
+      adapterModes: ["real", "mock"],
+      source: { type: "npm_package", packageName: "remotion", version: "4.0.321", docsUrl: "https://www.remotion.dev/" },
+      permissions: ["filesystem_write", "native_binary"],
+      requiresApproval: true,
+      configSkillId: "remotion_video",
+      installCandidate: {
+        id: "video.remotion.renderer",
+        sourceType: "npm_package",
+        packageName: "remotion",
+        version: "4.0.321",
+        permissions: ["filesystem_write", "native_binary"],
+        riskLevel: "media_render_runtime",
+      },
+    },
+    {
+      id: "official.shopify.customer_service",
+      name: "Shopify Customer Service",
+      provider: "Shopify",
+      category: "commerce",
+      summary: "订单、物流、商品和客服消息的官方 API 接入。必须由商家授权。",
+      capabilities: ["customer_service", "orders", "logistics", "commerce_messages"],
+      status: "needs_config",
+      realStatus: "needs_oauth",
+      sla: "official_api",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://shopify.dev/docs/api" },
+      permissions: ["network_write", "secret_read"],
+      requiresApproval: true,
+      configSkillId: "shopify_customer_service",
+    },
+    {
+      id: "official.douyin.open_platform",
+      name: "Douyin Business Data",
+      provider: "抖音开放平台 / 抖店",
+      category: "commerce",
+      summary: "抖音/抖店经营数据、线索和客服能力需要官方开放平台、行业权限或商家授权。",
+      capabilities: ["douyin_data", "commerce_monitoring", "customer_service"],
+      status: "needs_config",
+      realStatus: "needs_oauth",
+      sla: "official_api",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://developer.open-douyin.com/docs/resource/zh-CN/developer/introduction/overview" },
+      permissions: ["network_write", "secret_read"],
+      requiresApproval: true,
+      configSkillId: "douyin",
+    },
+    {
+      id: "composio_external_apps",
+      name: "External App Connector",
+      provider: "Composio",
+      category: "automation",
+      summary: "连接 CRM、项目管理、表格、客服、工单等第三方系统。需要 Composio 官方账号和 API Key。",
+      capabilities: ["external_app_actions", "tool_calling", "business_automation"],
+      status: "needs_config",
+      realStatus: "needs_oauth",
+      sla: "official_api",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://docs.composio.dev/" },
+      permissions: ["network_write", "secret_read", "account_automation"],
+      requiresApproval: true,
+      configSkillId: "composio_external_apps",
+    },
+    {
+      id: "google_workspace",
+      name: "Google Workspace",
+      provider: "Google",
+      category: "workspace",
+      summary: "Gmail、Drive、Sheets、Calendar、Docs 的官方 OAuth 接入。需要 Google Cloud OAuth 或服务账号授权。",
+      capabilities: ["gmail", "drive", "sheets", "calendar", "docs", "email_delivery"],
+      status: "needs_config",
+      realStatus: "needs_oauth",
+      sla: "official_api",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://developers.google.com/workspace/guides/create-credentials" },
+      permissions: ["network_write", "secret_read"],
+      requiresApproval: true,
+      configSkillId: "google_workspace",
+    },
+    {
+      id: "azure_document_intelligence",
+      name: "Enterprise Document AI",
+      provider: "Microsoft Azure",
+      category: "documents",
+      summary: "企业级 OCR、PDF 版面解析、表格抽取和混合检索。需要 Azure 资源 Endpoint 和 Key。",
+      capabilities: ["document_intelligence", "ocr", "table_extraction", "hybrid_search"],
+      status: "needs_config",
+      realStatus: "needs_config",
+      sla: "official_api",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://learn.microsoft.com/azure/ai-services/document-intelligence/" },
+      permissions: ["network_write", "secret_read"],
+      requiresApproval: true,
+      configSkillId: "azure_document_intelligence",
+    },
+    {
+      id: "firecrawl_web_access",
+      name: "Web Search and Scrape",
+      provider: "Firecrawl",
+      category: "data",
+      summary: "公开网页抓取、页面变化监控和网页内容抽取。需要 Firecrawl API Key。",
+      capabilities: ["web_scrape", "page_monitoring", "public_web_extract"],
+      status: "needs_config",
+      realStatus: "needs_config",
+      sla: "official_api",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://docs.firecrawl.dev/" },
+      permissions: ["network_write", "secret_read"],
+      requiresApproval: true,
+      configSkillId: "firecrawl_web_access",
+    },
+    {
+      id: "cloudflare_runtime",
+      name: "Cloudflare Runtime",
+      provider: "Cloudflare",
+      category: "deployment",
+      summary: "Workers、Pages、Durable Objects、定时任务和公网发布。需要 Cloudflare API Token。",
+      capabilities: ["deployment", "scheduled_jobs", "edge_runtime", "public_url"],
+      status: "needs_config",
+      realStatus: "needs_config",
+      sla: "official_api",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://developers.cloudflare.com/fundamentals/api/get-started/create-token/" },
+      permissions: ["network_write", "secret_read", "filesystem_write"],
+      requiresApproval: true,
+      configSkillId: "cloudflare_runtime",
+    },
+    {
+      id: "courier_notifications",
+      name: "Multi-channel Notification",
+      provider: "Courier",
+      category: "workspace",
+      summary: "邮件、短信、Push、企业微信、飞书、钉钉等多渠道通知。需要 Courier 或企业机器人 Webhook。",
+      capabilities: ["notification_delivery", "email", "sms", "chatops"],
+      status: "needs_config",
+      realStatus: "needs_config",
+      sla: "official_api",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://www.courier.com/docs/" },
+      permissions: ["network_write", "secret_read"],
+      requiresApproval: true,
+      configSkillId: "courier_notifications",
+    },
+    {
+      id: "sentry_observability",
+      name: "Sentry Observability",
+      provider: "Sentry",
+      category: "observability",
+      summary: "生产错误监控、Issue 回流、AI 调用观测和自动 bug 任务。需要 Sentry Auth Token。",
+      capabilities: ["error_monitoring", "issue_feedback_loop", "qa_triage"],
+      status: "needs_config",
+      realStatus: "needs_config",
+      sla: "official_api",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://docs.sentry.io/api/auth/" },
+      permissions: ["network_write", "secret_read"],
+      requiresApproval: true,
+      configSkillId: "sentry_observability",
+    },
+    {
+      id: "typefully_social",
+      name: "Social Publishing",
+      provider: "Typefully",
+      category: "social",
+      summary: "生成社媒内容、排程发布和管理内容队列。需要 Typefully API Key。",
+      capabilities: ["social_content", "scheduled_publish", "content_queue"],
+      status: "needs_config",
+      realStatus: "needs_config",
+      sla: "official_api",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://support.typefully.com/" },
+      permissions: ["network_write", "secret_read", "account_automation"],
+      requiresApproval: true,
+      configSkillId: "typefully_social",
+    },
+    {
+      id: "better_auth_identity",
+      name: "Enterprise Identity",
+      provider: "Better Auth",
+      category: "identity",
+      summary: "账号、企业空间、权限、2FA 和设备绑定。需要 Auth Secret 和应用域名配置。",
+      capabilities: ["identity", "team_space", "roles", "two_factor_auth"],
+      status: "needs_config",
+      realStatus: "needs_config",
+      sla: "self_hosted",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://www.better-auth.com/docs" },
+      permissions: ["secret_read", "filesystem_write"],
+      requiresApproval: true,
+      configSkillId: "better_auth_identity",
+    },
+  ];
+}
+
+function marketplaceEntryFromSkill(skill) {
+  const id = skill.id || skill.skillId || marketplaceSlug(skill.name);
+  const definition = getSkillConfigDefinition(id);
+  const config = getProfile().integrations?.[id] || {};
+  const configured = skill.status === "ready" || config.status === "connected";
+  const needsConfig = skill.status === "needs_config" || definition.fields?.length;
+  const sourceType = definition.builtIn ? "first_party" : "api_provider";
+  return {
+    id,
+    name: skill.name || definition.title || id,
+    provider: skill.provider || definition.provider || "lamboo",
+    category: skill.category || "core",
+    summary: definition.summary || ownerSkillSummary(skill),
+    capabilities: skill.capabilities || skill.actions || [id],
+    status: configured ? "ready" : needsConfig ? "needs_config" : (skill.status || "mock_only"),
+    realStatus: configured ? "real_ready" : needsConfig ? "needs_config" : "mock_only",
+    sla: configured ? "configured_api" : "requires_setup",
+    adapterModes: skill.adapterModes || ["mock", "real"],
+    source: { type: sourceType, docsUrl: definition.docsUrl || definition.setupUrl || "" },
+    permissions: skill.permissions || (definition.builtIn ? [] : ["network_write", "secret_read"]),
+    requiresApproval: !definition.builtIn,
+    configSkillId: id,
+    installed: true,
+  };
+}
+
+function mergeMarketplaceEntries(skillEntries, catalogEntries) {
+  const map = new Map();
+  [...catalogEntries, ...skillEntries].forEach((entry) => {
+    const existing = map.get(entry.id) || {};
+    map.set(entry.id, { ...existing, ...entry, capabilities: entry.capabilities || existing.capabilities || [] });
+  });
+  return Array.from(map.values()).sort((a, b) => {
+    const order = { ready: 0, needs_config: 1, needs_install: 2, mock_only: 3 };
+    return (order[a.status] ?? 9) - (order[b.status] ?? 9) || String(a.name).localeCompare(String(b.name));
+  });
+}
+
+function getSkillMarketplaceEntries() {
+  const skillEntries = (state.skillCapabilities || []).map(marketplaceEntryFromSkill);
+  return mergeMarketplaceEntries(skillEntries, getMarketplaceCatalogEntries());
+}
+
+function getSkillMarketplaceEntry(id) {
+  return getSkillMarketplaceEntries().find((entry) => entry.id === id) || null;
+}
+
+function marketplaceFilteredEntries() {
+  const entries = getSkillMarketplaceEntries();
+  const filter = skillMarketplaceFilter || "all";
+  return entries.filter((entry) => {
+    if (filter === "all") return true;
+    if (filter === "configured") return entry.status === "ready";
+    if (filter === "needs_config") return entry.status === "needs_config" || entry.realStatus === "needs_oauth";
+    if (filter === "installable") return entry.status === "needs_install" || entry.installCandidate;
+    if (filter === "mock_only") return entry.realStatus === "mock_only";
+    return entry.category === filter;
+  });
+}
+
+function marketplaceStatusLabel(entry) {
+  if (entry.realStatus === "best_effort") return "Best Effort";
+  if (entry.status === "ready" || entry.realStatus === "real_ready") return "已可用";
+  if (entry.realStatus === "needs_oauth") return "需官方授权";
+  if (entry.status === "needs_config" || entry.realStatus === "needs_config") return "需配置";
+  if (entry.status === "needs_install" || entry.realStatus === "install_required") return "需安装";
+  if (entry.realStatus === "best_effort") return "Best Effort";
+  return "仅测试";
+}
+
+function marketplaceStatusTone(entry) {
+  if (entry.realStatus === "best_effort") return "warn";
+  if (entry.status === "ready" || entry.realStatus === "real_ready") return "ok";
+  if (entry.status === "needs_install" || entry.status === "needs_config" || entry.realStatus === "needs_oauth") return "warn";
+  return "blocked";
+}
+
+function marketplaceSourceText(entry) {
+  const source = entry.source || {};
+  if (source.type === "skill_package") return `Skill Package: ${source.publisher || entry.provider || "-"} / ${source.packageFormat || "bundle"}`;
+  if (source.type === "npm_package") return `npm: ${source.packageName || entry.installCandidate?.packageName || "-"} @ ${source.version || entry.installCandidate?.version || "未锁定"}`;
+  if (source.type === "github_repo") return `GitHub: ${source.repo || entry.installCandidate?.githubRepo || "-"} @ ${(source.commitSha || entry.installCandidate?.commitSha || "未锁定").slice(0, 12)}`;
+  if (source.type === "api_provider") return "官方 API / 服务商授权";
+  if (source.type === "local_scaffold") return "本地 Runtime / 自托管";
+  if (source.type === "first_party") return "系统内置";
+  return source.type || "未知来源";
+}
+
+function marketplaceSlaText(entry) {
+  const sla = entry.sla || "";
+  if (sla === "free_best_effort") return "免费公网能力：只适合原型，不承诺商用 SLA";
+  if (sla === "self_hosted") return "可自托管：可做商业 SLA、重试和监控";
+  if (sla === "official_api") return "官方 API：稳定性取决于平台授权和服务等级";
+  if (sla === "configured_api") return "已配置：按当前账号授权运行";
+  return "未达到生产 SLA";
+}
+
+function marketplacePinText(entry) {
+  const source = entry.source || {};
+  const candidate = entry.installCandidate || {};
+  if (source.type === "skill_package" || candidate.sourceType === "skill_package") {
+    const sha = candidate.sha256 || source.sha256 || candidate.packageProtocol?.sha256 || source.packageProtocol?.sha256 || "";
+    const integrity = candidate.integrity || source.integrity || candidate.packageProtocol?.integrity || source.packageProtocol?.integrity || "";
+    return sha ? `SHA-256 ${sha.slice(0, 12)}` : integrity ? "Integrity 已记录" : "缺少包摘要";
+  }
+  if (source.type === "npm_package" || candidate.sourceType === "npm_package") {
+    return candidate.version || source.version ? `精确版本 ${candidate.version || source.version}` : "缺少 npm 精确版本";
+  }
+  if (source.type === "github_repo" || candidate.sourceType === "github_repo") {
+    const sha = candidate.commitSha || source.commitSha || "";
+    return /^[a-f0-9]{40}$/i.test(sha) ? `Commit ${sha.slice(0, 12)}` : "缺少 40 位 commit SHA";
+  }
+  return "不需要外部代码版本锁";
+}
+
+function marketplacePackageProtocolText(entry) {
+  const source = entry.source || {};
+  const candidate = entry.installCandidate || {};
+  const protocol = candidate.packageProtocol || source.packageProtocol || source || {};
+  const sourceType = candidate.sourceType || source.type || "";
+  if (sourceType !== "skill_package") return "非包安装";
+  const hasDigest = Boolean(protocol.sha256 || protocol.integrity || candidate.sha256 || candidate.integrity);
+  const hasSignature = Boolean(protocol.signature || candidate.signature);
+  const publisher = protocol.publisher || candidate.publisher || source.publisher || "";
+  if (hasDigest && hasSignature && publisher) return "摘要、签名、发布方已记录";
+  const missing = [
+    hasDigest ? "" : "摘要",
+    hasSignature ? "" : "签名",
+    publisher ? "" : "发布方",
+  ].filter(Boolean);
+  return `缺少${missing.join(" / ")}`;
+}
+
+function marketplacePackageFormatText(entry) {
+  const source = entry.source || {};
+  const candidate = entry.installCandidate || {};
+  const protocol = candidate.packageProtocol || source.packageProtocol || source || {};
+  const sourceType = candidate.sourceType || source.type || "";
+  if (sourceType !== "skill_package") return "不适用";
+  const format = protocol.packageFormat || candidate.packageFormat || source.packageFormat || "未声明";
+  const supported = ["skill-bundle-json", "skill-manifest-json"].includes(format);
+  return supported ? `${format} · 可解析` : `${format} · 需 Runtime 适配`;
+}
+
+function marketplaceSecurityText(entry) {
+  const permissions = entry.permissions || [];
+  const highRisk = permissions.filter((item) => ["secret_read", "shell_exec", "payment_write", "native_binary"].includes(item));
+  const source = entry.source || {};
+  const candidate = entry.installCandidate || {};
+  const sourceType = candidate.sourceType || source.type || "";
+  if (highRisk.length) return `高风险权限 ${highRisk.join(" / ")}`;
+  if (sourceType === "skill_package" && marketplacePackageProtocolText(entry).startsWith("缺少")) return "包协议不完整，禁止生产安装";
+  if (sourceType === "npm_package" || sourceType === "github_repo" || sourceType === "skill_package") return "需审批后隔离执行";
+  return "低风险或系统内置";
+}
+
+function marketplaceInstallStageText(entry) {
+  const source = entry.source || {};
+  const candidate = entry.installCandidate || {};
+  const sourceType = candidate.sourceType || source.type || "";
+  const installable = Boolean(entry.installCandidate && ["npm_package", "github_repo", "skill_package", "local_scaffold"].includes(sourceType));
+  if (!installable) return entry.status === "ready" ? "已可用" : "无需 Runtime 安装";
+  const approval = marketplaceApprovalForEntry(entry);
+  const approvedApproval = marketplaceApprovalForEntry(entry, "approved");
+  const isolatedRun = marketplaceLatestToolRunForEntry(entry, "skill_runtime:isolated_install");
+  const isolatedStatus = isolatedRun?.output?.status || isolatedRun?.status || "";
+  if (!approval) return "待创建审批";
+  if (String(approval.status || "").toLowerCase() === "pending") return "等待老板确认";
+  if (!approvedApproval) return marketplaceStatusText(approval.status);
+  if (!approvedApproval.realInstallApproved) return "待真实安装许可";
+  if (!isolatedRun) return "待隔离安装";
+  return marketplaceStatusText(isolatedStatus);
+}
+
+function marketplaceRollbackText(entry) {
+  const rollbackSnapshotId = marketplaceRollbackSnapshotId(entry);
+  const rollbackRun = marketplaceLatestToolRunForEntry(entry, "skill_runtime:rollback");
+  if (rollbackRun) return `最近回滚：${marketplaceStatusText(rollbackRun.output?.status || rollbackRun.status || "")}`;
+  if (rollbackSnapshotId) return `可回滚：${rollbackSnapshotId}`;
+  return "暂无回滚快照";
+}
+
+function marketplaceRiskChecklist(entry) {
+  const source = entry.source || {};
+  const candidate = entry.installCandidate || {};
+  const sourceType = candidate.sourceType || source.type || "";
+  const protocolText = marketplacePackageProtocolText(entry);
+  const formatText = marketplacePackageFormatText(entry);
+  const approval = marketplaceApprovalForEntry(entry);
+  const rollbackSnapshotId = marketplaceRollbackSnapshotId(entry);
+  const securityText = marketplaceSecurityText(entry);
+  return [
+    {
+      label: "包格式",
+      tone: sourceType === "skill_package" && !formatText.includes("可解析") ? "warn" : "ok",
+      detail: formatText,
+    },
+    {
+      label: "包协议",
+      tone: sourceType === "skill_package" && protocolText.startsWith("缺少") ? "blocked" : "ok",
+      detail: protocolText,
+    },
+    {
+      label: "权限",
+      tone: securityText.includes("高风险") || securityText.includes("禁止") ? "blocked" : "ok",
+      detail: securityText,
+    },
+    {
+      label: "审批",
+      tone: approval ? marketplaceStatusToneFromValue(approval.status) : (entry.installCandidate ? "warn" : "ok"),
+      detail: approval ? marketplaceStatusText(approval.status) : (entry.installCandidate ? "尚未创建审批" : "无需安装审批"),
+    },
+    {
+      label: "回滚",
+      tone: rollbackSnapshotId ? "ok" : (entry.installCandidate ? "warn" : "neutral"),
+      detail: marketplaceRollbackText(entry),
+    },
+  ];
+}
+
+function marketplaceCanRequestApproval(entry) {
+  const candidate = entry.installCandidate || {};
+  if (!candidate.id) return false;
+  if (candidate.sourceType === "skill_package") {
+    const protocol = candidate.packageProtocol || candidate;
+    const hasDigest = Boolean(protocol.sha256 || protocol.integrity);
+    return Boolean(candidate.packageUrl && protocol.publisher && protocol.signature && hasDigest);
+  }
+  if (candidate.sourceType === "npm_package") return Boolean(candidate.packageName && /^\d+\.\d+\.\d+/.test(candidate.version || ""));
+  if (candidate.sourceType === "github_repo") return Boolean(candidate.githubRepo && /^[a-f0-9]{40}$/i.test(candidate.commitSha || ""));
+  return true;
+}
+
+function renderMarketplacePill(text, tone = "neutral") {
+  return `<span class="marketplace-pill ${escapeHtml(tone)}">${escapeHtml(text)}</span>`;
+}
+
+function setSkillMarketplaceNotice(tone, title, detail = "", meta = {}) {
+  skillMarketplaceNotice = {
+    tone: tone || "neutral",
+    title: title || "",
+    detail: detail || "",
+    meta: meta || {},
+  };
+}
+
+function marketplaceShortTime(value) {
+  if (!value) return "-";
+  return String(value).slice(0, 16).replace("T", " ");
+}
+
+function marketplaceEntryCapabilityKeys(entry = {}) {
+  const candidate = entry.installCandidate || {};
+  return Array.from(new Set([
+    entry.id,
+    candidate.id,
+    candidate.capability,
+    ...(entry.capabilities || []),
+  ].filter(Boolean).map((item) => String(item).toLowerCase())));
+}
+
+function marketplaceMatchesEntry(entry = {}, value = "") {
+  const text = String(value || "").toLowerCase();
+  if (!text) return false;
+  return marketplaceEntryCapabilityKeys(entry).includes(text);
+}
+
+function marketplaceApprovalForEntry(entry = {}, status = "") {
+  const approvals = Array.isArray(state?.skillInstallApprovals) ? state.skillInstallApprovals : [];
+  const expectedStatus = String(status || "").toLowerCase();
+  return approvals.find((approval) => {
+    const currentStatus = String(approval?.status || "").toLowerCase();
+    if (expectedStatus && currentStatus !== expectedStatus) return false;
+    return marketplaceMatchesEntry(entry, approval?.capability)
+      || marketplaceMatchesEntry(entry, approval?.candidate?.id)
+      || marketplaceMatchesEntry(entry, approval?.candidate?.capability);
+  }) || null;
+}
+
+function marketplaceLatestToolRunForEntry(entry = {}, toolName = "") {
+  const runs = Array.isArray(state?.toolRuns) ? state.toolRuns : [];
+  return runs.find((run) => {
+    if (String(run?.tool || "") !== toolName) return false;
+    const input = run.input || {};
+    const output = run.output || {};
+    const plan = output.plan || {};
+    return marketplaceMatchesEntry(entry, input.skillId)
+      || marketplaceMatchesEntry(entry, input.id)
+      || marketplaceMatchesEntry(entry, input.capability)
+      || marketplaceMatchesEntry(entry, output.skillId)
+      || marketplaceMatchesEntry(entry, output.capability)
+      || marketplaceMatchesEntry(entry, output.installResult?.manifest?.id)
+      || marketplaceMatchesEntry(entry, plan.capability)
+      || marketplaceMatchesEntry(entry, plan.candidate?.capability);
+  }) || null;
+}
+
+function marketplaceStatusText(status = "") {
+  const value = String(status || "").toLowerCase();
+  if (value === "approved") return "已批准";
+  if (value === "pending") return "待批准";
+  if (value === "rejected") return "已拒绝";
+  if (value === "completed") return "已完成";
+  if (value === "blocked") return "已阻塞";
+  if (value === "planned") return "计划已生成";
+  if (value === "installed") return "已安装";
+  if (value === "already_installed") return "已存在";
+  if (value === "rolled_back") return "已回滚";
+  if (value === "failed") return "失败";
+  if (value === "smoke_failed") return "Smoke 失败";
+  return status || "未执行";
+}
+
+function marketplaceStatusToneFromValue(status = "") {
+  const value = String(status || "").toLowerCase();
+  if (["approved", "completed", "planned", "installed", "already_installed", "rolled_back"].includes(value)) return "ok";
+  if (["pending", "needs_manifest", "smoke_failed"].includes(value)) return "warn";
+  if (["rejected", "blocked", "failed"].includes(value)) return "blocked";
+  return "neutral";
+}
+
+function marketplaceRollbackSnapshotId(entry = {}) {
+  const isolatedRun = marketplaceLatestToolRunForEntry(entry, "skill_runtime:isolated_install");
+  const isolated = isolatedRun?.output || {};
+  return isolated.installResult?.rollback?.id
+    || isolated.record?.rollback?.id
+    || isolated.rollback?.id
+    || isolated.installResult?.lock?.rollbackId
+    || "";
+}
+
+function renderMarketplaceNotice() {
+  if (!skillMarketplaceNotice) return "";
+  const tone = skillMarketplaceNotice.tone || "neutral";
+  return `
+    <div class="marketplace-notice ${escapeHtml(tone)}">
+      <strong>${escapeHtml(skillMarketplaceNotice.title || "")}</strong>
+      ${skillMarketplaceNotice.detail ? `<span>${escapeHtml(skillMarketplaceNotice.detail)}</span>` : ""}
+    </div>
+  `;
+}
+
+function renderMarketplaceGovernance(entry) {
+  const approval = marketplaceApprovalForEntry(entry);
+  const approvedApproval = marketplaceApprovalForEntry(entry, "approved");
+  const realInstallApproved = Boolean(approvedApproval?.realInstallApproved);
+  const isolatedRun = marketplaceLatestToolRunForEntry(entry, "skill_runtime:isolated_install");
+  const rollbackRun = marketplaceLatestToolRunForEntry(entry, "skill_runtime:rollback");
+  const isolated = isolatedRun?.output || {};
+  const isolatedStatus = isolated.status || isolatedRun?.status || "";
+  const rollback = rollbackRun?.output || {};
+  const rollbackStatus = rollback.status || rollbackRun?.status || "";
+  const installLog = isolated.installLog || isolated.plan?.installLog || {};
+  const plan = isolated.plan || {};
+  const lockPath = isolated.installResult?.lockPath || isolated.lockPath || "";
+  const recordPath = isolated.installResult?.recordPath || "";
+  const smokeStatus = isolated.installResult?.smoke?.status || isolated.smoke?.status || (isolatedStatus === "planned" ? "dry_run" : "");
+  const rollbackSnapshotId = marketplaceRollbackSnapshotId(entry);
+  const rows = [
+    {
+      label: "审批",
+      status: approval ? marketplaceStatusText(approval.status) : "未创建",
+      tone: approval ? marketplaceStatusToneFromValue(approval.status) : "neutral",
+      detail: approval
+        ? `${approval.autoApproved ? "策略自动批准" : approval.approvedBy || approval.requestedBy || "CEO 浮窗审批"} · ${marketplaceShortTime(approval.approvedAt || approval.requestedAt)}`
+        : "外部 Runtime 安装前必须先创建审批。",
+    },
+    {
+      label: "真实执行",
+      status: realInstallApproved ? "已允许" : "未允许",
+      tone: realInstallApproved ? "ok" : "warn",
+      detail: realInstallApproved
+        ? `真实安装许可已记录 · ${marketplaceShortTime(approvedApproval.realInstallApprovedAt || approvedApproval.approvedAt)}`
+        : approvedApproval ? "已能生成隔离计划；真实 npm/GitHub 安装还需要二次许可。" : "等待审批通过后再决定是否允许真实安装。",
+    },
+    {
+      label: "隔离安装",
+      status: isolatedRun ? marketplaceStatusText(isolatedStatus) : "未执行",
+      tone: isolatedRun ? marketplaceStatusToneFromValue(isolatedStatus) : "neutral",
+      detail: isolatedRun
+        ? (isolated.message || installLog.code || isolated.code || plan.workspaceDir || "隔离工作区已记录。")
+        : approvedApproval ? "已批准，可以生成隔离安装计划。" : "等待审批通过后生成计划。",
+    },
+    {
+      label: "版本锁 / Smoke",
+      status: lockPath || smokeStatus ? "已记录" : "待生成",
+      tone: lockPath || smokeStatus ? "ok" : "neutral",
+      detail: lockPath || recordPath || smokeStatus
+        ? [lockPath ? "lock 已生成" : "", recordPath ? "install record 已生成" : "", smokeStatus ? `smoke: ${smokeStatus}` : ""].filter(Boolean).join(" · ")
+        : "真实安装后必须生成 lock、install record 和 smoke test 结果。",
+    },
+    {
+      label: "回滚",
+      status: rollbackRun ? marketplaceStatusText(rollbackStatus) : "无记录",
+      tone: rollbackRun ? marketplaceStatusToneFromValue(rollbackStatus) : "neutral",
+      detail: rollbackRun
+        ? (rollback.reason || rollback.code || rollback.rollbackId || "回滚动作已记录。")
+        : rollbackSnapshotId ? `可回滚快照：${rollbackSnapshotId}` : "只有存在 rollback snapshot 时才允许回滚。",
+    },
+  ];
+  return `
+    <div class="marketplace-governance">
+      <div class="marketplace-governance-head">
+        <strong>Runtime 治理状态</strong>
+        <small>审批、沙箱、版本锁、Smoke 和回滚必须可追踪。</small>
+      </div>
+      ${rows.map((row) => `
+        <div class="marketplace-governance-row">
+          <span>${escapeHtml(row.label)}</span>
+          <strong class="${escapeHtml(row.tone)}">${escapeHtml(row.status)}</strong>
+          <small>${escapeHtml(row.detail || "")}</small>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderSkillMarketplaceCard(entry, selected) {
+  const tone = marketplaceStatusTone(entry);
+  return `
+    <button class="marketplace-card ${selected ? "selected" : ""}" type="button" data-skill-market-select="${escapeHtml(entry.id)}">
+      <span class="marketplace-card-icon">${renderSkillCapabilityIcon(entry.id || entry.category)}</span>
+      <span class="marketplace-card-main">
+        <strong>${escapeHtml(entry.name)}</strong>
+        <small>${escapeHtml(entry.provider || "")}</small>
+      </span>
+      <span class="marketplace-card-status ${tone}">${escapeHtml(marketplaceStatusLabel(entry))}</span>
+    </button>
+  `;
+}
+
+function renderSkillMarketplaceDetail(entry) {
+  if (!entry) return "";
+  const canApproval = marketplaceCanRequestApproval(entry);
+  const approvedApproval = marketplaceApprovalForEntry(entry, "approved");
+  const pendingApproval = marketplaceApprovalForEntry(entry, "pending");
+  const realInstallApproved = Boolean(approvedApproval?.realInstallApproved);
+  const sourceType = entry.installCandidate?.sourceType || entry.source?.type || "";
+  const showInstallControls = Boolean(entry.installCandidate && ["npm_package", "github_repo", "skill_package", "local_scaffold"].includes(sourceType));
+  const configSkillId = entry.configSkillId || entry.id;
+  const permissions = entry.permissions || [];
+  const capabilities = entry.capabilities || [];
+  const riskChecklist = marketplaceRiskChecklist(entry);
+  return `
+    <section class="marketplace-detail">
+      <div class="marketplace-detail-head">
+        <span class="marketplace-detail-icon">${renderSkillCapabilityIcon(entry.id || entry.category)}</span>
+        <div>
+          <h3>${escapeHtml(entry.name)}</h3>
+          <p>${escapeHtml(entry.summary || "")}</p>
+        </div>
+        ${renderMarketplacePill(marketplaceStatusLabel(entry), marketplaceStatusTone(entry))}
+      </div>
+      ${renderMarketplaceNotice()}
+      <div class="marketplace-detail-grid production-grid">
+        <div><small>能力</small><strong>${escapeHtml(capabilities.slice(0, 3).join(" / ") || "-")}</strong></div>
+        <div><small>来源</small><strong>${escapeHtml(marketplaceSourceText(entry))}</strong></div>
+        <div><small>版本锁</small><strong>${escapeHtml(marketplacePinText(entry))}</strong></div>
+        <div><small>包格式</small><strong>${escapeHtml(marketplacePackageFormatText(entry))}</strong></div>
+        <div><small>包校验</small><strong>${escapeHtml(marketplacePackageProtocolText(entry))}</strong></div>
+        <div><small>安装阶段</small><strong>${escapeHtml(marketplaceInstallStageText(entry))}</strong></div>
+        <div><small>安全审查</small><strong>${escapeHtml(marketplaceSecurityText(entry))}</strong></div>
+        <div><small>回滚快照</small><strong>${escapeHtml(marketplaceRollbackText(entry))}</strong></div>
+        <div><small>商用稳定性</small><strong>${escapeHtml(marketplaceSlaText(entry))}</strong></div>
+      </div>
+      ${renderMarketplaceGovernance(entry)}
+      <div class="marketplace-risk-list">
+        <div class="marketplace-risk-head">
+          <strong>生产准入检查</strong>
+          <small>格式、签名、权限、审批和回滚都必须可追踪。</small>
+        </div>
+        ${riskChecklist.map((item) => `
+          <div class="marketplace-risk-item ${escapeHtml(item.tone)}">
+            <span>${escapeHtml(item.label)}</span>
+            <strong>${escapeHtml(item.detail)}</strong>
+          </div>
+        `).join("")}
+      </div>
+      <div class="marketplace-policy">
+        <h4>安装与运行治理</h4>
+        <ul>
+          <li>外部 npm 必须使用精确版本，GitHub 必须锁定 40 位 commit SHA。</li>
+          <li>真实安装先进入隔离目录，生成 lock、install record、rollback snapshot 和 smoke test 结果。</li>
+          <li>权限涉及联网、写文件、浏览器自动化、读取密钥或支付操作时，必须由 CEO 浮窗向老板请求批准。</li>
+          <li>Mock 只允许回归测试；交付给客户前必须显示真实 API、需授权或 blocked 状态。</li>
+        </ul>
+      </div>
+      <div class="marketplace-permissions">
+        ${permissions.map((item) => renderMarketplacePill(item, ["secret_read", "shell_exec", "payment_write", "native_binary"].includes(item) ? "blocked" : "neutral")).join("") || renderMarketplacePill("无高风险权限", "ok")}
+      </div>
+      <div class="marketplace-actions">
+        ${configSkillId ? `<button class="btn" type="button" data-marketplace-config="${escapeHtml(configSkillId)}">配置授权</button>` : ""}
+        ${showInstallControls ? `<button class="btn primary" type="button" data-marketplace-approval="${escapeHtml(entry.id)}" ${canApproval && !busy ? "" : "disabled"}>${pendingApproval ? "审批待确认" : approvedApproval ? "重新创建审批" : "创建安装审批"}</button>` : ""}
+        ${showInstallControls ? `<button class="btn" type="button" data-marketplace-real-approval="${escapeHtml(entry.id)}" ${approvedApproval && !realInstallApproved && !busy ? "" : "disabled"}>允许真实安装</button>` : ""}
+        ${showInstallControls ? `<button class="btn" type="button" data-marketplace-install-plan="${escapeHtml(entry.id)}" ${approvedApproval && !busy ? "" : "disabled"}>隔离安装计划</button>` : ""}
+        ${showInstallControls ? `<button class="btn primary" type="button" data-marketplace-real-install="${escapeHtml(entry.id)}" ${approvedApproval && realInstallApproved && !busy ? "" : "disabled"}>真实安装</button>` : ""}
+        <button class="btn" type="button" data-marketplace-rollback="${escapeHtml(entry.id)}" data-marketplace-rollback-id="${escapeHtml(marketplaceRollbackSnapshotId(entry))}" ${busy ? "disabled" : ""}>${marketplaceRollbackSnapshotId(entry) ? "回滚到快照" : "回滚记录"}</button>
+      </div>
+    </section>
+  `;
+}
+
+function renderSkillMarketplaceModal() {
+  if (!skillMarketplaceOpen) return "";
+  const entries = marketplaceFilteredEntries();
+  if (!skillMarketplaceSelectedId || !entries.some((entry) => entry.id === skillMarketplaceSelectedId)) {
+    skillMarketplaceSelectedId = entries[0]?.id || "";
+    if (skillMarketplaceSelectedId) localStorage.setItem("skillMarketplaceSelectedId", skillMarketplaceSelectedId);
+  }
+  const selected = getSkillMarketplaceEntry(skillMarketplaceSelectedId) || entries[0] || null;
+  const filters = [
+    ["all", "全部"],
+    ["configured", "已可用"],
+    ["needs_config", "需授权"],
+    ["installable", "可安装"],
+    ["mock_only", "仅测试"],
+    ["media", "媒体"],
+    ["workspace", "办公"],
+    ["documents", "文档"],
+    ["automation", "自动化"],
+    ["data", "数据"],
+    ["commerce", "电商"],
+    ["deployment", "部署"],
+    ["observability", "监控"],
+    ["qa", "QA"],
+  ];
+  const stats = getSkillMarketplaceEntries();
+  return `
+    <div class="modal-backdrop marketplace-backdrop" data-close-skill-marketplace>
+      <article class="readme-modal marketplace-modal" role="dialog" aria-modal="true" aria-label="Skill Marketplace">
+        <div class="readme-modal-head marketplace-modal-head">
+          <div>
+            <span class="badge ok">Skill Marketplace</span>
+            <h3>第三方能力市场</h3>
+            <p>把外部 API、npm 包、GitHub skill 和本地 Runtime 纳入统一审批、沙箱、版本锁、回滚和 QA 验证。</p>
+          </div>
+          <button class="btn small" type="button" data-close-skill-marketplace>关闭</button>
+        </div>
+        <div class="marketplace-runtime-strip">
+          <span><strong>${escapeHtml(stats.length)}</strong><small>能力条目</small></span>
+          <span><strong>${escapeHtml(stats.filter((entry) => entry.status === "ready").length)}</strong><small>已可用</small></span>
+          <span><strong>${escapeHtml(stats.filter((entry) => entry.status === "needs_config" || entry.realStatus === "needs_oauth").length)}</strong><small>需授权</small></span>
+          <span><strong>${escapeHtml(stats.filter((entry) => entry.status === "needs_install").length)}</strong><small>需安装</small></span>
+        </div>
+        <div class="marketplace-body">
+          <aside class="marketplace-list-panel">
+            <div class="marketplace-filter-row">
+              ${filters.map(([id, label]) => `<button class="${skillMarketplaceFilter === id ? "active" : ""}" type="button" data-skill-market-filter="${escapeHtml(id)}">${escapeHtml(label)}</button>`).join("")}
+            </div>
+            <div class="marketplace-card-list">
+              ${entries.map((entry) => renderSkillMarketplaceCard(entry, selected?.id === entry.id)).join("") || '<div class="marketplace-empty">没有符合筛选条件的能力。</div>'}
+            </div>
+          </aside>
+          ${renderSkillMarketplaceDetail(selected)}
+        </div>
       </article>
     </div>
   `;
@@ -1749,14 +3184,14 @@ function renderProfileConfigModal() {
   const dataSources = state.dataSources || [];
   const title = profileSectionTitle(section);
   const description = {
-    identity: "閰嶇疆鑰佹澘銆佸叕鍙稿拰榛樿鑱旂郴淇℃伅銆?",
-    deployment: "閰嶇疆鍏綉鍙戝竷銆佹湇鍔″櫒鍜屽煙鍚嶃€?",
-    email: "閰嶇疆閭欢鍙戦€併€侀檮浠舵壂鎻忓拰鑷姩浜や粯銆?",
-    notifications: "閰嶇疆浼佷笟寰俊銆侀涔︺€侀拤閽夋垨 Webhook 閫氱煡銆?",
-    datasources: "杩炴帴鎶栭煶銆佽〃鏍笺€乄ebhook 绛変笟鍔℃暟鎹簮銆?",
-    douyin_messages: "閰嶇疆鎶栭煶绉佷俊鍗婅嚜鍔ㄥ洖澶嶅姪鎵嬨€?",
-    documents: "閰嶇疆榛樿姘村嵃銆佺數瀛愮鍚嶅拰瀹℃壒绛栫暐銆?",
-  }[section] || "閰嶇疆淇濆瓨鍚庝細琚?CEO Agent 璋冪敤銆?";
+    identity: "配置负责人、公司和默认联系信息。",
+    deployment: "配置公网发布、服务器和域名。",
+    email: "配置邮件发送、附件扫描和自动交付。",
+    notifications: "配置企业微信、飞书、钉钉或 Webhook 通知。",
+    datasources: "数据源统一在集成中心管理，避免重复配置。",
+    douyin_messages: "配置抖音私信回复助手的接入策略。",
+    documents: "配置默认水印、电子签名和审批策略。",
+  }[section] || "配置保存后会被 CEO Agent 调用。";
   const content = {
     identity: renderIdentitySettings(profile),
     deployment: renderDeploymentSettings(profile.deployment || {}),
@@ -1771,17 +3206,17 @@ function renderProfileConfigModal() {
       <article class="readme-modal profile-config-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
         <div class="readme-modal-head">
           <div>
-            <span class="badge ok">Integration Config</span>
+            <span class="badge ok">配置</span>
             <h3>${escapeHtml(title)}</h3>
             <p>${escapeHtml(description)}</p>
           </div>
-          <button class="btn small" type="button" data-close-profile-config>鍏抽棴</button>
+          <button class="btn small" type="button" data-close-profile-config>关闭</button>
         </div>
         <form class="readme-modal-body profile-config-modal-body profile-form" id="profileForm">
           ${content}
           <div class="profile-action-row profile-modal-actions">
-            <button class="btn" type="button" data-close-profile-config>鍙栨秷</button>
-            <button class="btn primary" type="submit" ${busy ? "disabled" : ""}>淇濆瓨閰嶇疆</button>
+            <button class="btn" type="button" data-close-profile-config>取消</button>
+            <button class="btn primary" type="submit" ${busy ? "disabled" : ""}>保存配置</button>
           </div>
         </form>
       </article>
@@ -1810,7 +3245,7 @@ function renderManifestContent(content) {
     ["Prompt", manifest.prompt],
     ["PDF", manifest.pdfPath],
     ["Recipients", manifest.recipients],
-    ["Watermark", manifest.watermark || "鏈厤缃?"],
+    ["Watermark", manifest.watermark || "未配置"],
     ["Generated", manifest.generatedAt],
   ].filter(([, value]) => value !== undefined && value !== null && value !== "");
   return `
@@ -1824,9 +3259,151 @@ function renderManifestContent(content) {
         `).join("")}
       </div>
       <details class="manifest-raw">
-        <summary>鏌ョ湅鍘熷 JSON</summary>
+        <summary>查看原始 JSON</summary>
         <pre>${escapeHtml(JSON.stringify(manifest, null, 2))}</pre>
       </details>
+    </div>
+  `;
+}
+
+function renderCapabilityReportItems(items = [], emptyText = "No items.") {
+  const rows = (Array.isArray(items) ? items : [])
+    .map((item) => String(item || "").trim())
+    .filter(Boolean)
+    .slice(0, 6);
+  if (!rows.length) return `<p class="capability-report-empty">${escapeHtml(emptyText)}</p>`;
+  return `<ul>${rows.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`;
+}
+
+function renderCapabilityReportSection(title, items, emptyText) {
+  return `
+    <section class="capability-report-section">
+      <h4>${escapeHtml(title)}</h4>
+      ${renderCapabilityReportItems(items, emptyText)}
+    </section>
+  `;
+}
+
+function summarizeCapabilitySourceResolution(resolution = {}) {
+  const recommended = resolution.recommended || {};
+  const firstCandidate = Array.isArray(resolution.candidates) ? resolution.candidates[0] || {} : {};
+  const capability = resolution.capability || resolution.query || "capability";
+  const name = recommended.name || recommended.title || recommended.id || firstCandidate.name || firstCandidate.title || firstCandidate.id || "";
+  const source = recommended.sourceType || recommended.installMode || firstCandidate.sourceType || firstCandidate.installMode || "";
+  return [capability, name, source].filter(Boolean).join(" · ");
+}
+
+function summarizeCapabilityInstalledSkill(item = {}) {
+  const skill = item.skillId || item.capability || item.id || "skill";
+  const smoke = item.smoke?.status || item.status || "checked";
+  const mode = item.installMode || item.action || "";
+  return [skill, smoke, mode].filter(Boolean).join(" · ");
+}
+
+function summarizeCapabilityBlockedItem(item = {}) {
+  if (typeof item === "string") return item;
+  const capability = item.capability || item.requested || item.skillId || "";
+  const reason = item.reason || item.code || item.message || item.status || "";
+  return [capability, reason].filter(Boolean).join(" · ") || JSON.stringify(item);
+}
+
+function renderCapabilityReportContent(content) {
+  if (!content) return `<div class="readme-error">Capability resolution report is empty.</div>`;
+  const acquisitionPlan = content.acquisitionPlan || {};
+  const sourceResolution = content.sourceResolution || {};
+  const acquisition = content.acquisition || {};
+  const postGap = content.postGap || {};
+  const policy = content.policy || {};
+  const missing = uniqueStrings([
+    ...(acquisitionPlan.missingCapabilities || []),
+    ...(postGap.missing || []),
+  ]);
+  const sourceRows = (sourceResolution.resolutions || []).map(summarizeCapabilitySourceResolution).filter(Boolean);
+  const installedRows = (acquisition.installed || []).map(summarizeCapabilityInstalledSkill).filter(Boolean);
+  const blockedRows = [
+    ...(acquisition.blocked || []).map(summarizeCapabilityBlockedItem),
+    ...(postGap.blocked || []).map(summarizeCapabilityBlockedItem),
+  ].filter(Boolean);
+  const ready = postGap.status === "ready" && !blockedRows.length && !missing.length;
+  const conclusion = ready
+    ? "能力已补齐，原任务可以继续执行。"
+    : blockedRows.length || missing.length
+      ? "能力仍有阻塞，不能向老板声称任务已完成。"
+      : "能力补齐流程已记录，等待后续执行结果。";
+  const policyRows = [
+    policy.noBusinessSpecificHandlers ? "禁止为新需求新增一次性业务 handler。" : "",
+    policy.requiresQaPromotion ? "新能力必须经过 QA 验证后才能注册。" : "",
+    policy.retryOriginalMissionWhenReady ? "能力 ready 后应回到原任务继续执行。" : "",
+    policy.approvalRequiredForExternalSources ? "外部来源安装需要审批或明确授权。" : "",
+  ].filter(Boolean);
+  return `
+    <div class="manifest-view capability-report-view">
+      <div class="capability-report-summary">
+        <div class="capability-report-hero ${ready ? "ready" : "blocked"}">
+          <span>老板可读结论</span>
+          <strong>${escapeHtml(conclusion)}</strong>
+          <p>${escapeHtml(content.id || content.generatedAt || "Capability acquisition audit")}</p>
+        </div>
+        <div class="capability-report-summary-grid">
+          <div>
+            <span>能力缺口</span>
+            <strong>${escapeHtml(String(missing.length))}</strong>
+            <p>${escapeHtml(missing.slice(0, 3).join(" / ") || "无新增缺口")}</p>
+          </div>
+          <div>
+            <span>候选来源</span>
+            <strong>${escapeHtml(String(sourceRows.length))}</strong>
+            <p>${escapeHtml(sourceRows[0] || "未解析候选来源")}</p>
+          </div>
+          <div>
+            <span>已注册能力</span>
+            <strong>${escapeHtml(String(installedRows.length))}</strong>
+            <p>${escapeHtml(installedRows[0] || "未注册新 skill")}</p>
+          </div>
+          <div>
+            <span>阻塞项</span>
+            <strong>${escapeHtml(String(blockedRows.length))}</strong>
+            <p>${escapeHtml(blockedRows[0] || "暂无阻塞")}</p>
+          </div>
+        </div>
+      </div>
+      <div class="capability-report-readable">
+        ${renderCapabilityReportSection("缺什么能力", missing, "当前没有未满足的能力缺口。")}
+        ${renderCapabilityReportSection("候选 skill / 来源", sourceRows, "还没有解析到候选来源。")}
+        ${renderCapabilityReportSection("已安装或已注册能力", installedRows, "还没有新能力被注册。")}
+        ${renderCapabilityReportSection("阻塞与风险", blockedRows, "没有阻塞项。")}
+        ${renderCapabilityReportSection("生产规则", policyRows, "没有额外策略记录。")}
+      </div>
+      <details class="manifest-raw capability-report-raw" open>
+        <summary>Full audit JSON</summary>
+        <pre>${escapeHtml(JSON.stringify(content, null, 2))}</pre>
+      </details>
+    </div>
+  `;
+}
+
+function renderCapabilityReportModal() {
+  if (!capabilityReportModal) return "";
+  const content = capabilityReportModal.loading
+    ? '<div class="readme-loading"><span class="spinner"></span><strong>Reading capability audit report...</strong></div>'
+    : capabilityReportModal.error
+      ? `<div class="readme-error">${escapeHtml(capabilityReportModal.error)}</div>`
+      : renderCapabilityReportContent(capabilityReportModal.content);
+  return `
+    <div class="modal-backdrop" data-close-capability-report>
+      <article class="readme-modal capability-resolution-modal" role="dialog" aria-modal="true" aria-label="Capability acquisition audit report">
+        <div class="readme-modal-head">
+          <div>
+            <span class="badge ok">Audit report</span>
+            <h3>${escapeHtml(capabilityReportModal.title || "Capability resolution report")}</h3>
+            <p>${escapeHtml(capabilityReportModal.path || "")}</p>
+          </div>
+          <button class="btn small" type="button" data-close-capability-report>Close</button>
+        </div>
+        <div class="readme-modal-body">
+          ${content}
+        </div>
+      </article>
     </div>
   `;
 }
@@ -1865,29 +3442,29 @@ function renderWatchSignalsModal() {
   const items = report.items || [];
   return `
     <div class="modal-backdrop" data-close-watch-signals>
-      <article class="readme-modal watch-signals-modal" role="dialog" aria-modal="true" aria-label="鍏ㄩ儴淇″彿">
+      <article class="readme-modal watch-signals-modal" role="dialog" aria-modal="true" aria-label="全部信号">
         <div class="readme-modal-head">
           <div>
             <span class="badge ok">Watch Signals</span>
-            <h3>${escapeHtml(watch?.title || "鍏ㄩ儴淇″彿")}</h3>
-            <p>${escapeHtml(report.summary || watch?.goal || "灞曠ず鏈€杩戜竴娆℃壂鎻忕殑鍏ㄩ儴涓氬姟淇″彿銆?")}</p>
+            <h3>${escapeHtml(watch?.title || "全部信号")}</h3>
+            <p>${escapeHtml(report.summary || watch?.goal || "展示最近一次扫描的全部业务信号。")}</p>
           </div>
-          <button class="btn small" type="button" data-close-watch-signals>鍏抽棴</button>
+          <button class="btn small" type="button" data-close-watch-signals>关闭</button>
         </div>
         <div class="readme-modal-body">
           <div class="watch-signals-table">
             <div class="signal-row signal-head">
-              <span>浼樺厛绾?/span><span>淇″彿</span><span>璇佹嵁</span><span>寤鸿鍔ㄤ綔</span><span>鏃堕棿</span>
+              <span>优先级</span><span>信号</span><span>证据</span><span>建议动作</span><span>时间</span>
             </div>
             ${items.length ? items.map((item, index) => `
               <div class="signal-row">
               <span>${renderEnterpriseStatus(item.severity || "normal", item.severity === "high" ? "High risk" : item.severity === "medium" ? "Medium risk" : "Normal")}</span>
                 <strong>${escapeHtml(item.title || `Signal ${index + 1}`)}<small>${escapeHtml(item.reason || "")}</small></strong>
                 <span>${escapeHtml(item.evidence || item.sourceId || "-")}</span>
-                <span>${escapeHtml(item.suggestedAction || item.action || "璇疯礋璐ｄ汉纭骞惰窡杩涖€?")}</span>
+                <span>${escapeHtml(item.suggestedAction || item.action || "请负责人确认并跟进。")}</span>
                 <span>${escapeHtml(formatTime(item.detectedAt || run?.startedAt || watch?.lastRunAt || ""))}</span>
               </div>
-            `).join("") : '<div class="enterprise-empty-state compact"><strong>鏆傛棤椋庨櫓淇″彿</strong><p>鏈€杩戜竴娆℃壂鎻忔病鏈夊懡涓紓甯革紱鍙互鐐瑰嚮鈥滃埛鏂版暟鎹€濋噸鏂版壂鎻忋€?/p></div>'}
+            `).join("") : '<div class="enterprise-empty-state compact"><strong>暂无风险信号</strong><p>最近一次扫描没有命中异常；可以刷新数据后重新扫描。</p></div>'}
           </div>
         </div>
       </article>
@@ -2015,7 +3592,7 @@ function renderGuideModal() {
 }
 
 function setCeoAssistantMessage(message = "") {
-  const text = String(message || "").trim();
+  const text = sanitizeCeoAssistantMessage(message).trim();
   if (!text) return;
   ceoAssistantMessage = text.slice(0, 900);
   localStorage.setItem("ceoAssistantMessage", ceoAssistantMessage);
@@ -2038,6 +3615,22 @@ function getMissionVerifierCeoMessage(mission = {}) {
 }
 
 function getMissionFinalCeoMessage(mission = {}) {
+  const readyDeliverables = collectEnterpriseDeliverables(mission)
+    .filter((item) => item.action?.status === "ready" && (item.action.href || item.action.action));
+  if (readyDeliverables.length) {
+    const title = getMissionPlan(mission)?.missionTitle || mission.title || "当前任务";
+    const formatLabels = [...new Set(readyDeliverables.map((item) => {
+      const label = String(item.action?.primaryLabel || "").replace(/^打开\s*/u, "").trim();
+      return label || item.type || "交付结果";
+    }).filter(Boolean))];
+    const hasMarkdown = formatLabels.includes("Markdown");
+    const hasPdf = formatLabels.includes("PDF");
+    if (hasMarkdown && hasPdf) {
+      return `我已经整理出「${title}」，并生成 Markdown 和 PDF 两份文档交付给您。点击`;
+    }
+    const formatText = formatLabels.length ? formatLabels.join("、") : "交付结果";
+    return `我已经完成「${title}」，${formatText} 已通过验收并准备好交付。点击`;
+  }
   const document = mission?.codeArtifact?.document || {};
   if (isGraphicDeliveryReady(mission, mission?.delivery || {})) {
     const delivery = mission.delivery || {};
@@ -2069,7 +3662,7 @@ function getMissionFinalCeoMessage(mission = {}) {
 
 function getCeoAssistantMessage() {
   if (pendingCeoCommand?.prompt) {
-    return `鎴戞鍦ㄧ悊瑙ｈ繖鏉￠渶姹傦細${pendingCeoCommand.prompt}`;
+    return `我正在理解这条需求：${pendingCeoCommand.prompt}`;
   }
   const previewPlan = getMissionPlan(ceoPlanPreviewMission || {}) || getBlueprintMissionPlan(ceoBlueprintPreview || {});
   const previewVerifierMessage = getMissionVerifierCeoMessage(ceoPlanPreviewMission || { missionPlan: previewPlan });
@@ -2082,7 +3675,7 @@ function getCeoAssistantMessage() {
   if (verifierMessage) return verifierMessage;
   const finalReply = getMissionFinalCeoMessage(mission || {});
   const missionReply = plan?.ceoReply || mission?.ceoReply || mission?.ceoDispatch?.ceoReply || "";
-  return finalReply || missionReply || ceoAssistantMessage || "鎴戝湪杩欓噷銆傜洿鎺ュ憡璇夋垜浣犳兂瀹屾垚鐨勭粨鏋滐紝鎴戜細鍏堢悊瑙ｏ紝鍐嶅喅瀹氭槸鍚︽淳鍙戠粰鍛樺伐銆?";
+  return finalReply || missionReply || ceoAssistantMessage || "我在这里。直接告诉我你想完成的结果，我会先理解，再决定是否派发给员工。";
 }
 
 function getCeoCapabilityActivity() {
@@ -2166,30 +3759,77 @@ function renderCeoCapabilityActivity() {
   `;
 }
 
+function getPendingSkillInstallApproval() {
+  const approvals = Array.isArray(state?.skillInstallApprovals) ? state.skillInstallApprovals : [];
+  return approvals.find((item) => String(item?.status || "").toLowerCase() === "pending") || null;
+}
+
+function skillCapabilityLabel(capability = "") {
+  const id = String(capability || "").trim();
+  const match = (state?.skillCapabilities || []).find((item) => item.id === id || (item.capabilities || []).includes(id));
+  return match?.name || id.replace(/[_-]+/g, " ").replace(/\b\w/g, (char) => char.toUpperCase()) || "新能力";
+}
+
+function renderCeoSkillApprovalCard() {
+  const approval = getPendingSkillInstallApproval();
+  if (!approval) return "";
+  const capability = approval.capability || approval.candidate?.capability || "";
+  const label = skillCapabilityLabel(capability);
+  const permissions = [
+    ...(approval.requiredPermissions || []),
+    ...(approval.candidate?.permissions || []),
+    ...(approval.candidate?.runtime?.permissions || []),
+  ].filter(Boolean);
+  const permissionText = permissions.length
+    ? permissions.slice(0, 3).join(" / ")
+    : approval.candidate?.sourceType === "npm_package" || approval.candidate?.sourceType === "github_repo"
+      ? "安装外部 skill 并联网校验"
+      : "联网调用或注册本地能力";
+  return `
+    <div class="ceo-floating-approval">
+      <strong>需要启用「${escapeHtml(label)}」</strong>
+      <small>可用于完成当前任务。预计安装时间：约 1 分钟。权限：${escapeHtml(permissionText)}。</small>
+      <div class="ceo-floating-approval-actions">
+        <button class="ceo-approval-decision approve" type="button" data-skill-approval-decision="${escapeHtml(approval.id)}" data-status="approved" aria-label="同意启用">✓</button>
+        <button class="ceo-approval-decision reject" type="button" data-skill-approval-decision="${escapeHtml(approval.id)}" data-status="rejected" aria-label="暂不启用">×</button>
+      </div>
+    </div>
+  `;
+}
+
 function sanitizeCeoAssistantMessage(message = "") {
-  const text = String(message || "");
-  if (/涔嬪墠鍥炲|Claude 绯粅涓嶅噯纭畖QA 楠岃瘉纭|瀹為檯閰嶇疆|宸插畨鎺?QA/i.test(text)) {
-    return "鎴戞槸 lamboo 鐨?CEO Brain锛屽綋鍓嶆寜绯荤粺閰嶇疆鐨勬ā鍨嬬綉鍏宠繍琛屻€傛垜鐨勮亴璐ｆ槸鐞嗚В浣犵殑鐩爣銆佽鍙栦笂涓嬫枃鍜屽凡閰嶇疆鑳藉姏锛岀敓鎴?Mission Plan锛屽苟璋冨害鍥涗釜 Worker 鎵ц銆?";
+  const raw = String(message || "");
+  const text = cleanDisplayText(raw).trim();
+  if (/涔嬪墠鍥炲|Claude 绯粅涓嶅噯纭畖QA 楠岃瘉纭|瀹為檯閰嶇疆|宸插畨鎺?QA/i.test(raw)) {
+    return "我是 lamboo 的 CEO Brain，当前按系统配置的模型网关运行。我的职责是理解你的目标、读取上下文和已配置能力，生成 Mission Plan，并调度四个 Worker 执行。";
   }
+  if (
+    containsMojibakeText(text)
+    || /鎴戞|姝ｅ湪|鐞嗚В|闇€姹|鍦ㄧ嚎|鎬濊€冧腑|鐵|锛|銆|鐨|璋冨害/u.test(raw)
+  ) return "我正在处理当前任务，完成后会在这里同步结果。";
   return text;
 }
 
 function renderCeoFloatingAssistant() {
   if (activeTab === "integrations" || activeTab === "customerService") return "";
-  const message = sanitizeCeoAssistantMessage(getCeoAssistantMessage());
+  const mission = getCeoContextMission();
+  const finalMessage = getMissionFinalCeoMessage(mission || {});
+  const message = finalMessage || sanitizeCeoAssistantMessage(getCeoAssistantMessage());
   const capabilityActivity = renderCeoCapabilityActivity();
+  const approvalCard = renderCeoSkillApprovalCard();
   const style = `left:${Math.round(ceoAssistantPosition.left)}px;top:${Math.round(ceoAssistantPosition.top)}px;`;
   return `
     <aside class="ceo-floating-assistant ${pendingCeoCommand ? "thinking" : ""}" style="${style}" data-ceo-assistant>
-      <button class="ceo-floating-avatar" type="button" data-ceo-assistant-drag aria-label="鎷栧姩 CEO 灏忓姪鎵?">
+      <button class="ceo-floating-avatar" type="button" data-ceo-assistant-drag aria-label="拖动 CEO 小助手">
         <span class="agent-avatar-sprite ceo" aria-hidden="true"></span>
       </button>
       <div class="ceo-floating-bubble">
         <div class="ceo-floating-head">
           <strong>CEO</strong>
-          <span>${pendingCeoCommand ? "鎬濊€冧腑" : "鍦ㄧ嚎"}</span>
+          <span>${pendingCeoCommand ? "思考中" : "在线"}</span>
         </div>
-        <p>${escapeHtml(message)}</p>
+        <p>${escapeHtml(message)}${finalMessage ? ` <button class="ceo-inline-delivery-link" type="button" data-open-ceo-deliverables="${escapeHtml(mission?.id || "")}">交付产物</button></p>` : "</p>"}
+        ${approvalCard}
         ${capabilityActivity}
       </div>
     </aside>
@@ -2223,52 +3863,52 @@ const pricingPlans = [
     id: "free",
     name: "Free",
     price: "0",
-    unit: "/ 鏈?",
+    unit: "/ 月",
     tone: "green",
     icon: "sprout",
-    cta: "绔嬪嵆浣撻獙",
-    features: ["姣忔湀灏戦噺 Token", "鏈湴鏂囦欢澶勭悊", "鍩虹鑱婂ぉ鍜屾枃妗ｆ€荤粨"],
+    cta: "立即体验",
+    features: ["体验 CEO Brain", "本地文件处理", "试跑一个行业需求诊断"],
   },
   {
     id: "plus",
     name: "Plus",
     price: "29",
-    unit: "/ 鏈?",
+    unit: "/ 月",
     tone: "green",
     icon: "star",
-    cta: "鍗囩骇 Plus",
-    features: ["鏇村 Token", "PDF / Word / Excel 澶勭悊", "閭欢鍙戦€?", "鍩虹 Agent 宸ヤ綔娴?"],
+    cta: "升级 Plus",
+    features: ["按已购买版本交付核心流程", "PDF / Word / Excel 处理", "邮件发送", "交付一个核心流程"],
   },
   {
     id: "pro",
     name: "Pro",
     price: "79",
-    unit: "/ 鏈?",
+    unit: "/ 月",
     tone: "blue",
     icon: "diamond",
-    cta: "鍗囩骇 Pro",
+    cta: "升级 Pro",
     recommended: true,
-    features: ["闀挎湡鐩戞帶浠诲姟", "澶栭儴鏁版嵁婧愯繛鎺ュ櫒", "鑷姩鏃ユ姤", "灏忕▼搴?/ 椤甸潰鐢熸垚", "瑙嗛 / PPT / 鎶ュ憡鐢熸垚"],
+    features: ["已购买行业系统完整启用", "长期监控任务", "外部数据源连接器", "自动日报", "小程序 / 页面 / 视频 / 报告生成"],
   },
   {
     id: "business",
     name: "Business",
     price: "199",
-    unit: "/ 鏈?",
+    unit: "/ 月",
     tone: "purple",
     icon: "building",
-    cta: "鑱旂郴閿€鍞?",
-    features: ["鍥㈤槦璐﹀彿", "鏇撮珮 Token 棰濆害", "鏈湴鏁版嵁杩炴帴鍣?", "瀹¤鏃ュ織", "浼佷笟鐭ヨ瘑搴?", "楂樼骇瀹夊叏璁剧疆"],
+    cta: "联系销售",
+    features: ["多店铺 / 多产线 / 多门店", "团队账号", "更高 Token 额度", "本地数据连接器", "审计日志", "企业知识库"],
   },
   {
     id: "enterprise",
     name: "Enterprise",
-    price: "鑱旂郴鍜ㄨ",
+    price: "联系咨询",
     unit: "",
     tone: "orange",
     icon: "shield",
-    cta: "棰勭害鍜ㄨ",
-    features: ["绉佹湁閮ㄧ讲 / BYOK / 涓撳睘妯″瀷 / 涓撳睘鏀寔"],
+    cta: "预约咨询",
+    features: ["私有部署 / BYOK / 专属模型 / 行业深度定制 / 专属支持"],
   },
 ];
 
@@ -2301,10 +3941,86 @@ function getAccountControlView() {
   };
 }
 
-function mergeControlPlanePayload(payload = {}) {
+function markAccountLoggedOutLocally() {
+  try {
+    localStorage.setItem(accountLogoutOverrideKey, String(Date.now()));
+  } catch {}
+}
+
+function clearAccountLogoutOverride() {
+  try {
+    localStorage.removeItem(accountLogoutOverrideKey);
+  } catch {}
+}
+
+function hasAccountLogoutOverride() {
+  try {
+    return Boolean(localStorage.getItem(accountLogoutOverrideKey));
+  } catch {
+    return false;
+  }
+}
+
+function forceGuestAccountControl() {
+  if (!state) state = {};
+  const previous = state.accountControl || {};
+  const previousRuntime = previous.runtimeLicense || {};
+  const blockers = new Set(previousRuntime.blockers || []);
+  blockers.add("ACCOUNT_LOGIN_REQUIRED");
+  state.accountControl = {
+    ...previous,
+    account: {
+      ...(previous.account || {}),
+      status: "guest",
+      accountId: "",
+      email: "",
+      emailMasked: "",
+      displayName: "",
+      workspaceId: "",
+      workspaceName: "",
+      loginMethod: "logged_out",
+      lastLoginAt: "",
+    },
+    runtimeLicense: {
+      ...previousRuntime,
+      status: "needs_attention",
+      blockers: Array.from(blockers),
+    },
+  };
+  state.cloudUser = null;
+  return state.accountControl;
+}
+
+function getAccountHeaderView() {
+  const accountView = getAccountControlView();
+  if (!accountView.isLoggedIn) {
+    return {
+      isLoggedIn: false,
+      avatar: "登",
+      title: "登录",
+      subtitle: "未登录",
+      menuTitle: "未登录",
+      menuSubtitle: "登录后同步套餐和设备授权",
+    };
+  }
+  const account = accountView.account || {};
+  const workspaceName = account.workspaceName || state?.tenant?.name || "lamboo 工作空间";
+  const accountLabel = account.emailMasked || account.displayName || "已登录";
+  return {
+    isLoggedIn: true,
+    avatar: (workspaceName[0] || accountLabel[0] || "L").toUpperCase(),
+    title: workspaceName,
+    subtitle: account.displayName || account.emailMasked || "已登录",
+    menuTitle: accountLabel,
+    menuSubtitle: workspaceName,
+  };
+}
+
+function mergeControlPlanePayload(payload = {}, options = {}) {
   if (!payload || typeof payload !== "object") return state;
   const previousEvalCases = state?.evalCases || [];
-  if (payload.state) {
+  const allowStateMerge = options.allowState === true;
+  if (allowStateMerge && payload.state) {
     state = {
       ...payload.state,
       evalCases: payload.state.evalCases || previousEvalCases,
@@ -2315,7 +4031,84 @@ function mergeControlPlanePayload(payload = {}) {
   if (payload.billingGateway) state.billingGateway = payload.billingGateway;
   if (payload.user) state.cloudUser = payload.user;
   if (payload.checkout) state.lastCheckout = payload.checkout;
+  if (hasAccountLogoutOverride() && state?.accountControl?.account?.status === "authenticated") {
+    forceGuestAccountControl();
+  }
   return state;
+}
+
+function stateProfileEmail() {
+  return String(state?.profile?.contactEmail || state?.profile?.email?.username || "").trim().toLowerCase();
+}
+
+function accountPayloadNeedsFullStateReload(payload = {}) {
+  if (!payload?.accountControl) return false;
+  const incomingAccount = payload.accountControl.account || {};
+  if (incomingAccount.status !== "authenticated") return false;
+  const incomingAccountId = String(incomingAccount.accountId || "").trim();
+  const incomingEmail = String(incomingAccount.email || "").trim().toLowerCase();
+  const currentAccount = state?.accountControl?.account || {};
+  const currentAccountId = String(currentAccount.accountId || "").trim();
+  if (incomingAccountId && currentAccountId && incomingAccountId !== currentAccountId) return true;
+  const currentProfileEmail = stateProfileEmail();
+  return Boolean(incomingEmail && currentProfileEmail && incomingEmail !== currentProfileEmail);
+}
+
+async function reloadAccountScopedState() {
+  if (accountScopedStateReloadInFlight) return false;
+  accountScopedStateReloadInFlight = true;
+  try {
+    updateFromPayload(await api("/api/state"));
+    ensureStateSelections();
+    return true;
+  } finally {
+    accountScopedStateReloadInFlight = false;
+  }
+}
+
+function applyLocalLogoutState(payload = {}) {
+  if (!state) state = {};
+  markAccountLoggedOutLocally();
+  mergeControlPlanePayload(payload);
+  return forceGuestAccountControl();
+}
+
+function openLogoutConfirmModal() {
+  accountMenuOpen = false;
+  logoutConfirmModal = { busy: false };
+  render();
+}
+
+function closeLogoutConfirmModal() {
+  if (accountLogoutInFlight) return;
+  logoutConfirmModal = null;
+  render();
+}
+
+async function logoutAccountFromUi() {
+  if (accountLogoutInFlight) return;
+  accountLogoutInFlight = true;
+  logoutConfirmModal = { busy: true };
+  accountMenuOpen = false;
+  render();
+  applyLocalLogoutState();
+  logoutConfirmModal = null;
+  render();
+  try {
+    const result = await api("/api/account/logout", { method: "POST", body: JSON.stringify({}) });
+    applyLocalLogoutState(result);
+    await loadState();
+  } catch (error) {
+    applyLocalLogoutState();
+    authModal = {
+      step: "email",
+      email: state.profile?.email?.username || "",
+      notice: error.message || "退出登录失败。",
+    };
+  } finally {
+    accountLogoutInFlight = false;
+    render();
+  }
 }
 
 function shouldEnforceAccountGate() {
@@ -2332,54 +4125,77 @@ function getAccountGateBlocker() {
   if (!accountView.isLoggedIn) {
     return {
       code: "ACCOUNT_LOGIN_REQUIRED",
-      title: "闇€瑕佸厛鐧诲綍 lamboo",
-      message: "缁х画娲惧彂浠诲姟鍓嶏紝璇峰厛鐧诲綍璐﹀彿銆傚椁愩€侀搴﹀拰璁惧鎺堟潈浼氫粠浜戠 Control Plane 鍚屾銆?",
+      title: "需要先登录 lamboo",
+      message: "继续派发任务前，请先登录账号。套餐、额度和设备授权会从云端 Control Plane 同步。",
     };
   }
   if (!accountView.isDeviceBound || accountView.blockers.includes("DEVICE_BINDING_REQUIRED")) {
     return {
       code: "DEVICE_BINDING_REQUIRED",
-      title: "闇€瑕佺粦瀹氬綋鍓嶈澶?",
-      message: "褰撳墠鐢佃剳杩樻病鏈夌粦瀹氬埌杩欎釜璐﹀彿銆傜郴缁熶細灏濊瘯鑷姩缁戝畾锛屽け璐ユ椂鍐嶆彁绀轰綘澶勭悊銆?",
+      title: "需要绑定当前设备",
+      message: "当前电脑还没有绑定到这个账号。系统会尝试自动绑定，失败时再提示你处理。",
     };
   }
   if (accountView.blockers.includes("SUBSCRIPTION_EXPIRED") || accountView.subscription?.status === "expired") {
     return {
       code: "SUBSCRIPTION_EXPIRED",
-      title: "濂楅宸插埌鏈?",
-      message: "褰撳墠濂楅宸茬粡鍒版湡锛岀画璐瑰悗鎵嶈兘缁х画娲惧彂浠诲姟鍜岃皟鐢ㄦā鍨嬨€?",
+      title: "套餐已到期",
+      message: "当前套餐已经到期，续费后才能继续派发任务和调用模型。",
     };
   }
   if (accountView.blockers.includes("SUBSCRIPTION_INACTIVE")) {
     return {
       code: "SUBSCRIPTION_INACTIVE",
-      title: "濂楅鏈縺娲?",
-      message: "褰撳墠濂楅杩樻病鏈夋縺娲伙紝璇峰畬鎴愭敮浠樻垨鑱旂郴绠＄悊鍛樺紑閫氥€?",
+      title: "套餐未激活",
+      message: "当前套餐还没有激活，请完成支付或联系管理员开通。",
     };
   }
   if (Number(accountView.remainingTokens || 0) <= 0 || accountView.blockers.includes("TOKEN_QUOTA_EXHAUSTED")) {
     return {
       code: "TOKEN_QUOTA_EXHAUSTED",
-      title: "棰濆害涓嶈冻",
-      message: "褰撳墠濂楅棰濆害涓嶈冻锛屽崌绾ф垨琛ュ厖棰濆害鍚庢墠鑳界户缁淳鍙戜换鍔°€?",
+      title: "额度不足",
+      message: "当前套餐额度不足，升级或补充额度后才能继续派发任务。",
     };
   }
   return null;
 }
 
+function maybeShowStartupAuthPrompt() {
+  if (startupAuthPromptDismissed || authModal || !shouldEnforceAccountGate()) return;
+  const accountView = getAccountControlView();
+  if (accountView.isLoggedIn) return;
+  authModal = {
+    step: "email",
+    email: state?.profile?.email?.username || "",
+    notice: "登录后同步套餐、额度和设备授权。",
+  };
+}
+
 async function refreshControlPlaneState({ silent = true } = {}) {
   const errors = [];
+  let needsFullStateReload = false;
   try {
-    mergeControlPlanePayload(await api("/api/account/status"));
+    const accountPayload = await api("/api/account/status");
+    needsFullStateReload = accountPayloadNeedsFullStateReload(accountPayload) || needsFullStateReload;
+    mergeControlPlanePayload(accountPayload);
   } catch (error) {
-    if (error.status !== 401) errors.push(error.message || "璐﹀彿鐘舵€佸悓姝ュけ璐?");
+    if (error.status !== 401) errors.push(error.message || "账号状态同步失败");
   }
   try {
-    mergeControlPlanePayload(await api("/api/billing/status"));
+    const billingPayload = await api("/api/billing/status");
+    needsFullStateReload = accountPayloadNeedsFullStateReload(billingPayload) || needsFullStateReload;
+    mergeControlPlanePayload(billingPayload);
   } catch (error) {
-    if (error.status !== 401) errors.push(error.message || "濂楅鐘舵€佸悓姝ュけ璐?");
+    if (error.status !== 401) errors.push(error.message || "套餐状态同步失败");
   }
-  accountSyncError = errors.join("锛?");
+  if (needsFullStateReload) {
+    try {
+      await reloadAccountScopedState();
+    } catch (error) {
+      errors.push(error.message || "账号工作区同步失败");
+    }
+  }
+  accountSyncError = errors.join("；");
   if (!silent && accountSyncError) {
     authModal = {
       step: "email",
@@ -2425,7 +4241,7 @@ function startPricingOrderPolling(orderId = "", planName = "") {
         pricingModal = {
           ...(pricingModal || {}),
           orderId: targetOrderId,
-          notice: "杩樻病鏈夋敹鍒版敮浠樼粨鏋溿€傚鏋滀綘宸茬粡浠樻锛岃绋嶇瓑鍥炶皟鎴栫◢鍚庨噸鏂版墦寮€濂楅椤垫煡鐪嬨€?",
+          notice: "还没有收到支付结果。如果你已经付款，请稍等回调，或稍后重新打开套餐页查看。",
         };
         render();
         return;
@@ -2441,7 +4257,7 @@ function startPricingOrderPolling(orderId = "", planName = "") {
       if (attempts >= 5 && pricingModal?.orderId === targetOrderId) {
         pricingModal = {
           ...(pricingModal || {}),
-          notice: error.message || "璁㈠崟鐘舵€佸悓姝ュけ璐ワ紝璇风◢鍚庡埛鏂板椁愮姸鎬併€?",
+          notice: error.message || "订单状态同步失败，请稍后刷新套餐状态。",
         };
         render();
       }
@@ -2452,10 +4268,50 @@ function startPricingOrderPolling(orderId = "", planName = "") {
 async function bindCurrentAccountDevice() {
   const result = await api("/api/account/device/bind", {
     method: "POST",
-    body: JSON.stringify({}),
+    body: JSON.stringify(buildClientDevicePayload()),
   });
   mergeControlPlanePayload(result);
   return result;
+}
+
+function buildClientDevicePayload() {
+  const nav = typeof navigator === "undefined" ? {} : navigator;
+  const scr = typeof screen === "undefined" ? {} : screen;
+  const timezone = (() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch {
+      return "";
+    }
+  })();
+  const raw = [
+    nav.userAgent || "browser",
+    nav.platform || "",
+    scr.width || "",
+    scr.height || "",
+    timezone,
+  ].join("|");
+  let hash = 0;
+  for (let index = 0; index < raw.length; index += 1) {
+    hash = ((hash << 5) - hash + raw.charCodeAt(index)) | 0;
+  }
+  const deviceId = `web_${Math.abs(hash).toString(36)}`;
+  return {
+    deviceId,
+    deviceName: nav.platform ? `Web ${nav.platform}` : "Web Browser",
+    devicePlatform: nav.platform || "browser",
+    deviceRuntime: "browser",
+  };
+}
+
+function formatAccountControlError(error, fallback = "账号控制面操作失败。") {
+  const code = String(error?.code || "");
+  const message = String(error?.message || error?.error || "");
+  if (code === "DEVICE_LIMIT_REACHED" || /Device limit reached/i.test(message)) {
+    return "当前套餐的设备数量已达上限。账号已登录，但这台设备暂时未授权；请在运营后台解绑旧设备，或升级套餐后再绑定本机。";
+  }
+  if (code === "ACCOUNT_LOGIN_REQUIRED") return "请先完成邮箱验证码登录。";
+  return message || fallback;
 }
 
 async function ensureMissionDispatchAllowed() {
@@ -2479,11 +4335,11 @@ async function ensureMissionDispatchAllowed() {
     } catch (error) {
       blocker = {
         ...blocker,
-        message: error.message || blocker.message,
+        message: formatAccountControlError(error, blocker.message),
       };
     }
   }
-  if (blocker.code === "TOKEN_QUOTA_EXHAUSTED") {
+  if (blocker.code === "TOKEN_QUOTA_EXHAUSTED" || blocker.code === "DEVICE_BINDING_REQUIRED") {
     pricingModal = {
       selectedPlan: getCurrentPlanId(),
       selectedProvider: state?.billingGateway?.mainlandPayments?.preferred || "alipay",
@@ -2507,16 +4363,16 @@ function renderPricingModal() {
   const billing = state.billingGateway || {};
   const preferredProvider = pricingModal.selectedProvider || billing.mainlandPayments?.preferred || billing.provider?.provider || "alipay";
   const providerOptions = [
-    { id: "alipay", label: "鏀粯瀹?" },
-    { id: "wechat_pay", label: "寰俊鏀粯" },
+    { id: "alipay", label: "支付宝" },
+    { id: "wechat_pay", label: "微信支付" },
   ];
   return `
-    <div class="pricing-backdrop" data-close-pricing>
-      <article class="pricing-modal" role="dialog" aria-modal="true" aria-label="閫夋嫨閫傚悎浣犵殑鏂规">
-        <button class="pricing-close" type="button" data-close-pricing aria-label="鍏抽棴">脳</button>
+    <div class="pricing-backdrop">
+      <article class="pricing-modal" role="dialog" aria-modal="true" aria-label="选择适合你的方案">
+        <button class="pricing-close" type="button" data-close-pricing aria-label="关闭">&times;</button>
         <header class="pricing-modal-head">
-          <h3>閫夋嫨閫傚悎浣犵殑鏂规</h3>
-          <p>鎸夐渶鍗囩骇锛岃В閿佹洿澶氳兘鍔?/p>
+          <h3>升级当前行业系统方案</h3>
+          <p>行业版本由购买或交付配置绑定，这里只调整团队规模、Token 额度和安全能力。</p>
         </header>
         <div class="pricing-plan-grid">
           ${pricingPlans.map((plan) => {
@@ -2524,14 +4380,14 @@ function renderPricingModal() {
             const isSelected = plan.id === selectedPlanId;
             return `
               <section class="pricing-card pricing-${escapeHtml(plan.tone)} ${plan.recommended ? "recommended" : ""} ${isCurrent ? "current" : ""} ${isSelected ? "selected" : ""}">
-                ${plan.recommended ? '<span class="pricing-recommend">鎺ㄨ崘</span>' : ""}
-                ${isCurrent ? '<span class="pricing-current">褰撳墠鏂规</span>' : ""}
+                ${plan.recommended ? '<span class="pricing-recommend">推荐</span>' : ""}
+                ${isCurrent ? '<span class="pricing-current">当前方案</span>' : ""}
                 <div class="pricing-icon pricing-icon-${escapeHtml(plan.icon)}" aria-hidden="true"></div>
                 <h4>${escapeHtml(plan.name)}</h4>
                 <div class="pricing-price">
-                  ${plan.price === "鑱旂郴鍜ㄨ"
+                  ${plan.price === "联系咨询"
                     ? `<strong>${escapeHtml(plan.price)}</strong>`
-                    : `<span>楼</span><strong>${escapeHtml(plan.price)}</strong><em>${escapeHtml(plan.unit)}</em>`}
+                    : `<span>&yen;</span><strong>${escapeHtml(plan.price)}</strong><em>${escapeHtml(plan.unit)}</em>`}
                 </div>
                 <div class="pricing-divider"></div>
                 <ul>
@@ -2547,7 +4403,7 @@ function renderPricingModal() {
                     </div>`
                   : ""}
                 <button class="pricing-cta" type="button" data-pricing-plan="${escapeHtml(plan.id)}">
-                  ${escapeHtml(isCurrent ? "褰撳墠浣跨敤涓?" : plan.cta)}
+                  ${escapeHtml(isCurrent ? "当前使用中" : plan.cta)}
                 </button>
               </section>
             `;
@@ -2555,8 +4411,11 @@ function renderPricingModal() {
         </div>
         ${pricingModal.notice ? `<div class="pricing-notice">${escapeHtml(pricingModal.notice)}</div>` : ""}
         <footer class="pricing-modal-foot">
-          <span class="pricing-lock" aria-hidden="true"></span>
-          <p>鎵€鏈夋柟妗堝潎鍙殢鏃跺崌绾ф垨鍙栨秷锛屾暟鎹畨鍏ㄦ湁淇濋殰</p>
+          <div>
+            <span class="pricing-lock" aria-hidden="true"></span>
+            <p>所有方案均可随时升级或取消，数据安全有保障</p>
+          </div>
+          <button type="button" data-close-pricing>关闭</button>
         </footer>
       </article>
     </div>
@@ -2570,33 +4429,53 @@ function renderAuthModal() {
   const emailValue = authModal.email || state.profile?.email?.username || "";
   return `
     <div class="pricing-backdrop auth-backdrop" data-close-auth>
-      <article class="auth-modal" role="dialog" aria-modal="true" aria-label="lamboo 鐧诲綍鎺堟潈">
-        <button class="pricing-close" type="button" data-close-auth aria-label="鍏抽棴">脳</button>
+      <article class="auth-modal" role="dialog" aria-modal="true" aria-label="lamboo 登录授权">
+        <button class="pricing-close" type="button" data-close-auth aria-label="关闭">&times;</button>
         <header class="pricing-modal-head auth-modal-head">
-          <h3>鐧诲綍 lamboo</h3>
-          <p>浣跨敤閭楠岃瘉鐮佺櫥褰曪紝濂楅銆侀搴﹀拰璁惧鎺堟潈浼氬悓姝ュ埌鏈満銆?/p>
+          <h3>登录 lamboo</h3>
+          <p>使用邮箱验证码登录，同步套餐、额度和设备授权。你的文件、知识库和企业数据默认保留在本机。</p>
         </header>
         <div class="auth-form">
           <label>
-            <span>閭鍦板潃</span>
+            <span>邮箱地址</span>
             <input id="authEmail" type="email" value="${escapeHtml(emailValue)}" placeholder="name@company.com" ${isCodeStep ? "readonly" : ""} />
           </label>
           ${isCodeStep ? `
             <label>
-              <span>楠岃瘉鐮?/span>
-              <input id="authCode" type="text" inputmode="numeric" maxlength="6" placeholder="6 浣嶉獙璇佺爜" />
+              <span>验证码</span>
+              <input id="authCode" type="text" inputmode="numeric" maxlength="6" placeholder="6 位验证码" />
             </label>
-            <p class="auth-hint">楠岃瘉鐮佸凡鍙戦€佽嚦 ${escapeHtml(authModal.emailMasked || authModal.email || "")}锛?0 鍒嗛挓鍐呮湁鏁堛€?/p>
+            <p class="auth-hint">验证码已发送至 ${escapeHtml(authModal.emailMasked || authModal.email || "")}，10 分钟内有效。</p>
           ` : `
-            <p class="auth-hint">绯荤粺浼氶€氳繃浣犲湪闆嗘垚涓績閰嶇疆鐨?SMTP 鍙戦€侀獙璇佺爜銆傛湭閰嶇疆 SMTP 鏃朵細鏄庣‘鎻愮ず缂哄け椤广€?/p>
+            <p class="auth-hint">系统会通过集成中心配置的 SMTP 发送验证码；如果未配置，会明确提示缺少的配置项。</p>
           `}
           ${authModal.notice ? `<div class="auth-notice">${escapeHtml(authModal.notice)}</div>` : ""}
         </div>
         <footer class="auth-actions">
-          <button type="button" data-close-auth>鍙栨秷</button>
+          <button type="button" data-close-auth>取消</button>
           ${isCodeStep
-            ? `<button class="primary" type="button" data-auth-verify-code ${authModal.busy ? "disabled" : ""}>瀹屾垚鐧诲綍</button>`
-            : `<button class="primary" type="button" data-auth-send-code ${authModal.busy ? "disabled" : ""}>鍙戦€侀獙璇佺爜</button>`}
+            ? `<button class="primary" type="button" data-auth-verify-code ${authModal.busy ? "disabled" : ""}>完成登录</button>`
+            : `<button class="primary" type="button" data-auth-send-code ${authModal.busy ? "disabled" : ""}>发送验证码</button>`}
+        </footer>
+      </article>
+    </div>
+  `;
+}
+
+function renderLogoutConfirmModal() {
+  if (!logoutConfirmModal) return "";
+  const isBusy = Boolean(logoutConfirmModal.busy || accountLogoutInFlight);
+  return `
+    <div class="pricing-backdrop auth-backdrop" data-close-logout-confirm>
+      <article class="auth-modal logout-confirm-modal" role="dialog" aria-modal="true" aria-label="确认退出登录">
+        <button class="pricing-close" type="button" data-close-logout-confirm aria-label="关闭">&times;</button>
+        <header class="pricing-modal-head auth-modal-head">
+          <h3>确定退出登录吗？</h3>
+          <p>退出后，本机将清除当前账号登录状态。再次使用套餐、额度和设备授权时，需要重新通过邮箱验证码登录。</p>
+        </header>
+        <footer class="auth-actions">
+          <button type="button" data-close-logout-confirm ${isBusy ? "disabled" : ""}>取消</button>
+          <button class="danger" type="button" data-confirm-account-logout ${isBusy ? "disabled" : ""}>${isBusy ? "正在退出..." : "退出登录"}</button>
         </footer>
       </article>
     </div>
@@ -2618,56 +4497,56 @@ function renderHybridRuntimePanel() {
   const sourceCounts = privacy.sourceCounts || {};
   const remainingTokens = Number(accountView.remainingTokens || subscription.remainingTokens || 0);
   const monthlyTokens = Number(accountView.monthlyTokens || subscription.monthlyTokens || 0);
-  const accountLabel = accountView.isLoggedIn ? (accountView.account.emailMasked || accountView.account.displayName || "宸茬櫥褰?") : "寰呯櫥褰?";
-  const deviceLabel = accountView.isDeviceBound ? "宸茬粦瀹?" : "寰呯粦瀹?";
+  const accountLabel = accountView.isLoggedIn ? (accountView.account.emailMasked || accountView.account.displayName || "已登录") : "待登录";
+  const deviceLabel = accountView.isDeviceBound ? "已绑定" : "待绑定";
   return `
     <article class="enterprise-card hybrid-runtime-panel">
       <div class="hybrid-runtime-main">
         <div>
           <span class="eyebrow">Hybrid Runtime</span>
-          <h3>妗岄潰鏈湴杩愯 + 浜戠妯″瀷缃戝叧</h3>
-          <p>${escapeHtml(privacy.userVisiblePromise || "浼佷笟鍘熷鏁版嵁榛樿鐣欏湪鏈満锛涗簯绔彧澶勭悊瀹屾垚浠诲姟鎵€闇€鐨勬渶灏忎笂涓嬫枃銆?")}</p>
+          <h3>桌面本地运行 + 云端模型网关</h3>
+          <p>${escapeHtml(privacy.userVisiblePromise || "企业原始文件、账号密钥和后台数据默认留在本机；云端只处理完成任务所需的最小上下文。")}</p>
         </div>
         <div class="hybrid-runtime-status">
-          ${renderEnterpriseStatus(localRuntime.status || "needs_config", localRuntime.status === "ready" ? "鏈湴灏辩华" : "寰呮鏌?")}
-          ${renderEnterpriseStatus(gateway.status || "needs_config", gateway.status === "ready" ? "妯″瀷灏辩华" : "妯″瀷寰呴厤缃?")}
-          ${renderEnterpriseStatus(enterpriseSecurity.status || "needs_config", enterpriseSecurity.status === "ready" ? enterpriseSecurity.label || "瀹夊叏灏辩华" : "瀹夊叏寰呴厤缃?")}
+          ${renderEnterpriseStatus(localRuntime.status || "needs_config", localRuntime.status === "ready" ? "本地就绪" : "待检查")}
+          ${renderEnterpriseStatus(gateway.status || "needs_config", gateway.status === "ready" ? "模型就绪" : "模型待配置")}
+          ${renderEnterpriseStatus(enterpriseSecurity.status || "needs_config", enterpriseSecurity.status === "ready" ? enterpriseSecurity.label || "安全就绪" : "安全待配置")}
         </div>
       </div>
       <div class="hybrid-runtime-grid">
         <div>
-          <small>褰撳墠濂楅</small>
+          <small>当前套餐</small>
           <strong>${escapeHtml(accountView.planLabel || subscription.label || "Pro")}</strong>
           <span>${escapeHtml(formatCompactNumber(remainingTokens))} / ${escapeHtml(formatCompactNumber(monthlyTokens))} tokens</span>
         </div>
         <div>
-          <small>璐﹀彿鎺堟潈</small>
+          <small>账号授权</small>
           <strong>${escapeHtml(accountLabel)}</strong>
-          <span>${accountView.isLoggedIn ? "Cloud Control Plane 宸茶瘑鍒?" : "鐧诲綍鍚庡悓姝ュ椁愬拰棰濆害"}</span>
+          <span>${accountView.isLoggedIn ? "Cloud Control Plane 已识别" : "登录后同步套餐和额度"}</span>
         </div>
         <div>
-          <small>璁惧鎺堟潈</small>
+          <small>设备授权</small>
           <strong>${escapeHtml(deviceLabel)}</strong>
-          <span>${escapeHtml(String(accountView.device.boundCount || 0))} / ${escapeHtml(String(accountView.device.limit || 1))} 鍙拌澶?/span>
+          <span>${escapeHtml(String(accountView.device.boundCount || 0))} / ${escapeHtml(String(accountView.device.limit || 1))} 台设备</span>
         </div>
         <div>
-          <small>鏈湴鏁版嵁</small>
+          <small>本地数据</small>
           <strong>${escapeHtml(String((sourceCounts.uploads || 0) + (sourceCounts.documents || 0) + (sourceCounts.knowledge || 0)))}</strong>
-          <span>闄勪欢銆佹枃妗ｃ€佺煡璇嗗簱鐣欏湪鏈満</span>
+          <span>附件、文档、知识库留在本机</span>
         </div>
         <div>
-          <small>妯″瀷渚涘簲鍟?/small>
-          <strong>${escapeHtml(providers.length ? providers.map((item) => item.label).join(" / ") : "鏈厤缃?")}</strong>
-          <span>${gateway.policy?.ownerApiKeysExposedToClient === false ? "API Key 涓嶄笅鍙戝埌娴忚鍣?" : "闇€瑕佸畨鍏ㄦ鏌?"}</span>
+          <small>模型供应商</small>
+          <strong>${escapeHtml(providers.length ? providers.map((item) => item.label).join(" / ") : "未配置")}</strong>
+          <span>${gateway.policy?.ownerApiKeysExposedToClient === false ? "API Key 不下发到浏览器" : "需要安全检查"}</span>
         </div>
         <div>
-          <small>浼佷笟瀹夊叏妯″紡</small>
-          <strong>${escapeHtml(enterpriseSecurity.label || "鏅€氭ā寮?")}</strong>
+          <small>企业安全模式</small>
+          <strong>${escapeHtml(enterpriseSecurity.label || "普通模式")}</strong>
           <span>${escapeHtml(enterpriseSecurity.routing?.tokenBilling || "lamboo_token_quota")}</span>
         </div>
         <div>
-          <small>姘镐笉涓婁紶</small>
-          <strong>${escapeHtml(String(neverUpload.length))} 绫?/strong>
+          <small>永不上传</small>
+          <strong>${escapeHtml(String(neverUpload.length))} 类</strong>
           <span>${escapeHtml(neverUpload.slice(0, 3).join(" / ") || "-")}</span>
         </div>
       </div>
@@ -2675,9 +4554,9 @@ function renderHybridRuntimePanel() {
         ${localOnly.slice(0, 6).map((item) => `<span>${escapeHtml(item)}</span>`).join("")}
       </div>
       <div class="account-control-actions">
-        <button type="button" data-account-action="login">${accountView.isLoggedIn ? "鍒锋柊鐧诲綍" : "鐧诲綍鎺堟潈"}</button>
-        <button type="button" data-account-action="bind-device">${accountView.isDeviceBound ? "鍒锋柊璁惧" : "缁戝畾鏈満"}</button>
-        <button type="button" data-open-pricing>鏌ョ湅濂楅</button>
+        <button type="button" data-account-action="login">${accountView.isLoggedIn ? "刷新登录" : "登录授权"}</button>
+        <button type="button" data-account-action="bind-device">${accountView.isDeviceBound ? "刷新设备" : "绑定本机"}</button>
+        <button type="button" data-open-pricing>查看套餐</button>
       </div>
       ${lifecycle.nextAction?.message ? `<div class="integration-plain-note">${escapeHtml(lifecycle.nextAction.message)}</div>` : ""}
     </article>
@@ -2685,66 +4564,85 @@ function renderHybridRuntimePanel() {
 }
 
 function renderAccountMenu() {
-  const accountView = getAccountControlView();
-  const profile = state.profile || {};
-  const workspaceName = state.tenant?.name || "Founder Workspace";
-  const accountLabel = accountView.isLoggedIn
-    ? accountView.account?.emailMasked || accountView.account?.displayName || profile.contactEmail || "Signed in account"
-    : profile.contactEmail || profile.email?.username || "Not signed in";
-  return `
-    <div class="account-menu" role="menu" aria-label="璐﹀彿鑿滃崟">
-      <div class="account-menu-account">
-        <span class="account-menu-avatar">${escapeHtml((workspaceName[0] || "L").toUpperCase())}</span>
-        <div>
-          <strong>${escapeHtml(accountLabel)}</strong>
-          <small>${escapeHtml(workspaceName)}</small>
-        </div>
-      </div>
-      <div class="account-menu-divider"></div>
+  const accountHeader = getAccountHeaderView();
+  const loggedInActions = accountHeader.isLoggedIn
+    ? `
       <button class="account-menu-item" type="button" data-account-menu-view="profile" role="menuitem">
         <span class="account-menu-icon account-menu-icon-user"></span>
-        <span>涓汉璧勬枡</span>
+        <span>个人资料</span>
       </button>
-      <button class="account-menu-item" type="button" data-account-menu-view="settings" role="menuitem">
+      <button class="account-menu-item" type="button" data-open-pricing role="menuitem">
         <span class="account-menu-icon account-menu-icon-settings"></span>
-        <span>璁剧疆</span>
-        <small>Ctrl+,</small>
+        <span>套餐与设备</span>
       </button>
+    `
+    : `
+      <button class="account-menu-item primary" type="button" data-account-action="login" role="menuitem">
+        <span class="account-menu-icon account-menu-icon-user"></span>
+        <span>登录账号</span>
+      </button>
+      <button class="account-menu-item" type="button" data-open-pricing role="menuitem">
+        <span class="account-menu-icon account-menu-icon-settings"></span>
+        <span>查看套餐</span>
+      </button>
+    `;
+  const logoutAction = accountHeader.isLoggedIn
+    ? `
       <div class="account-menu-divider"></div>
       <button class="account-menu-item danger" type="button" data-account-logout role="menuitem">
         <span class="account-menu-icon account-menu-icon-logout"></span>
-        <span>閫€鍑虹櫥褰?/span>
+        <span>退出登录</span>
       </button>
+    `
+    : "";
+  return `
+    <div class="account-menu" role="menu" aria-label="账户菜单">
+      <div class="account-menu-account">
+        <span class="account-menu-avatar">${escapeHtml(accountHeader.avatar)}</span>
+        <div>
+          <strong>${escapeHtml(accountHeader.menuTitle)}</strong>
+          <small>${escapeHtml(accountHeader.menuSubtitle)}</small>
+        </div>
+      </div>
+      <div class="account-menu-divider"></div>
+      ${loggedInActions}
+      <button class="account-menu-item" type="button" data-account-menu-view="settings" role="menuitem">
+        <span class="account-menu-icon account-menu-icon-settings"></span>
+        <span>设置</span>
+        <small>Ctrl+,</small>
+      </button>
+      ${logoutAction}
     </div>
   `;
 }
 
 function renderShell(content) {
   const hiddenTabs = {
-    profile: { id: "profile", label: "涓汉涓績", sub: "Profile" },
-    settings: { id: "settings", label: "璁剧疆", sub: "Settings" },
+    profile: { id: "profile", label: "个人中心", sub: "Profile" },
+    settings: { id: "settings", label: "设置", sub: "Settings" },
   };
-  const activeMeta = appTabs.find((tab) => tab.id === activeTab) || hiddenTabs[activeTab] || appTabs[0];
-  const workspaceName = state.tenant.name || "Founder Workspace";
+  const visibleTabs = getVisibleAppTabs();
+  const activeMeta = visibleTabs.find((tab) => tab.id === activeTab) || hiddenTabs[activeTab] || visibleTabs[0] || appTabs[0];
+  const accountHeader = getAccountHeaderView();
   const html = `
     <div class="enterprise-app ${sidebarCollapsed ? "sidebar-collapsed" : ""}">
       <header class="globalbar">
         <div class="global-brand">
           <img class="global-brand-logo" src="/assets/brand/lamboo-logo-design.png" alt="lamboo Multi-Agent Collaboration System" />
         </div>
-        <nav class="global-links" aria-label="椤堕儴瀵艰埅">
+        <nav class="global-links" aria-label="顶部导航">
           <button type="button" class="global-link active" data-tab-jump="ceo"><span class="top-icon top-icon-workflow"></span>LAMBOO WORKSPACE</button>
-          <button type="button" class="global-link" data-tab-jump="knowledge"><span class="top-icon top-icon-doc"></span>鏂囨。涓績</button>
-          <button type="button" class="global-link" data-tab-jump="integrations"><span class="top-icon top-icon-api"></span>API & 闆嗘垚</button>
-          <button type="button" class="global-link" id="operationGuide"><span class="top-icon top-icon-help"></span>甯姪涓績</button>
+          <button type="button" class="global-link" data-tab-jump="knowledge"><span class="top-icon top-icon-doc"></span>文档中心</button>
+          <button type="button" class="global-link" data-tab-jump="integrations"><span class="top-icon top-icon-api"></span>API & 集成</button>
+          <button type="button" class="global-link" id="operationGuide"><span class="top-icon top-icon-help"></span>帮助中心</button>
         </nav>
         <div class="global-actions">
-          <button class="icon-button" type="button" aria-label="閫氱煡"><span class="top-icon top-icon-bell"></span></button>
-          <button class="user-chip ${accountMenuOpen ? "active" : ""}" type="button" data-account-menu-toggle aria-expanded="${accountMenuOpen ? "true" : "false"}">
-            <span>${escapeHtml((workspaceName[0] || "F").toUpperCase())}</span>
+          <button class="icon-button" type="button" aria-label="通知"><span class="top-icon top-icon-bell"></span></button>
+          <button class="user-chip ${accountHeader.isLoggedIn ? "" : "guest"} ${accountMenuOpen ? "active" : ""}" type="button" data-account-menu-toggle aria-expanded="${accountMenuOpen ? "true" : "false"}">
+            <span>${escapeHtml(accountHeader.avatar)}</span>
             <div>
-              <strong>${escapeHtml(workspaceName)}</strong>
-              <small>CEO</small>
+              <strong>${escapeHtml(accountHeader.title)}</strong>
+              <small>${escapeHtml(accountHeader.subtitle)}</small>
             </div>
           </button>
           ${accountMenuOpen ? renderAccountMenu() : ""}
@@ -2753,7 +4651,7 @@ function renderShell(content) {
       <div class="enterprise-frame">
         <aside class="sidebar ${sidebarCollapsed ? "collapsed" : ""}">
           <nav class="nav">
-            ${appTabs
+            ${visibleTabs
               .map(
                 (tab) => `
                   <button class="${activeTab === tab.id ? "active" : ""}" data-tab="${tab.id}">
@@ -2767,8 +4665,8 @@ function renderShell(content) {
               )
               .join("")}
           </nav>
-          <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="${sidebarCollapsed ? "灞曞紑瀵艰埅" : "鏀惰捣瀵艰埅"}">
-            <span>${sidebarCollapsed ? "灞曞紑" : "鏀惰捣渚ф爮"}</span>
+          <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="${sidebarCollapsed ? "展开导航" : "收起导航"}">
+            <span>${sidebarCollapsed ? "展开" : "收起侧栏"}</span>
           </button>
         </aside>
         <main class="main" data-page="${escapeHtml(activeMeta.id)}">
@@ -2780,12 +4678,15 @@ function renderShell(content) {
     ${renderVideoModal()}
     ${renderPricingModal()}
     ${renderAuthModal()}
+    ${renderLogoutConfirmModal()}
     ${renderSkillConfigModal()}
+    ${renderSkillMarketplaceModal()}
     ${renderProfileConfigModal()}
     ${renderCustomerServiceChannelModal()}
     ${renderCustomerServiceStoreModal()}
     ${renderCustomerServiceKnowledgeModal()}
     ${renderManifestModal()}
+    ${renderCapabilityReportModal()}
     ${renderWatchSignalsModal()}
     ${renderMissionDetailModal()}
     ${renderCeoBlueprintModal()}
@@ -2795,7 +4696,7 @@ function renderShell(content) {
   app.innerHTML = repairRenderedHtml(html);
 }
 
-function render() {
+function render(options = {}) {
   if (!state) return;
   const scrollState = captureScrollState();
   activeTab = normalizeAppTab(activeTab);
@@ -2815,12 +4716,12 @@ function render() {
   renderShell(content);
   bindCommonEvents();
   bindTabEvents();
-  restoreScrollState(scrollState);
+  restoreScrollState(scrollState, options);
 }
 
 function normalizeAppTab(tabId) {
   const id = String(tabId || "ceo");
-  if (appTabs.some((tab) => tab.id === id)) return id;
+  if (getVisibleAppTabs().some((tab) => tab.id === id)) return id;
   if (id === "profile" || id === "settings") return id;
   const aliases = {
     runs: "ceo",
@@ -2885,7 +4786,7 @@ function renderCeo() {
   const missions = state.missions || [];
   const selectedMission = ceoPlanPreviewMission || getCeoContextMission();
   return `
-    <section class="ceo-workbench ceo-mission-desk ${ceoOpsDrawers.length ? "ops-drawer-open" : ""} ${ceoOpsMotion === "opening" ? "ops-drawer-enter" : ""}">
+    <section class="ceo-workbench ceo-mission-desk ${ceoOpsDrawers.length ? "ops-drawer-open" : ""} ${ceoOpsMotion === "opening" ? "ops-drawer-enter" : ""} ${ceoOpsMotion === "closing" ? "ops-drawer-closing" : ""}">
       <div class="ceo-main-column mission-desk-column">
         ${selectedMission ? renderEnterpriseMissionDesk(selectedMission) : renderEnterpriseMissionEmpty()}
       </div>
@@ -2904,8 +4805,8 @@ function renderEnterpriseMissionEmpty() {
         ${renderCeoBrainHeaderActions(null)}
       </div>
       <div class="enterprise-empty-state">
-        <strong>杩樻病鏈?Mission</strong>
-        <p>鐩存帴鍦ㄥ簳閮ㄨ嚜鐒惰瑷€杈撳叆妗嗗憡璇?CEO 浣犺瀹屾垚浠€涔堢粨鏋溿€侰EO 浼氬厛鐢熸垚 Mission Plan锛屽啀鍐冲畾鏄惁娲惧彂 Design銆丆ode銆丵A銆丆raft銆?/p>
+        <strong>还没有 Mission</strong>
+        <p>在下方输入你的需求，CEO 会先理解目标并生成 Mission Plan，再决定是否分派给员工执行。</p>
       </div>
       ${renderPixelCeoCommandPanel(null)}
     </section>
@@ -2964,11 +4865,11 @@ function renderCeoBrainHeaderActions(mission = null) {
     <div class="ceo-brain-actions">
       ${
         canOpenBlueprint
-          ? `<button class="btn small ceo-blueprint-trigger" type="button" data-toggle-ceo-blueprint data-blueprint-mission-id="${escapeHtml(mission?.id || "")}">灞曞紑钃濆浘</button>`
+          ? `<button class="btn small ceo-blueprint-trigger" type="button" data-toggle-ceo-blueprint data-blueprint-mission-id="${escapeHtml(mission?.id || "")}">展开蓝图</button>`
           : ""
       }
       <span class="soft-pill purple ceo-brain-pill"><span class="ceo-cartoon-icon ${isCeoWorking() ? "running" : ""}" aria-hidden="true"></span>CEO Brain</span>
-      ${mission ? `<span class="ceo-verifier-dot ${verifierOk ? "ok" : "blocked"}" title="${verifierOk ? "Plan Verifier 宸查€氳繃" : "Plan Verifier 鏈€氳繃"}" aria-label="${verifierOk ? "Plan Verifier 宸查€氳繃" : "Plan Verifier 鏈€氳繃"}"></span>` : ""}
+      ${mission ? `<span class="ceo-verifier-dot ${verifierOk ? "ok" : "blocked"}" title="${verifierOk ? "Plan Verifier 已通过" : "Plan Verifier 未通过"}" aria-label="${verifierOk ? "Plan Verifier 已通过" : "Plan Verifier 未通过"}"></span>` : ""}
     </div>
   `;
 }
@@ -2985,7 +4886,7 @@ function renderEnterpriseMissionDesk(mission = {}) {
       <div class="desk-section-head">
         <div>
           <h2>CEO Mission Desk</h2>
-          <p>${escapeHtml(latestFollowUp ? "褰撳墠璺熻繘闇€姹傚凡杩涘叆 CEO Brain 閲嶆柊瑙勫垝" : "CEO 鍏堢悊瑙ｇ洰鏍囥€佷笂涓嬫枃鍜岀己澶遍厤缃紝鍐嶆媶鎴愬憳宸ヤ换鍔°€?")}</p>
+          <p>${escapeHtml(latestFollowUp ? "当前跟进需求已进入 CEO Brain 重新规划" : "CEO 先理解目标、上下文和缺失配置，再拆成员工任务。")}</p>
         </div>
         ${renderCeoBrainHeaderActions(mission)}
       </div>
@@ -3004,11 +4905,11 @@ function renderPendingCeoCommand() {
       <div class="desk-block-icon icon-brain"></div>
       <div class="desk-block-body">
         <div class="desk-block-head">
-          <strong>CEO 姝ｅ湪澶勭悊鍒氬垰鐨勬寚浠?/strong>
-          ${renderEnterpriseStatus("running", "瑙勫垝涓?")}
+          <strong>CEO 正在处理刚刚的指令</strong>
+          ${renderEnterpriseStatus("running", "规划中")}
         </div>
         <p>${escapeHtml(pendingCeoCommand.prompt || "")}</p>
-        ${attachments.length ? `<small>闄勪欢锛?{attachments.map((item) => escapeHtml(item.name || item.id || "闄勪欢")).join(" / ")}</small>` : ""}
+        ${attachments.length ? `<small>附件：${attachments.map((item) => escapeHtml(item.name || item.id || "附件")).join(" / ")}</small>` : ""}
       </div>
       <time>${escapeHtml(pendingCeoCommand.startedAt || "")}</time>
     </article>
@@ -3022,36 +4923,36 @@ function renderPixelCeoCommandPanel(selectedMission) {
   ];
   const attachmentList = attachmentItems.length || attachmentUploadError
     ? `
-      <div class="pending-attachments attachment-preview-list" aria-label="宸蹭笂浼犳枃浠?">
+      <div class="pending-attachments attachment-preview-list" aria-label="已上传文件">
         ${attachmentItems.map(renderCeoAttachmentCard).join("")}
         ${attachmentUploadError && !attachmentItems.some((file) => file.status === "failed") ? `
           <div class="attachment-upload-error">
-            <strong>涓婁紶澶辫触</strong>
+            <strong>上传失败</strong>
             <span>${escapeHtml(attachmentUploadError)}</span>
-            <button type="button" data-clear-upload-error aria-label="娓呴櫎涓婁紶閿欒">脳</button>
+            <button type="button" data-clear-upload-error aria-label="清除上传错误">×</button>
           </div>
         ` : ""}
       </div>
     `
     : "";
   const attachmentUploading = uploadingAttachments.some((file) => file.status === "uploading");
-  const pendingPrompt = pendingCeoCommand?.prompt || "";
+  const pendingPrompt = cleanInputDraft(pendingCeoCommand?.prompt || "");
   return `
     <section class="pixel-ceo-command">
-      <h3>鑷劧璇█鎸囦护锛堜笌 CEO 瀵硅瘽锛?/h3>
+      <h3>自然语言指令（与 CEO 对话）</h3>
       <form id="missionForm" class="pixel-ceo-form ${attachmentItems.length ? "has-attachments" : ""} ${attachmentUploading ? "is-uploading-attachment" : ""}">
         <textarea
           class="field mission-input"
           name="prompt"
-          placeholder="缁х画杈撳叆鎮ㄧ殑闇€姹傦紝渚嬪锛氭妸娓呭崟鍚屾鍒版垜鐨勪紒涓氬井淇?/ 澧炲姞绾跨储 24 灏忔椂鏈窡杩涚殑鐩戞帶 / 璋冩暣闃堝€?.."
+          placeholder="继续输入您的需求，例如：把清单同步到企业微信 / 增加线索 24 小时未跟进监控 / 调整阈值..."
         >${escapeHtml(pendingPrompt)}</textarea>
         <div class="pixel-command-actions">
           <div>
-            <button class="btn small" type="button" data-preview-blueprint ${busy ? "disabled" : ""}>寮曠敤璧勬簮</button>
-            <button class="btn small" type="button" data-trigger-file-upload ${busy || attachmentUploading ? "disabled" : ""}>${attachmentUploading ? "涓婁紶涓?.." : "涓婁紶鏂囦欢"}</button>
+            <button class="btn small" type="button" data-preview-blueprint ${busy ? "disabled" : ""}>引用资源</button>
+            <button class="btn small" type="button" data-trigger-file-upload ${busy || attachmentUploading ? "disabled" : ""}>${attachmentUploading ? "上传中..." : "上传文件"}</button>
             <input id="ceoFileInput" type="file" multiple hidden />
           </div>
-          <button class="btn primary" type="submit" data-submit-mission ${busy || attachmentUploading ? "disabled" : ""}>${selectedMission ? "娲惧彂浠诲姟" : "鎵ц璁″垝"} 鈫?/button>
+          <button class="btn primary" type="submit" data-submit-mission ${busy || attachmentUploading ? "disabled" : ""}>${selectedMission ? "派发任务" : "执行计划"} →</button>
         </div>
         ${attachmentList}
       </form>
@@ -3115,14 +5016,14 @@ function renderEnterprisePlanSummary(mission = {}) {
           <h3>Mission Plan</h3>
           <span class="soft-pill green">${escapeHtml(plan.missionType || mission.domain || "mission")}</span>
         </div>
-        <button class="ghost-link" type="button" data-open-mission-detail="plan" data-mission-id="${escapeHtml(mission.id || "")}">鏌ョ湅瀹屾暣璁″垝</button>
+        <button class="ghost-link" type="button" data-open-mission-detail="plan" data-mission-id="${escapeHtml(mission.id || "")}">查看完整计划</button>
       </div>
       <div class="plan-table">
-        <span><small>浠诲姟绫诲瀷</small><strong>${escapeHtml(plan.missionType || mission.domain || "-")}</strong></span>
-        <span><small>瑙﹀彂棰戠巼</small><strong>${escapeHtml(cadence)}</strong></span>
-        <span><small>鏁版嵁婧?/small><strong>${escapeHtml(dataSources)}</strong></span>
-        <span><small>杈撳嚭鏍煎紡</small><strong>${escapeHtml(output)}</strong></span>
-        <span><small>鎺ユ敹鏂?/small><strong>${escapeHtml(receiver)}</strong></span>
+        <span><small>任务类型</small><strong>${escapeHtml(plan.missionType || mission.domain || "-")}</strong></span>
+        <span><small>触发频率</small><strong>${escapeHtml(cadence)}</strong></span>
+        <span><small>数据源</small><strong>${escapeHtml(dataSources)}</strong></span>
+        <span><small>输出格式</small><strong>${escapeHtml(output)}</strong></span>
+        <span><small>接收方</small><strong>${escapeHtml(receiver)}</strong></span>
       </div>
     </article>
   `;
@@ -3138,9 +5039,9 @@ function renderEnterpriseVerifier(mission = {}) {
       <div class="desk-block-body">
         <div class="desk-block-head">
           <strong>Plan Verifier</strong>
-          ${renderEnterpriseStatus(status, blockers.length ? "闇€琛ラ厤缃?" : "閫氳繃楠岃瘉")}
+          ${renderEnterpriseStatus(status, blockers.length ? "需要补齐配置" : "校验通过")}
         </div>
-        <p>${escapeHtml(blockers.length ? blockers.join(" / ") : "璁″垝宸查€氳繃鏍￠獙锛屽彲浠ユ墽琛屻€?")}</p>
+        <p>${escapeHtml(blockers.length ? blockers.join(" / ") : "计划已通过校验，可以执行。")}</p>
         ${issues.length ? `<div class="inline-tags">${issues.slice(0, 4).map((issue) => renderEnterpriseStatus(issue.severity || "warn", issue.message || issue.code)).join("")}</div>` : ""}
       </div>
       <time>${escapeHtml(formatTime(mission.updatedAt || mission.createdAt))}</time>
@@ -3188,13 +5089,13 @@ function renderEnterpriseTaskSplit(mission = {}) {
               <div class="worker-card-head">
                 ${renderWorkerAvatarThumb(key, status)}
                 <strong>${escapeHtml(stage.label)}<small>Agent</small></strong>
-                ${renderEnterpriseStatus(status, status === "running" && elapsed ? `鎵ц涓?"${elapsed}` : status)}
+                ${renderEnterpriseStatus(status, status === "running" && elapsed ? `执行中 · ${elapsed}` : status)}
               </div>
               <dl>
-                <div><dt>鐩爣</dt><dd>${escapeHtml(truncateText(task.goal || task.taskGoal || stage.role, 48))}</dd></div>
-                <div><dt>浜у嚭</dt><dd>${escapeHtml(truncateText(task.expectedOutput || task.output || stage.role, 42))}</dd></div>
+                <div><dt>目标</dt><dd>${escapeHtml(truncateText(task.goal || task.taskGoal || stage.role, 48))}</dd></div>
+                <div><dt>产出</dt><dd>${escapeHtml(truncateText(task.expectedOutput || task.output || stage.role, 42))}</dd></div>
               </dl>
-              <button class="ghost-link" type="button" data-open-mission-detail="${escapeHtml(key)}" data-mission-id="${escapeHtml(mission.id || "")}">鏌ョ湅璇︽儏 鈫?/button>
+              <button class="ghost-link" type="button" data-open-mission-detail="${escapeHtml(key)}" data-mission-id="${escapeHtml(mission.id || "")}">查看详情 →</button>
             </article>
           `;
         }).join("")}
@@ -3208,8 +5109,8 @@ function renderEnterpriseOperations(mission = {}) {
     <section class="enterprise-card operations-center">
       <div class="desk-section-head">
         <div>
-          <h2>杩愯惀涓庢墽琛屼腑蹇?/h2>
-          <p>浜や粯鐗┿€乄orker Queue銆侀樆濉為」鍜屾渶杩戣繍琛岄兘浠庣湡瀹炵姸鎬佽鍙栥€?/p>
+          <h2>运营与执行中心</h2>
+          <p>交付产物、Worker Queue、阻塞项和最近运行均从真实任务状态读取。</p>
         </div>
       </div>
       ${renderEnterpriseDeliverablesPanel(mission)}
@@ -3227,8 +5128,8 @@ function renderEnterpriseOperationsEmpty() {
   return `
     <section class="enterprise-card operations-center">
       <div class="enterprise-empty-state">
-        <strong>绛夊緟 CEO 鍒涘缓 Mission</strong>
-        <p>鏈夊彲鎵ц璁″垝鍚庯紝杩欓噷浼氭樉绀轰氦浠樹骇鐗┿€佷换鍔￠槦鍒椼€侀樆濉為」鍜屾渶杩戣繍琛屻€?/p>
+        <strong>等待 CEO 创建 Mission</strong>
+        <p>有可执行计划后，这里会显示交付产物、任务队列、阻塞项和最近运行。</p>
       </div>
     </section>
   `;
@@ -3251,7 +5152,7 @@ function collectEnterpriseDeliverables(mission = {}) {
   if (mission.delivery?.hasApp || mission.delivery?.appUrl) {
     const action = buildAppDeliverableAction(mission);
     rows.push({
-      name: mission.delivery.appName || mission.title || "浜や粯搴旂敤",
+      name: mission.delivery.appName || mission.title || "交付应用",
       type: "App",
       status: action.status || mission.delivery.status || "planned",
       updatedAt: mission.delivery.updatedAt || mission.updatedAt || mission.createdAt,
@@ -3260,7 +5161,7 @@ function collectEnterpriseDeliverables(mission = {}) {
   }
   if (mission.codeArtifact?.document || mission.csArtifact?.emailDelivery) {
     rows.push({
-      name: mission.codeArtifact?.document?.title || mission.title || "浜や粯鏂囨。",
+      name: mission.codeArtifact?.document?.title || mission.title || "交付文档",
       type: "Document",
       status: mission.csArtifact?.emailDelivery?.status || "ready",
       updatedAt: mission.codeArtifact?.document?.generatedAt || mission.updatedAt || mission.createdAt,
@@ -3275,12 +5176,12 @@ function renderEnterpriseDeliverablesPanel(mission = {}) {
   return `
     <article class="enterprise-subcard operations-table-card">
       <div class="subcard-head">
-        <h3><span class="tiny-icon delivery"></span>浜や粯浜х墿</h3>
-        <button class="ghost-link" type="button" data-tab-jump="deliveries">鏌ョ湅鍏ㄩ儴</button>
+        <h3><span class="tiny-icon delivery"></span>交付产物</h3>
+        <button class="ghost-link" type="button" data-tab-jump="deliveries">查看全部</button>
       </div>
       <div class="enterprise-table">
         <div class="table-row table-head">
-          <span>鍚嶇О</span><span>绫诲瀷</span><span>鐘舵€?/span><span>鏇存柊浜?/span><span>鎿嶄綔</span>
+          <span>名称</span><span>类型</span><span>状态</span><span>更新时间</span><span>操作</span>
         </div>
         ${rows.length ? rows.slice(0, 5).map((row) => `
           <div class="table-row">
@@ -3290,7 +5191,7 @@ function renderEnterpriseDeliverablesPanel(mission = {}) {
             <span>${escapeHtml(row.updatedAt ? formatTime(row.updatedAt) : "-")}</span>
             <span>${renderEnterpriseActionButton(row.action)}</span>
           </div>
-        `).join("") : '<div class="enterprise-empty-state compact"><strong>鏆傛棤浜や粯鐗?/strong><p>Worker 瀹屾垚鍚庝細鍑虹幇鍦ㄨ繖閲屻€?/p></div>'}
+        `).join("") : '<div class="enterprise-empty-state compact"><strong>暂无交付产物</strong><p>Worker 完成后会显示在这里。</p></div>'}
       </div>
     </article>
   `;
@@ -3298,8 +5199,8 @@ function renderEnterpriseDeliverablesPanel(mission = {}) {
 
 function renderEnterpriseActionButton(action = {}) {
   if (!action) return "-";
-  if (action.href) return `<a class="text-action" href="${escapeHtml(action.href)}" target="_blank" rel="noreferrer">${escapeHtml(action.primaryLabel || "鎵撳紑")}</a>`;
-  if (action.action) return `<button class="text-action" type="button" ${action.action}>${escapeHtml(action.primaryLabel || "鏌ョ湅")}</button>`;
+  if (action.href) return `<a class="text-action" href="${escapeHtml(action.href)}" target="_blank" rel="noreferrer">${escapeHtml(action.primaryLabel || "打开")}</a>`;
+  if (action.action) return `<button class="text-action" type="button" ${action.action}>${escapeHtml(action.primaryLabel || "查看")}</button>`;
   return `<span class="muted-text">${escapeHtml(action.disabledLabel || action.primaryLabel || "-")}</span>`;
 }
 
@@ -3315,11 +5216,11 @@ function renderEnterpriseWorkerQueuePanel(mission = {}) {
     <article class="enterprise-subcard operations-table-card worker-table-card">
       <div class="subcard-head">
         <h3><span class="tiny-icon queue"></span>Worker Queue</h3>
-        <button class="ghost-link" type="button" data-tab-jump="runs">鏌ョ湅鍏ㄩ儴浠诲姟</button>
+        <button class="ghost-link" type="button" data-tab-jump="runs">查看全部任务</button>
       </div>
       <div class="enterprise-table worker-queue-table">
         <div class="table-row table-head">
-          <span>浠诲姟</span><span>Agent</span><span>鐘舵€?/span><span>寮€濮嬫椂闂?/span><span>棰勮瀹屾垚</span>
+          <span>任务</span><span>Agent</span><span>状态</span><span>开始时间</span><span>完成时间</span>
         </div>
         ${rows.length ? rows.slice(0, 5).map((task) => {
           const key = normalizeStageKey(task.stageKey || task.worker || task.agent);
@@ -3334,7 +5235,7 @@ function renderEnterpriseWorkerQueuePanel(mission = {}) {
               <span>${escapeHtml(status === "done" ? formatTime(getStageArtifact(mission, key)?.generatedAt || mission.updatedAt || mission.createdAt) : "-")}</span>
             </div>
           `;
-        }).join("") : '<div class="enterprise-empty-state compact"><strong>娌℃湁 Worker 浠诲姟</strong><p>鏈鍙兘鍙渶瑕?CEO 鍥炲銆?/p></div>'}
+        }).join("") : '<div class="enterprise-empty-state compact"><strong>没有 Worker 任务</strong><p>本次任务可能只需要 CEO 回复。</p></div>'}
       </div>
     </article>
   `;
@@ -3345,10 +5246,10 @@ function renderEnterpriseBlockersPanel(mission = {}) {
   return `
     <article class="enterprise-subcard mini-ops-card">
       <div class="subcard-head">
-        <h3><span class="tiny-icon blocker"></span>闃诲涓庝緷璧?/h3>
-        <button class="ghost-link" type="button" data-open-mission-detail="plan" data-mission-id="${escapeHtml(mission.id || "")}">鏌ョ湅鍏ㄩ儴</button>
+        <h3><span class="tiny-icon blocker"></span>阻塞与依赖</h3>
+        <button class="ghost-link" type="button" data-open-mission-detail="plan" data-mission-id="${escapeHtml(mission.id || "")}">查看全部</button>
       </div>
-      ${blockers.length ? `<ul class="simple-list">${blockers.slice(0, 4).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` : '<div class="center-empty"><span class="success-check"></span><strong>褰撳墠鏃犻樆濉為」</strong><p>鎵€鏈変緷璧栧凡婊¤冻锛屾墽琛岄『鍒┿€?/p></div>'}
+      ${blockers.length ? `<ul class="simple-list">${blockers.slice(0, 4).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` : '<div class="center-empty"><span class="success-check"></span><strong>当前无阻塞项</strong><p>所有依赖均已满足，执行顺利。</p></div>'}
     </article>
   `;
 }
@@ -3360,8 +5261,8 @@ function renderEnterpriseRecentRunsPanel(mission = {}) {
   return `
     <article class="enterprise-subcard mini-ops-card">
       <div class="subcard-head">
-        <h3><span class="tiny-icon recent"></span>鏈€杩戣繍琛?/h3>
-        <button class="ghost-link" type="button" data-tab-jump="runs">鏌ョ湅鍏ㄩ儴</button>
+        <h3><span class="tiny-icon recent"></span>最近运行</h3>
+        <button class="ghost-link" type="button" data-tab-jump="runs">查看全部</button>
       </div>
       <div class="recent-run-list">
         ${missionRuns.length ? missionRuns.map((run) => `
@@ -3370,7 +5271,7 @@ function renderEnterpriseRecentRunsPanel(mission = {}) {
             ${renderEnterpriseStatus(run.status || "queued")}
             <time>${escapeHtml(formatTime(run.finishedAt || run.startedAt || run.createdAt))}</time>
           </div>
-        `).join("") : '<div class="enterprise-empty-state compact"><strong>鏆傛棤杩愯璁板綍</strong><p>鎵ц浠诲姟鍚庝細鏄剧ず銆?/p></div>'}
+        `).join("") : '<div class="enterprise-empty-state compact"><strong>暂无运行记录</strong><p>执行任务后会显示在这里。</p></div>'}
       </div>
     </article>
   `;
@@ -3381,14 +5282,14 @@ function renderEnterpriseApprovalPanel(mission = {}) {
   return `
     <article class="enterprise-subcard approval-card">
       <div class="subcard-head">
-        <h3><span class="tiny-icon approval"></span>瀹℃壒涓庤緭鍏?/h3>
+        <h3><span class="tiny-icon approval"></span>审批与输入</h3>
       </div>
       <div class="approval-row">
         <div>
-          <strong>${escapeHtml(blockers.length ? "闇€瑕佽ˉ榻愰厤缃?" : "Mission 鍙户缁墽琛?")}</strong>
-          <p>${escapeHtml(blockers.length ? blockers[0] : (getMissionPlan(mission)?.ceoReply || "褰撳墠娌℃湁闇€瑕佷汉宸ョ‘璁ょ殑杈撳叆銆?"))}</p>
+          <strong>${escapeHtml(blockers.length ? "需要补齐配置" : "Mission 可继续执行")}</strong>
+          <p>${escapeHtml(blockers.length ? blockers[0] : (getMissionPlan(mission)?.ceoReply || "当前没有需要人工确认的输入。"))}</p>
         </div>
-        ${blockers.length ? '<button class="btn small primary" type="button" data-tab-jump="integrations">鍘婚厤缃?/button>' : '<button class="btn small" type="button" disabled>宸插氨缁?/button>'}
+        ${blockers.length ? '<button class="btn small primary" type="button" data-tab-jump="integrations">去配置</button>' : '<button class="btn small" type="button" disabled>已就绪</button>'}
       </div>
     </article>
   `;
@@ -3397,6 +5298,20 @@ function renderEnterpriseApprovalPanel(mission = {}) {
 function renderEnterpriseCapabilityPanel(mission = {}) {
   const summary = getCapabilityAcquisitionSummary(mission);
   if (!summary) return "";
+  const report = summary.resolutionReport || {};
+  const reportPath = summary.resolutionReportPath || report.path || "";
+  const sourceRows = uniqueStrings(summary.sourceResolutions.map((item) => {
+    const recommended = item.recommended || {};
+    const candidate = recommended.title || recommended.name || recommended.id || item.capability || item.query || "";
+    const type = recommended.sourceType || recommended.installMode || "candidate";
+    return [candidate, type].filter(Boolean).join(" · ");
+  })).slice(0, 4);
+  const installedRows = uniqueStrings(summary.installed.map((item) => {
+    const skill = item.skillId || item.capability || "";
+    const smoke = item.smoke?.status || item.status || "";
+    const manifest = item.manifestPath ? truncateText(item.manifestPath, 42) : "";
+    return [skill, smoke, manifest].filter(Boolean).join(" · ");
+  })).slice(0, 4);
   const statusLabel = summary.status === "completed"
     ? "Capability registered"
     : summary.status === "blocked"
@@ -3443,6 +5358,33 @@ function renderEnterpriseCapabilityPanel(mission = {}) {
     ...summary.postMissing.map((item) => `Missing ${item}`),
     ...summary.blocked.map((item) => item.reason || item.code || item.capability).filter(Boolean),
   ];
+  const evidenceCards = [
+    {
+      label: "Audit report",
+      value: reportPath ? truncateText(reportPath, 58) : "Report will appear after acquisition starts.",
+      tone: reportPath ? "ready" : "muted",
+      action: reportPath || summary.toolRun?.id ? "openReport" : "",
+    },
+    {
+      label: "Source candidates",
+      value: sourceRows.length ? sourceRows.join(" / ") : "No candidate source has been resolved yet.",
+      tone: sourceRows.length ? "ready" : "muted",
+    },
+    {
+      label: "Installed skills",
+      value: installedRows.length ? installedRows.join(" / ") : "No manifest has been promoted yet.",
+      tone: installedRows.length ? "ready" : summary.status === "blocked" ? "blocked" : "muted",
+    },
+    {
+      label: "Post-gap",
+      value: summary.postMissing.length
+        ? `Still missing ${summary.postMissing.join(" / ")}`
+        : summary.ready
+          ? "Ready. Original mission can continue."
+          : "Waiting for capability verification.",
+      tone: summary.ready ? "ready" : summary.status === "blocked" ? "blocked" : "muted",
+    },
+  ];
   return `
     <article class="enterprise-subcard capability-acquisition-card">
       <div class="subcard-head">
@@ -3450,6 +5392,17 @@ function renderEnterpriseCapabilityPanel(mission = {}) {
         ${renderEnterpriseStatus(summary.status, statusLabel)}
       </div>
       <p class="capability-acquisition-lead">When the CEO detects a missing capability, Code/QA installs or builds a skill, registers it, verifies it, and then resumes the original mission.</p>
+      <div class="capability-report-grid">
+        ${evidenceCards.map((card) => {
+          const inner = `
+            <span>${escapeHtml(card.label)}</span>
+            <strong>${escapeHtml(card.value)}</strong>
+          `;
+          return card.action === "openReport"
+            ? `<button class="capability-report-card actionable ${escapeHtml(card.tone)}" type="button" data-open-capability-report data-tool-run-id="${escapeHtml(summary.toolRun?.id || "")}" data-report-path="${escapeHtml(reportPath)}">${inner}</button>`
+            : `<div class="capability-report-card ${escapeHtml(card.tone)}">${inner}</div>`;
+        }).join("")}
+      </div>
       <div class="capability-step-list">
         ${steps.map((step) => `
           <div class="capability-step ${escapeHtml(step.state)}">
@@ -3479,12 +5432,12 @@ function getCeoOpsRailItems(mission = {}) {
   const capabilitySummary = getCapabilityAcquisitionSummary(mission);
   return [
     { id: "plan", label: "Mission Plan", icon: "plan", visible: hasPlan, count: hasPlan ? 1 : 0 },
-    { id: "capabilities", label: "鑳藉姏琛ラ綈", icon: "capability", visible: Boolean(capabilitySummary), count: capabilitySummary?.missingCapabilities?.length || 1 },
-    { id: "deliverables", label: "浜や粯浜х墿", icon: "delivery", visible: deliverables.length > 0, count: deliverables.length },
+    { id: "capabilities", label: "能力补齐", icon: "capability", visible: Boolean(capabilitySummary), count: capabilitySummary?.missingCapabilities?.length || 1 },
+    { id: "deliverables", label: "交付产物", icon: "delivery", visible: deliverables.length > 0, count: deliverables.length },
     { id: "queue", label: "Worker Queue", icon: "queue", visible: queueRows > 0, count: queueRows },
-    { id: "blockers", label: "闃诲涓庝緷璧?", icon: "blocker", visible: blockers.length > 0, count: blockers.length },
-    { id: "runs", label: "鏈€杩戣繍琛?", icon: "recent", visible: runs.length > 0, count: runs.length },
-    { id: "approval", label: "瀹℃壒杈撳叆", icon: "approval", visible: Boolean(approvals), count: blockers.length },
+    { id: "blockers", label: "阻塞与依赖", icon: "blocker", visible: blockers.length > 0, count: blockers.length },
+    { id: "runs", label: "最近运行", icon: "recent", visible: runs.length > 0, count: runs.length },
+    { id: "approval", label: "审批输入", icon: "approval", visible: Boolean(approvals), count: blockers.length },
   ].filter((item) => item.visible);
 }
 
@@ -3492,7 +5445,7 @@ function renderCeoOpsRail(mission = {}) {
   const items = getCeoOpsRailItems(mission);
   if (!items.length) return "";
   return `
-    <div class="ceo-ops-rail" aria-label="Mission 淇℃伅鎶藉眽">
+    <div class="ceo-ops-rail" aria-label="Mission 信息抽屉">
       ${items.map((item, index) => `
         <button
           class="ceo-ops-rail-button ${ceoOpsDrawers.includes(item.id) ? "active" : ""}"
@@ -3514,12 +5467,12 @@ function renderCeoOpsDrawer(mission = {}) {
   if (!mission || !ceoOpsDrawers.length) return "";
   const labels = {
     plan: "Mission Plan",
-    capabilities: "鑳藉姏琛ラ綈",
-    deliverables: "浜や粯浜х墿",
+    capabilities: "能力补齐",
+    deliverables: "交付产物",
     queue: "Worker Queue",
-    blockers: "闃诲涓庝緷璧?",
-    runs: "鏈€杩戣繍琛?",
-    approval: "瀹℃壒杈撳叆",
+    blockers: "阻塞与依赖",
+    runs: "最近运行",
+    approval: "审批输入",
   };
   const contentMap = {
     plan: () => renderEnterprisePlanSummary(mission),
@@ -3531,16 +5484,17 @@ function renderCeoOpsDrawer(mission = {}) {
     approval: () => renderEnterpriseApprovalPanel(mission),
   };
   return `
-    <aside class="ceo-ops-stack open" aria-label="Mission 淇℃伅娴眰">
+    <aside class="ceo-ops-stack open" aria-label="Mission 信息浮层">
       ${ceoOpsDrawers.map((drawerId, index) => {
         const renderContent = contentMap[drawerId] || contentMap.plan;
-        const isEntering = ceoOpsMotion === "opening"
+        const isEntering = ["opening", "switching"].includes(ceoOpsMotion)
           && drawerId === ceoOpsEnteringDrawer
           && ceoOpsMotionStartedAt
           && Date.now() - ceoOpsMotionStartedAt < 900;
+        const isSwitchingOut = Boolean(ceoOpsSwitchTarget) && drawerId !== ceoOpsSwitchTarget;
         return `
-          <section class="ceo-ops-popover ${isEntering ? "entering" : ""}" style="--drawer-index:${index}" data-ceo-ops-popover="${escapeHtml(drawerId)}" aria-label="${escapeHtml(labels[drawerId] || "Mission 淇℃伅")}">
-            <button class="icon-button ceo-ops-close" type="button" data-close-ceo-ops-drawer="${escapeHtml(drawerId)}" aria-label="鍏抽棴">脳</button>
+          <section class="ceo-ops-popover ${isEntering ? "entering" : ""} ${isSwitchingOut ? "closing" : ""}" style="--drawer-index:${index}" data-ceo-ops-popover="${escapeHtml(drawerId)}" aria-label="${escapeHtml(labels[drawerId] || "Mission 信息")}">
+            <button class="icon-button ceo-ops-close" type="button" data-close-ceo-ops-drawer="${escapeHtml(drawerId)}" aria-label="关闭">×</button>
             ${renderContent()}
           </section>
         `;
@@ -3554,6 +5508,106 @@ function persistCeoOpsState() {
   localStorage.setItem("ceoOpsDrawers", JSON.stringify(ceoOpsDrawers));
 }
 
+function getMissionOpsAutoPhase(mission = {}) {
+  if (!mission?.id) return "";
+  const deliverablesReady = collectEnterpriseDeliverables(mission)
+    .some((item) => item.action?.status === "ready" && (item.action.href || item.action.action));
+  if (deliverablesReady) return "deliverables";
+  const missionRuns = (state?.agentRuns || []).filter((run) => (
+    run.missionId === mission.id || run.input?.missionId === mission.id
+  ));
+  const workersStarted = (mission.workers || []).some((worker) => (
+    ["running", "done", "completed", "failed", "blocked"].includes(normalizeLiveStatus(worker.status))
+  ));
+  if (missionExecution?.missionId === mission.id || missionRuns.length || workersStarted) return "queue";
+  if (getMissionPlan(mission)) return "plan";
+  return "";
+}
+
+function requestCeoOpsDrawer(drawerId, { automatic = false, renderNow = true } = {}) {
+  const next = String(drawerId || "").trim();
+  if (!next) return false;
+  const current = ceoOpsDrawers.at(-1) || "";
+  if (current === next && !ceoOpsSwitchTarget) return false;
+  if (!automatic) ceoOpsManualOverrideUntil = Date.now() + 4000;
+  if (ceoOpsSwitchTimer) {
+    window.clearTimeout(ceoOpsSwitchTimer);
+    ceoOpsSwitchTimer = null;
+  }
+  if (ceoOpsMotionTimer) {
+    window.clearTimeout(ceoOpsMotionTimer);
+    ceoOpsMotionTimer = null;
+  }
+
+  if (current) {
+    ceoOpsSwitchTarget = next;
+    ceoOpsMotion = "";
+    ceoOpsEnteringDrawer = "";
+    ceoOpsMotionStartedAt = 0;
+    ceoOpsSwitchTimer = window.setTimeout(() => {
+      ceoOpsDrawers = [next];
+      ceoOpsDrawer = next;
+      ceoOpsSwitchTarget = "";
+      ceoOpsMotion = "switching";
+      ceoOpsEnteringDrawer = next;
+      ceoOpsMotionStartedAt = Date.now();
+      ceoOpsSwitchTimer = null;
+      ceoOpsAutoOpenedAt = automatic ? Date.now() : ceoOpsAutoOpenedAt;
+      persistCeoOpsState();
+      render({ preserveCeoScroll: true });
+      settleCeoOpsMotion(780);
+    }, 460);
+    if (renderNow) render({ preserveCeoScroll: true });
+    return true;
+  }
+
+  const previousRects = renderNow ? captureCeoMotionRects() : null;
+  ceoOpsDrawers = [next];
+  ceoOpsDrawer = next;
+  ceoOpsSwitchTarget = "";
+  ceoOpsMotion = "opening";
+  ceoOpsEnteringDrawer = next;
+  ceoOpsMotionStartedAt = Date.now();
+  ceoOpsAutoOpenedAt = automatic ? Date.now() : ceoOpsAutoOpenedAt;
+  missionHistoryDrawerOpen = false;
+  persistCeoOpsState();
+  localStorage.setItem("missionHistoryDrawerOpen", "false");
+  if (renderNow) {
+    render({ preserveCeoScroll: true });
+    playCeoStageFlip(previousRects, { duration: 820 });
+  }
+  settleCeoOpsMotion(820);
+  return true;
+}
+
+function syncCeoOpsAutoDrawer(mission = {}, { phase = "", renderNow = true } = {}) {
+  if (activeTab !== "ceo" || !mission?.id || Date.now() < ceoOpsManualOverrideUntil) return false;
+  const nextPhase = phase || getMissionOpsAutoPhase(mission);
+  if (!nextPhase || ceoOpsAutoPhaseByMission.get(mission.id) === nextPhase) return false;
+  const current = ceoOpsDrawers.at(-1) || "";
+  const minPlanVisibleMs = current === "plan" && nextPhase === "queue" ? 1200 : 0;
+  const remainingDelay = minPlanVisibleMs ? Math.max(0, minPlanVisibleMs - (Date.now() - ceoOpsAutoOpenedAt)) : 0;
+  if (remainingDelay > 0) {
+    if (ceoOpsAutoPendingPhase === `${mission.id}:${nextPhase}`) return false;
+    if (ceoOpsAutoTimer) window.clearTimeout(ceoOpsAutoTimer);
+    ceoOpsAutoPendingPhase = `${mission.id}:${nextPhase}`;
+    ceoOpsAutoTimer = window.setTimeout(() => {
+      ceoOpsAutoTimer = null;
+      ceoOpsAutoPendingPhase = "";
+      ceoOpsAutoPhaseByMission.set(mission.id, nextPhase);
+      requestCeoOpsDrawer(nextPhase, { automatic: true, renderNow: true });
+    }, remainingDelay);
+    return true;
+  }
+  if (ceoOpsAutoTimer) {
+    window.clearTimeout(ceoOpsAutoTimer);
+    ceoOpsAutoTimer = null;
+    ceoOpsAutoPendingPhase = "";
+  }
+  ceoOpsAutoPhaseByMission.set(mission.id, nextPhase);
+  return requestCeoOpsDrawer(nextPhase, { automatic: true, renderNow });
+}
+
 function getCeoMotionElements() {
   return [
     ["stage", document.querySelector(".ceo-mission-desk .mission-desk-column")],
@@ -3564,33 +5618,71 @@ function captureCeoMotionRects() {
   return new Map(getCeoMotionElements().map(([key, node]) => [key, node.getBoundingClientRect()]));
 }
 
+function easeCeoStageMotion(t) {
+  return 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 4);
+}
+
 function playCeoStageFlip(previousRects, options = {}) {
   if (!previousRects?.size || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return;
   const duration = options.duration || 760;
-  const easing = options.easing || "cubic-bezier(0.19, 1, 0.22, 1)";
-  window.requestAnimationFrame(() => {
-    getCeoMotionElements().forEach(([key, node]) => {
-      const before = previousRects.get(key);
-      if (!before) return;
-      const after = node.getBoundingClientRect();
-      if (!after.width || !after.height) return;
-      const dx = before.left - after.left;
-      const dy = before.top - after.top;
-      const sx = before.width / after.width;
-      const sy = before.height / after.height;
-      if (Math.abs(dx) < 0.6 && Math.abs(dy) < 0.6 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) return;
-      const baseTransform = getComputedStyle(node).transform;
-      const baseMatrix = new DOMMatrix(baseTransform === "none" ? undefined : baseTransform);
-      const fromMatrix = baseMatrix.translate(dx, dy).scale(sx, sy);
-      node.animate(
-        [
-          { transform: fromMatrix.toString(), opacity: 0.985 },
-          { transform: baseTransform === "none" ? "none" : baseTransform, opacity: 1 },
-        ],
-        { duration, easing, fill: "none" },
-      );
+  const token = ++ceoStageMotionToken;
+  if (ceoStageMotionFrame) {
+    window.cancelAnimationFrame(ceoStageMotionFrame);
+    ceoStageMotionFrame = null;
+  }
+  const items = getCeoMotionElements().map(([key, node]) => {
+    const before = previousRects.get(key);
+    if (!before) return null;
+    const after = node.getBoundingClientRect();
+    if (!after.width || !after.height) return null;
+    const dx = before.left - after.left;
+    if (Math.abs(dx) < 0.6) return null;
+    const baseTransform = getComputedStyle(node).transform;
+    const finalTransform = baseTransform === "none" ? "none" : baseTransform;
+    const previousInline = {
+      transform: node.style.getPropertyValue("transform"),
+      transformPriority: node.style.getPropertyPriority("transform"),
+      transition: node.style.getPropertyValue("transition"),
+      transitionPriority: node.style.getPropertyPriority("transition"),
+      willChange: node.style.getPropertyValue("will-change"),
+      willChangePriority: node.style.getPropertyPriority("will-change"),
+    };
+    node.style.setProperty("transition", "none", "important");
+    node.style.setProperty("will-change", "transform", "important");
+    const startMatrix = new DOMMatrix(finalTransform === "none" ? undefined : finalTransform).translate(dx, 0);
+    node.style.setProperty("transform", startMatrix.toString(), "important");
+    return { node, dx, finalTransform, previousInline };
+  }).filter(Boolean);
+  if (!items.length) return;
+  const startedAt = performance.now();
+  const tick = (now) => {
+    if (token !== ceoStageMotionToken) return;
+    const progress = Math.min(1, (now - startedAt) / duration);
+    const eased = easeCeoStageMotion(progress);
+    items.forEach(({ node, dx, finalTransform }) => {
+      const matrix = new DOMMatrix(finalTransform === "none" ? undefined : finalTransform);
+      const frameMatrix = matrix.translate(dx * (1 - eased), 0);
+      node.style.setProperty("transform", frameMatrix.toString(), "important");
     });
-  });
+    if (progress < 1) {
+      ceoStageMotionFrame = window.requestAnimationFrame(tick);
+      return;
+    }
+    ceoStageMotionFrame = null;
+    items.forEach(({ node, finalTransform, previousInline }) => {
+      node.style.setProperty("transform", finalTransform, "important");
+      window.requestAnimationFrame(() => {
+        if (token !== ceoStageMotionToken) return;
+        if (previousInline.transform) node.style.setProperty("transform", previousInline.transform, previousInline.transformPriority);
+        else node.style.removeProperty("transform");
+        if (previousInline.transition) node.style.setProperty("transition", previousInline.transition, previousInline.transitionPriority);
+        else node.style.removeProperty("transition");
+        if (previousInline.willChange) node.style.setProperty("will-change", previousInline.willChange, previousInline.willChangePriority);
+        else node.style.removeProperty("will-change");
+      });
+    });
+  };
+  ceoStageMotionFrame = window.requestAnimationFrame(tick);
 }
 
 function settleCeoOpsMotion(delay = 840) {
@@ -3607,18 +5699,28 @@ function settleCeoOpsMotion(delay = 840) {
 
 function closeCeoOpsDrawer(drawerId) {
   if (!drawerId || !ceoOpsDrawers.includes(drawerId)) return;
+  ceoOpsManualOverrideUntil = Date.now() + 4000;
+  ceoOpsSwitchTarget = "";
+  if (ceoOpsSwitchTimer) {
+    window.clearTimeout(ceoOpsSwitchTimer);
+    ceoOpsSwitchTimer = null;
+  }
   const remainingDrawers = ceoOpsDrawers.filter((item) => item !== drawerId);
   const popover = document.querySelector(`[data-ceo-ops-popover="${drawerId}"]`);
   const desk = document.querySelector(".ceo-mission-desk");
   const stack = document.querySelector(".ceo-ops-stack");
 
   if (remainingDrawers.length === 0) {
+    const closeMotionDuration = 760;
+    const closeCleanupDelay = 940;
+    const previousRects = captureCeoMotionRects();
     ceoOpsMotion = "closing";
     ceoOpsEnteringDrawer = "";
     ceoOpsMotionStartedAt = 0;
     desk?.classList.add("ops-drawer-closing");
     stack?.classList.add("closing");
     popover?.classList.add("closing");
+    playCeoStageFlip(previousRects, { duration: closeMotionDuration });
     window.setTimeout(() => {
       ceoOpsDrawers = [];
       ceoOpsDrawer = "";
@@ -3626,8 +5728,8 @@ function closeCeoOpsDrawer(drawerId) {
       ceoOpsEnteringDrawer = "";
       ceoOpsMotionStartedAt = 0;
       persistCeoOpsState();
-      render();
-    }, 540);
+      render({ preserveCeoScroll: true });
+    }, closeCleanupDelay);
     return;
   }
 
@@ -3639,7 +5741,7 @@ function closeCeoOpsDrawer(drawerId) {
     ceoOpsEnteringDrawer = "";
     ceoOpsMotionStartedAt = 0;
     persistCeoOpsState();
-    render();
+    render({ preserveCeoScroll: true });
   }, 260);
 }
 
@@ -3675,10 +5777,10 @@ function renderEnterpriseMissionRail(missions = [], mission = null) {
   const items = getMissionHistoryItems(missions);
   return `
     <div class="mission-rail-card ${missionHistoryDrawerOpen ? "open" : ""}" role="button" tabindex="0" data-toggle-ceo-history-drawer aria-label="浠诲姟鍘嗗彶">
-      <button class="rail-collapse" type="button" aria-label="${missionHistoryDrawerOpen ? "鏀惰捣浠诲姟鍘嗗彶" : "灞曞紑浠诲姟鍘嗗彶"}" data-toggle-ceo-history-drawer>鈱?/button>
+      <button class="rail-collapse" type="button" aria-label="${missionHistoryDrawerOpen ? "收起任务历史" : "展开任务历史"}" data-toggle-ceo-history-drawer>›</button>
       <strong>浠诲姟鍘嗗彶</strong>
       <span class="rail-count">${escapeHtml(missions.length)}</span>
-      <button class="rail-open" type="button" data-toggle-ceo-history-drawer>鈥?/button>
+      <button class="rail-open" type="button" data-toggle-ceo-history-drawer>›</button>
     </div>
     ${renderCeoOpsRail(mission)}
     ${renderCeoOpsDrawer(mission)}
@@ -3820,7 +5922,7 @@ function renderCeoBlueprintDrawer() {
           <strong>${escapeHtml(title)}</strong>
           ${workers ? `<small>${escapeHtml(workers)}</small>` : ""}
         </div>
-        <button class="btn small" type="button" data-toggle-ceo-blueprint>${ceoBlueprintCollapsed ? "灞曞紑钃濆浘" : "鏀惰捣钃濆浘"}</button>
+        <button class="btn small" type="button" data-toggle-ceo-blueprint>${ceoBlueprintCollapsed ? "展开蓝图" : "收起蓝图"}</button>
       </div>
       ${ceoBlueprintCollapsed ? "" : renderCeoBlueprintPreview()}
     </section>
@@ -4443,28 +6545,45 @@ function buildWatchDeliverableAction(mission = {}) {
   };
 }
 
-function buildDocumentDeliverableAction(mission = {}) {
+function requestedDocumentFormatForDeliverableUi(deliverable = {}) {
+  const text = [
+    deliverable.type,
+    deliverable.title,
+    deliverable.outputFormat,
+    deliverable.ownerVisibleResult,
+  ].filter(Boolean).join(" ").toLowerCase();
+  if (/(^|[^a-z])pdf([^a-z]|$)|\.pdf/.test(text)) return "pdf";
+  if (/(^|[^a-z])md([^a-z]|$)|markdown|\.md/.test(text)) return "markdown";
+  return "";
+}
+
+function buildDocumentDeliverableAction(mission = {}, deliverable = {}) {
   const isUpdating = missionExecution?.missionId === mission.id || hasPendingLatestFollowUpStages(mission);
   const document = mission.codeArtifact?.document || {};
   const emailDelivery = mission.csArtifact?.emailDelivery || {};
   const pdfHref = missionOutputFileUrl(mission.id, document.pdfFileName || document.pdfPath || emailDelivery.attachment, document.pdfUrl || emailDelivery.attachmentUrl);
   const markdownHref = missionOutputFileUrl(mission.id, document.markdownFileName || document.markdownPath, document.markdownUrl);
   const manifestHref = missionOutputFileUrl(mission.id, document.manifestFileName || document.manifestPath, document.manifestUrl);
-  const primaryFormat = chooseDocumentPrimaryFormatUi(mission, document, { markdownHref, pdfHref });
-  const primaryHref = primaryFormat === "markdown" ? markdownHref : pdfHref || markdownHref;
-  const primaryLabel = primaryFormat === "markdown" ? "鎵撳紑 Markdown" : "鎵撳紑 PDF";
+  const requestedFormat = requestedDocumentFormatForDeliverableUi(deliverable);
+  const primaryFormat = requestedFormat || chooseDocumentPrimaryFormatUi(mission, document, { markdownHref, pdfHref });
+  const primaryHref = primaryFormat === "markdown"
+    ? markdownHref
+    : primaryFormat === "pdf"
+      ? pdfHref
+      : pdfHref || markdownHref;
+  const primaryLabel = primaryFormat === "markdown" ? "打开 Markdown" : "打开 PDF";
   const requiredStages = getDeliveryRequiredStages(mission);
   const allRequiredDone = requiredStages.every((stage) => getArtifactPhase(mission, stage) === "done");
   const ready = Boolean(primaryHref) && allRequiredDone && !isUpdating;
   const secondaryActions = [
-    ready && markdownHref && pdfHref ? `<a class="btn small" href="${escapeHtml(pdfHref)}" target="_blank" rel="noreferrer">PDF 棰勮</a>` : "",
-    ready && manifestHref ? `<button class="btn small" type="button" data-manifest-mission="${escapeHtml(mission.id)}" data-manifest-path="${escapeHtml(manifestHref)}">浜や粯娓呭崟</button>` : "",
+    ready && !requestedFormat && markdownHref && pdfHref ? `<a class="btn small" href="${escapeHtml(pdfHref)}" target="_blank" rel="noreferrer">PDF 预览</a>` : "",
+    ready && manifestHref ? `<button class="btn small" type="button" data-manifest-mission="${escapeHtml(mission.id)}" data-manifest-path="${escapeHtml(manifestHref)}">交付清单</button>` : "",
   ].filter(Boolean).join("");
   return {
     status: emailDelivery.status === "blocked" || emailDelivery.status === "failed" ? "blocked" : ready ? "ready" : isUpdating ? "updating" : "planned",
     href: ready && primaryFormat !== "markdown" ? primaryHref : "",
     primaryLabel,
-    disabledLabel: isUpdating ? "姝ｅ湪鐢熸垚" : primaryHref ? "绛夊緟楠屾敹" : "绛夊緟鐢熸垚",
+    disabledLabel: isUpdating ? "正在生成" : primaryHref ? "等待验收" : "等待生成",
     action: ready && primaryFormat === "markdown" ? `data-document-markdown-mission="${escapeHtml(mission.id)}" data-document-markdown-path="${escapeHtml(markdownHref)}"` : "",
     secondary: secondaryActions,
   };
@@ -4551,20 +6670,23 @@ function buildOwnerReplyDeliverableAction(mission = {}, deliverable = {}) {
   return {
     status: isUpdating ? "updating" : "ready",
     href: "",
-    primaryLabel: "CEO 鍥炲",
-    disabledLabel: isUpdating ? "绛夊緟 CEO / Worker 鏇存柊" : (deliverable.ownerVisibleResult || getMissionPlan(mission)?.ceoReply ? "宸叉樉绀?" : "绛夊緟鍥炲"),
+    primaryLabel: "CEO 回复",
+    disabledLabel: isUpdating ? "等待 CEO / Worker 更新" : (deliverable.ownerVisibleResult || getMissionPlan(mission)?.ceoReply ? "已显示" : "等待回复"),
     action: "",
     secondary: "",
   };
 }
 
 function buildGenericDeliverableAction(mission = {}, deliverable = {}) {
+  if (mission.codeArtifact?.document && requestedDocumentFormatForDeliverableUi(deliverable)) {
+    return buildDocumentDeliverableAction(mission, deliverable);
+  }
   const isUpdating = missionExecution?.missionId === mission.id || hasPendingLatestFollowUpStages(mission);
   return {
     status: isUpdating ? "updating" : deliverable.status || "planned",
     href: "",
-    primaryLabel: "鏌ョ湅缁撴灉",
-    disabledLabel: isUpdating ? "绛夊緟 CEO / Worker 鏇存柊" : "鏌ョ湅涓嬫柟 Worker 浜х墿",
+    primaryLabel: "查看结果",
+    disabledLabel: isUpdating ? "等待 CEO / Worker 更新" : "查看下方 Worker 产物",
     action: "",
     secondary: "",
   };
@@ -5183,22 +7305,22 @@ function renderCsArtifactCard(artifact, phase = "waiting", mission = null, stage
         ${(artifact.feedbackSignals || []).map(renderCsSignal).join("")}
       </div>
       <details class="artifact-detail" data-detail-id="${escapeHtml(mission?.id || artifact.missionId || artifact.title)}:cs">
-        <summary>灞曞紑鍙嶉鍜屽洖娴佷换鍔?/summary>
+        <summary>展开反馈和回流任务</summary>
         <div class="artifact-mini-grid">
-          <span>${bugReports.length} bug reports</span>
-          <span>${featureRequests.length} feature requests</span>
+          <span>${bugReports.length} 个 bug 报告</span>
+          <span>${featureRequests.length} 个需求请求</span>
         </div>
         <div class="ceo-rec-list compact-recs">
           <div class="blueprint-block">
-            <strong>Back To CEO</strong>
+            <strong>回流给 CEO</strong>
             ${
               recommendedMissions.length
                 ? recommendedMissions.map((item, index) => renderRecommendedMission(item, index)).join("")
-                : "<p>褰撳墠娌℃湁闇€瑕?CEO 閲嶆柊娲惧彂鐨勯珮浼樺厛绾т换鍔°€?/p>"
+                : "<p>当前没有需要 CEO 重新派发的高优先级任务。</p>"
             }
           </div>
           <div class="blueprint-block">
-            <strong>Next Actions</strong>
+            <strong>下一步动作</strong>
             <ul>${(artifact.nextActions || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>
           </div>
         </div>
@@ -5829,25 +7951,25 @@ function renderCsArtifact(artifact) {
       ${artifact.emailDelivery ? renderEmailDeliveryMini(artifact.emailDelivery, artifact.missionId) : ""}
       <div class="cs-report-grid">
         <div class="cs-report-column">
-          <strong>Bug Reports</strong>
-          ${bugReports.length ? bugReports.map(renderBugReport).join("") : '<div class="empty compact-empty">鏆傛棤寰呬慨澶嶉棶棰?/div>'}
+          <strong>Bug 报告</strong>
+          ${bugReports.length ? bugReports.map(renderBugReport).join("") : '<div class="empty compact-empty">暂无待修复问题</div>'}
         </div>
         <div class="cs-report-column">
-          <strong>Feature Requests</strong>
-          ${featureRequests.length ? featureRequests.map(renderFeatureRequest).join("") : '<div class="empty compact-empty">鏆傛棤鏂板闇€姹?/div>'}
+          <strong>需求请求</strong>
+          ${featureRequests.length ? featureRequests.map(renderFeatureRequest).join("") : '<div class="empty compact-empty">暂无新增需求</div>'}
         </div>
       </div>
       <div class="ceo-rec-list">
         <div class="blueprint-block">
-          <strong>Back To CEO</strong>
+          <strong>回流给 CEO</strong>
           ${
             recommendedMissions.length
               ? recommendedMissions.map((item, index) => renderRecommendedMission(item, index)).join("")
-              : '<p>褰撳墠娌℃湁闇€瑕?CEO 閲嶆柊娲惧彂鐨勯珮浼樺厛绾т换鍔°€?/p>'
+              : '<p>当前没有需要 CEO 重新派发的高优先级任务。</p>'
           }
         </div>
         <div class="blueprint-block">
-          <strong>Next Actions</strong>
+          <strong>下一步动作</strong>
           <ul>${(artifact.nextActions || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>
         </div>
       </div>
@@ -6267,7 +8389,7 @@ function renderKnowledge() {
     question: "",
     answer: "",
     aliases: [],
-    tags: isCustomerScope ? ["瀹㈡湇鐭ヨ瘑", knowledgeCategoryFilter ? `cs:${knowledgeCategoryFilter}` : ""].filter(Boolean) : [],
+    tags: isCustomerScope ? ["客服知识", knowledgeCategoryFilter ? `cs:${knowledgeCategoryFilter}` : ""].filter(Boolean) : [],
     content: "",
   };
   return `
@@ -6275,19 +8397,19 @@ function renderKnowledge() {
       <div class="table-panel">
         <div class="table-toolbar">
           <div>
-            <h3>鐭ヨ瘑搴撴潯</h3>
-            <p class="muted">绗竴鐗堜娇鐢ㄧ畝鍗曞叧閿瘝妫€绱紝鍚庣画鍙浛鎹㈠悜閲忔暟鎹簱</p>
+            <h3>知识库条</h3>
+            <p class="muted">沉淀客户真实问法、标准回复和人工处理经验，供 AI 客服检索和生成。</p>
           </div>
         </div>
         <div class="knowledge-scope-bar">
-          <button type="button" class="${!isCustomerScope ? "active" : ""}" data-knowledge-scope="all">鍏ㄩ儴鐭ヨ瘑</button>
-          <button type="button" class="${isCustomerScope ? "active" : ""}" data-knowledge-scope="customerService">鏅鸿兘瀹㈡湇鐭ヨ瘑搴?/button>
+          <button type="button" class="${!isCustomerScope ? "active" : ""}" data-knowledge-scope="all">全部知识</button>
+          <button type="button" class="${isCustomerScope ? "active" : ""}" data-knowledge-scope="customerService">智能客服知识库</button>
           ${isCustomerScope ? `
             <span class="knowledge-scope-divider"></span>
-            <button type="button" class="${!knowledgeCategoryFilter ? "active" : ""}" data-knowledge-category="">鍏ㄩ儴鍒嗙被</button>
+            <button type="button" class="${!knowledgeCategoryFilter ? "active" : ""}" data-knowledge-category="">全部分类</button>
             ${serviceCards.map((card) => `
               <button type="button" class="${knowledgeCategoryFilter === card.id ? "active" : ""}" data-knowledge-category="${escapeHtml(card.id)}">
-                ${escapeHtml(card.title)} 路 ${escapeHtml(card.count)}
+                ${escapeHtml(card.title)} · ${escapeHtml(card.count)}
               </button>
             `).join("")}
           ` : ""}
@@ -6300,34 +8422,34 @@ function renderKnowledge() {
       <aside class="panel">
         <div class="panel-head">
           <div>
-            <h3>${editingDoc ? "缂栬緫鐭ヨ瘑" : "鏂板鐭ヨ瘑"}</h3>
-            <p>${editingDoc ? "淇敼鍚庝細绔嬪嵆褰卞搷鍚庣画妫€绱㈠拰鑷姩鍥炲銆?" : "鐢ㄧ湡瀹炲鎴烽棶棰樻寔缁ˉ鍏?FAQ銆佽鍒欏拰浜哄伐澶勭悊缁忛獙銆?"}</p>
+            <h3>${editingDoc ? "编辑知识" : "新增知识"}</h3>
+            <p>${editingDoc ? "修改后会立即影响后续检索和自动回复。" : "用真实客户问题持续补充 FAQ、规则和人工处理经验。"}</p>
           </div>
         </div>
         <form class="form-grid" id="knowledgeForm" data-doc-id="${editingDoc ? escapeHtml(editingDoc.id) : ""}">
-          <input class="field wide" name="title" placeholder="鏍囬锛屽彲閫?" value="${escapeHtml(formDoc.title)}" />
+          <input class="field wide" name="title" placeholder="标题，可选" value="${escapeHtml(formDoc.title)}" />
           <select class="field" name="type">
             <option ${selectIf(formDoc.type, "FAQ")}>FAQ</option>
             <option ${selectIf(formDoc.type, "Policy")}>Policy</option>
             <option ${selectIf(formDoc.type, "Human Resolution")}>Human Resolution</option>
           </select>
           <select class="field" name="status">
-            <option value="active" ${selectIf(formDoc.status, "active")}>鍚敤</option>
-            <option value="inactive" ${selectIf(formDoc.status, "inactive")}>鍋滅敤</option>
+            <option value="active" ${selectIf(formDoc.status, "active")}>启用</option>
+            <option value="inactive" ${selectIf(formDoc.status, "inactive")}>停用</option>
           </select>
           <select class="field wide" name="source">
-            ${isCustomerScope ? `<option value="customer_service" ${selectIf(formDoc.source, "customer_service")}>鏅鸿兘瀹㈡湇鐭ヨ瘑搴?/option>` : ""}
-            <option value="manual" ${selectIf(formDoc.source, "manual")}>鎵嬪姩褰曞叆</option>
-            <option value="human_resolution" ${selectIf(formDoc.source, "human_resolution")}>浜哄伐娌夋穩</option>
+            ${isCustomerScope ? `<option value="customer_service" ${selectIf(formDoc.source, "customer_service")}>智能客服知识库</option>` : ""}
+            <option value="manual" ${selectIf(formDoc.source, "manual")}>手动录入</option>
+            <option value="human_resolution" ${selectIf(formDoc.source, "human_resolution")}>人工沉淀</option>
           </select>
-          <input class="field wide" name="question" placeholder="瀹㈡埛闂锛岀敤浜庣簿纭鐢?" value="${escapeHtml(formDoc.question)}" />
-          <textarea class="field wide compact" name="answer" placeholder="鏍囧噯鍥炲锛屽鎴烽棶棰樺懡涓椂浼樺厛杩斿洖">${escapeHtml(formDoc.answer)}</textarea>
-          <input class="field wide" name="aliases" placeholder="鐩镐技闂硶锛岀敤閫楀彿鍒嗛殧" value="${escapeHtml(joinList(formDoc.aliases))}" />
-          <input class="field wide" name="tags" placeholder="鏍囩锛岀敤閫楀彿鍒嗛殧" value="${escapeHtml(joinList(formDoc.tags))}" />
-          <textarea class="field wide" name="content" placeholder="琛ュ厖瑙勫垯鎴栨鏂囥€傝嫢宸插～鍐欏鎴烽棶棰樺拰鏍囧噯鍥炲锛岃繖閲屽彲鐣欑┖銆?">${escapeHtml(formDoc.content)}</textarea>
+          <input class="field wide" name="question" placeholder="客户问题，用于精准复用" value="${escapeHtml(formDoc.question)}" />
+          <textarea class="field wide compact" name="answer" placeholder="标准回复，客户问题命中时优先返回">${escapeHtml(formDoc.answer)}</textarea>
+          <input class="field wide" name="aliases" placeholder="相似问法，用逗号分隔" value="${escapeHtml(joinList(formDoc.aliases))}" />
+          <input class="field wide" name="tags" placeholder="标签，用逗号分隔" value="${escapeHtml(joinList(formDoc.tags))}" />
+          <textarea class="field wide" name="content" placeholder="补充规则或正文。若已填写客户问题和标准回复，这里可留空。">${escapeHtml(formDoc.content)}</textarea>
           <div class="form-actions wide">
-            <button class="btn primary" type="submit">${editingDoc ? "淇濆瓨淇敼" : "淇濆瓨鐭ヨ瘑鏉＄洰"}</button>
-            ${editingDoc ? '<button class="btn" type="button" id="cancelKnowledgeEdit">鍙栨秷缂栬緫</button>' : ""}
+            <button class="btn primary" type="submit">${editingDoc ? "保存修改" : "保存知识条目"}</button>
+            ${editingDoc ? '<button class="btn" type="button" id="cancelKnowledgeEdit">取消编辑</button>' : ""}
           </div>
         </form>
       </aside>
@@ -6337,20 +8459,22 @@ function renderKnowledge() {
 
 function renderDoc(doc) {
   const hasStructuredAnswer = doc.question || doc.answer;
-  const sourceLabel = doc.source === "human_resolution" ? "浜哄伐娌夋穩" : doc.source || "manual";
-  const statusLabel = doc.status === "inactive" ? "鍋滅敤" : "鍚敤";
+  const sourceLabel = doc.source === "human_resolution"
+    ? "人工沉淀"
+    : (doc.source === "customer_service_blueprint" ? "行业蓝图" : doc.source || "manual");
+  const statusLabel = doc.status === "inactive" ? "停用" : "启用";
   return `
     <div class="doc-row">
       <div>
         <strong>${escapeHtml(doc.title)}</strong>
-        <div class="row-meta">${escapeHtml(doc.type)} 路 ${escapeHtml(sourceLabel)} 路 ${escapeHtml(statusLabel)} 路 ${formatTime(doc.updatedAt)}</div>
+        <div class="row-meta">${escapeHtml(doc.type)} · ${escapeHtml(sourceLabel)} · ${escapeHtml(statusLabel)}${doc.updatedAt ? ` · ${formatTime(doc.updatedAt)}` : ""}</div>
       </div>
       <div class="doc-body">
         ${
           hasStructuredAnswer
             ? `
-              <div class="doc-detail"><span>Q</span><p>${escapeHtml(doc.question || "鏈～鍐欏鎴烽棶棰?")}</p></div>
-              <div class="doc-detail"><span>A</span><p>${escapeHtml(doc.answer || doc.content || "鏈～鍐欐爣鍑嗗洖澶?")}</p></div>
+              <div class="doc-detail"><span>Q</span><p>${escapeHtml(doc.question || "未填写客户问题")}</p></div>
+              <div class="doc-detail"><span>A</span><p>${escapeHtml(doc.answer || doc.content || "未填写标准回复")}</p></div>
               ${
                 (doc.aliases || []).length
                   ? `<div class="doc-detail"><span></span><p>${(doc.aliases || []).map(escapeHtml).join(" / ")}</p></div>`
@@ -6364,10 +8488,14 @@ function renderDoc(doc) {
         <span class="badge ${doc.status === "inactive" ? "warn" : "ok"}">${escapeHtml(statusLabel)}</span>
         ${(doc.tags || []).map((tag) => `<span class="badge">${escapeHtml(tag)}</span>`).join(" ")}
         <div class="doc-actions">
-          <button class="btn small" type="button" data-edit-doc="${escapeHtml(doc.id)}" ${busy ? "disabled" : ""}>缂栬緫</button>
-          <button class="btn small ${doc.status === "inactive" ? "primary" : "warn"}" type="button" data-toggle-doc="${escapeHtml(doc.id)}" ${busy ? "disabled" : ""}>
-            ${doc.status === "inactive" ? "鍚敤" : "鍋滅敤"}
-          </button>
+          ${doc.readOnly
+            ? '<span class="badge">只读蓝图</span>'
+            : `
+              <button class="btn small" type="button" data-edit-doc="${escapeHtml(doc.id)}" ${busy ? "disabled" : ""}>编辑</button>
+              <button class="btn small ${doc.status === "inactive" ? "primary" : "warn"}" type="button" data-toggle-doc="${escapeHtml(doc.id)}" ${busy ? "disabled" : ""}>
+                ${doc.status === "inactive" ? "启用" : "停用"}
+              </button>
+            `}
         </div>
       </div>
     </div>
@@ -6467,6 +8595,45 @@ function renderEvalCase(testCase, result) {
   `;
 }
 
+function renderIndustryDeliveryStandardPanel() {
+  const pack = getSelectedIndustryPack();
+  if (!pack) return "";
+  const modules = getIndustryPackModules(pack).slice(0, 6).map(industryLabelFromId);
+  const deliverables = getIndustryPackDeliverables(pack).map(industryLabelFromId);
+  const connectors = getIndustryPackConnectors(pack).slice(0, 8).map(industryLabelFromId);
+  const kpis = getIndustryPackKpis(pack).slice(0, 8).map(industryLabelFromId);
+  return `
+    <section class="industry-delivery-standard">
+      <div class="industry-delivery-head">
+        <div>
+          <span class="badge ok">${escapeHtml(getIndustryPackDisplayName(pack))}</span>
+          <h4>${escapeHtml(getIndustryPackChineseName(pack) || getIndustryPackDisplayName(pack))}</h4>
+          <p>${escapeHtml(getIndustryPackValuePromise(pack) || getIndustryPackPositioning(pack))}</p>
+        </div>
+        <button class="btn small" type="button" data-tab-jump="settings" data-settings-section-jump="industry">查看开通版本</button>
+      </div>
+      <div class="industry-delivery-grid">
+        <article>
+          <strong>交付包</strong>
+          <div>${deliverables.map((item) => `<span>${escapeHtml(item)}</span>`).join("") || "<em>由 CEO 按任务生成</em>"}</div>
+        </article>
+        <article>
+          <strong>默认模块</strong>
+          <div>${modules.map((item) => `<span>${escapeHtml(item)}</span>`).join("") || "<em>暂无默认模块</em>"}</div>
+        </article>
+        <article>
+          <strong>关键连接器</strong>
+          <div>${connectors.map((item) => `<span>${escapeHtml(item)}</span>`).join("") || "<em>按客户授权接入</em>"}</div>
+        </article>
+        <article>
+          <strong>老板指标</strong>
+          <div>${kpis.map((item) => `<span>${escapeHtml(item)}</span>`).join("") || "<em>按任务生成指标</em>"}</div>
+        </article>
+      </div>
+    </section>
+  `;
+}
+
 function renderDeliveries() {
   const missions = state.missions || [];
   const deliverableMissions = missions.filter((mission) => (
@@ -6481,16 +8648,17 @@ function renderDeliveries() {
       <div class="table-panel">
         <div class="table-toolbar">
           <div>
-            <h3>浜や粯浜х墿</h3>
-            <p class="muted">瀹㈡埛涓嶉渶瑕佽繘鏂囦欢澶癸紝鎵€鏈夋湰鍦伴瑙堛€佸叕缃戝彂甯冭鍒掋€佸悗鍙板叆鍙ｉ兘鍦ㄨ繖閲屾煡鏀?/p>
+            <h3>交付产物</h3>
+            <p class="muted">客户不需要进文件夹，所有本地预览、公网发布计划、后台入口都在这里查收。</p>
           </div>
           <span class="badge">${deliverableMissions.length} assets</span>
         </div>
+        ${renderIndustryDeliveryStandardPanel()}
         <div class="delivery-list paged-rows" data-scroll-key="deliveries:list">
           ${
             deliverableMissions.length
               ? deliveryPager.items.map(renderDeliveryItem).join("")
-              : '<div class="empty compact-empty">杩樻病鏈夊彲浜や粯搴旂敤銆傚厛璁?Code Agent 鐢熸垚 index.html銆?/div>'
+              : '<div class="empty compact-empty">当前账号暂无交付物。完成任务后，文档、应用、发布计划和后台入口会显示在这里。</div>'
           }
         </div>
         ${renderPagination("deliveries", deliveryPager)}
@@ -6498,12 +8666,12 @@ function renderDeliveries() {
       <aside class="panel">
         <div class="panel-head">
           <div>
-            <h3>閮ㄧ讲宸ュ叿鏃ュ織</h3>
-            <p>閮ㄧ讲銆侀€氱煡銆佸彂閭欢浠ュ悗閮戒細鍐欏叆 toolRuns锛屾柟渚?CEO/CS Agent 缁х画璺熻繘銆?/p>
+            <h3>部署工具日志</h3>
+            <p>部署、通知、发邮件以后都会写入 toolRuns，方便 CEO/CS Agent 继续跟进。</p>
           </div>
         </div>
         <div class="tool-run-list" data-scroll-key="deliveries:tool-runs">
-          ${toolRuns.length ? toolRuns.map(renderToolRunCompact).join("") : '<div class="empty compact-empty">鏆傛棤閮ㄧ讲宸ュ叿杩愯</div>'}
+          ${toolRuns.length ? toolRuns.map(renderToolRunCompact).join("") : '<div class="empty compact-empty">暂无部署工具运行记录</div>'}
         </div>
       </aside>
     </section>
@@ -6907,7 +9075,7 @@ function getWatchConsoleMetrics(watch = null) {
     active,
     high,
     attention: high + medium,
-    coverage: sourceCount ? `${Math.round((connectedCount / sourceCount) * 100)}%` : "寰呴厤缃?",
+    coverage: sourceCount ? `${Math.round((connectedCount / sourceCount) * 100)}%` : "待配置",
     sourceHealth: sourceCount ? `${connectedCount}/${sourceCount}` : "0/0",
     items,
     run,
@@ -6922,25 +9090,25 @@ function renderEnterpriseWatchBoard(watch = {}) {
     <section class="watch-board">
       <div class="watch-board-head">
         <div>
-          <h2>Good morning, Founder</h2>
-          <p>${escapeHtml(watch.goal || watch.watchRule || "Here are the latest long-running watch mission results configured by the CEO.")}</p>
+          <h2>早上好，创始人</h2>
+          <p>${escapeHtml(watch.goal || watch.watchRule || "这是 CEO 配置的长期监控任务最新结果。")}</p>
         </div>
         <div class="watch-board-actions">
           <button class="date-chip" type="button" data-run-watch="${escapeHtml(watch.id)}">${escapeHtml(formatTime(nextRunAt || new Date().toISOString()).split(" ")[0] || "-")}</button>
-          <button class="btn small" type="button" data-run-watch="${escapeHtml(watch.id)}" ${busy || watch.status === "paused" ? "disabled" : ""}>Refresh data</button>
+          <button class="btn small" type="button" data-run-watch="${escapeHtml(watch.id)}" ${busy || watch.status === "paused" ? "disabled" : ""}>刷新数据</button>
         </div>
       </div>
       <div class="watch-kpi-row">
-        ${renderWatchKpiCard("Watch missions", metrics.active, `Running ${metrics.active}`)}
-        ${renderWatchKpiCard("Critical risks", metrics.high, "From the latest scan", "danger")}
-        ${renderWatchKpiCard("Needs attention", metrics.attention, "High and medium risk total", "warn")}
-        ${renderWatchKpiCard("Data coverage", metrics.coverage, "Based on connected data sources", "ok")}
-        ${renderWatchKpiCard("Source health", metrics.sourceHealth, "Connection status", "ok")}
+        ${renderWatchKpiCard("监控任务", metrics.active, `运行中 ${metrics.active}`)}
+        ${renderWatchKpiCard("高风险", metrics.high, "来自最近一次扫描", "danger")}
+        ${renderWatchKpiCard("待关注", metrics.attention, "高风险与中风险合计", "warn")}
+        ${renderWatchKpiCard("数据覆盖率", metrics.coverage, "基于已连接数据源", "ok")}
+        ${renderWatchKpiCard("数据源健康度", metrics.sourceHealth, "连接状态", "ok")}
       </div>
       ${renderWatchRiskTable(watch, metrics)}
       <div class="watch-analytics-grid">
-        ${renderWatchTrendPanel(watch, "Output trend", "outputCount", "blue")}
-        ${renderWatchTrendPanel(watch, "Scan trend", "scannedCount", "green")}
+        ${renderWatchTrendPanel(watch, "输出趋势", "outputCount", "blue")}
+        ${renderWatchTrendPanel(watch, "扫描趋势", "scannedCount", "green")}
         ${renderWatchSourceHealthPanel()}
       </div>
       ${renderWatchAgentOverview(watch)}
@@ -6963,12 +9131,12 @@ function renderWatchRiskTable(watch = {}, metrics = {}) {
   return `
     <article class="watch-risk-card">
       <div class="subcard-head">
-        <h3>鑰佹澘涓€灞忛闄╂竻鍗?<span>(Top ${escapeHtml(watch.outputLimit || 5)})</span></h3>
-        <button class="ghost-link" type="button" data-open-watch-signals="${escapeHtml(watch.id)}">鏌ョ湅鍏ㄩ儴淇″彿 鈫?/button>
+        <h3>老板一屏风险清单 <span>(Top ${escapeHtml(watch.outputLimit || 5)})</span></h3>
+        <button class="ghost-link" type="button" data-open-watch-signals="${escapeHtml(watch.id)}">查看全部信号 →</button>
       </div>
       <div class="risk-table">
         <div class="risk-row risk-head">
-          <span>浼樺厛绾?/span><span>椋庨櫓淇″彿</span><span>褰卞搷瀹㈡埛 / 搴楅摵</span><span>鎸囨爣鍙樺寲</span><span>瓒嬪娍</span><span>棣栨鍙戠幇</span><span>鐘舵€?/span>
+          <span>优先级</span><span>风险信号</span><span>影响对象</span><span>指标变化</span><span>趋势</span><span>首次发现</span><span>状态</span>
         </div>
         ${items.length ? items.slice(0, Number(watch.outputLimit || 5)).map((item, index) => `
           <div class="risk-row">
@@ -6978,9 +9146,9 @@ function renderWatchRiskTable(watch = {}, metrics = {}) {
             <span><strong>${escapeHtml(item.metricChange || item.evidence || "-")}</strong></span>
             <span>${renderMiniTrend(index, item.severity)}</span>
             <span>${escapeHtml(formatTime(item.detectedAt || metrics.run?.startedAt || watch.lastRunAt || ""))}</span>
-            <span>${renderEnterpriseStatus(item.severity || "normal", item.severity === "high" ? "楂橀闄?" : item.severity === "medium" ? "涓闄?" : "浣庨闄?")}</span>
+            <span>${renderEnterpriseStatus(item.severity || "normal", item.severity === "high" ? "高风险" : item.severity === "medium" ? "中风险" : "低风险")}</span>
           </div>
-        `).join("") : '<div class="enterprise-empty-state compact"><strong>鏆傛棤椋庨櫓淇″彿</strong><p>鏈€杩戜竴娆℃壂鎻忔病鏈夊懡涓渶瑕佽€佹澘澶勭悊鐨勫紓甯搞€?/p></div>'}
+        `).join("") : '<div class="enterprise-empty-state compact"><strong>暂无风险信号</strong><p>最近一次扫描没有命中需要老板处理的异常。</p></div>'}
       </div>
     </article>
   `;
@@ -7070,17 +9238,17 @@ function renderWatchSourceHealthPanel() {
   return `
     <article class="watch-chart-card source-health-card">
       <div class="subcard-head">
-        <h3>鏁版嵁婧愬仴搴?/h3>
-        <span class="soft-pill green">${sources.length ? "宸茶鍙栭厤缃?" : "寰呴厤缃?"}</span>
+        <h3>数据源健康度</h3>
+        <span class="soft-pill green">${sources.length ? "已读取配置" : "待配置"}</span>
       </div>
       <div class="source-health-list">
         ${sources.length ? sources.slice(0, 5).map((source) => `
           <div>
             <span class="source-logo source-${escapeHtml(String(source.type || "generic").toLowerCase())}"></span>
-            <strong>${escapeHtml(source.name || source.type || "Data Source")}</strong>
+            <strong>${escapeHtml(source.name || source.type || "数据源")}</strong>
             ${renderEnterpriseStatus(source.status || "unknown")}
           </div>
-        `).join("") : '<div class="enterprise-empty-state compact"><strong>娌℃湁鏁版嵁婧?/strong><p>璇峰湪闆嗘垚涓績杩炴帴鎶栭煶銆侀偖绠便€佽〃鏍兼垨 CRM銆?/p></div>'}
+        `).join("") : '<div class="enterprise-empty-state compact"><strong>没有数据源</strong><p>请在集成中心连接抖音、邮箱、表格或 CRM。</p></div>'}
       </div>
     </article>
   `;
@@ -7116,6 +9284,63 @@ function renderWatchAgentOverview(watch = {}) {
 }
 
 function renderWatchCommandConsole(selected, watchPager, watchRuns = []) {
+  {
+    const _run = selected ? getLatestWatchRun(selected.id) : null;
+    const _report = _run?.report || {};
+    const _blockers = selected
+      ? [
+          ...((state.dataSources || []).length ? [] : ["尚未连接数据源"]),
+          ...(getWatchLatestFailure(_run) ? [getWatchLatestFailure(_run)] : []),
+        ]
+      : ["暂无监控任务"];
+    return `
+      <section class="command-console-card">
+        <div class="console-head">
+          <h3>任务控制台</h3>
+          <span>实时</span>
+        </div>
+        <article class="console-message">
+          <div><strong>CEO 回复</strong><time>${escapeHtml(formatTime(_run?.startedAt || selected?.createdAt || ""))}</time></div>
+          <p>${escapeHtml(_report.summary || selected?.goal || "还没有可展示的监控任务。请在 CEO 工作台用一句话创建。")}</p>
+          ${selected ? `<button class="ghost-link" type="button" data-tab-jump="ceo">查看完整蓝图 →</button>` : ""}
+        </article>
+        <article class="console-section">
+          <h4>下一步动作</h4>
+          <div class="console-action-list">
+            ${(_report.nextActions || []).slice(0, 4).map((item, index) => `<span><i>${escapeHtml(index + 1)}</i>${escapeHtml(item)}</span>`).join("") || '<span><i>1</i>等待下一次扫描生成行动项</span>'}
+          </div>
+        </article>
+        <article class="console-section">
+          <h4>配置检查</h4>
+          <div class="config-check-list">
+            ${_blockers.length ? _blockers.slice(0, 4).map((item) => `<span class="warn"><strong>${escapeHtml(item)}</strong><button class="btn small" type="button" data-tab-jump="integrations">去配置</button></span>`).join("") : `<span class="ok"><strong>全部正常</strong>${renderEnterpriseStatus("ready", "正常")}</span>`}
+          </div>
+        </article>
+        <article class="console-section">
+          <h4>交付资产</h4>
+          <div class="asset-action-list">
+            ${selected ? `
+              <button type="button" data-export-watch-html="${escapeHtml(selected.id)}"><span class="asset-icon report"></span><strong>打开报告</strong><small>查看今日风险报告</small></button>
+              <button type="button" data-export-watch="${escapeHtml(selected.id)}"><span class="asset-icon csv"></span><strong>结构化数据</strong><small>查看扫描结果与信号</small></button>
+              <button type="button" data-copy-watch="${escapeHtml(selected.id)}"><span class="asset-icon mail"></span><strong>复制简报</strong><small>发送给员工或客户</small></button>
+            ` : '<div class="enterprise-empty-state compact"><strong>暂无资产</strong><p>创建监控任务后会显示。</p></div>'}
+          </div>
+        </article>
+        <article class="console-section compact-watch-list">
+          <h4>监控任务</h4>
+          <div class="compact-watch-rows" data-scroll-key="watch:list">
+            ${watchPager.items.length ? watchPager.items.map((watch) => `
+              <button class="${selected?.id === watch.id ? "active" : ""}" type="button" data-select-watch="${escapeHtml(watch.id)}">
+                <strong>${escapeHtml(truncateText(watch.title || "Watch Mission", 20))}</strong>
+                <small>${escapeHtml(formatWatchCadenceText(watch.cadence))}</small>
+              </button>
+            `).join("") : '<em>暂无监控任务</em>'}
+          </div>
+          ${renderPagination("watch", watchPager)}
+        </article>
+      </section>
+    `;
+  }
   const run = selected ? getLatestWatchRun(selected.id) : null;
   const report = run?.report || {};
   const blockers = selected ? [
@@ -7131,7 +9356,7 @@ function renderWatchCommandConsole(selected, watchPager, watchRuns = []) {
       <article class="console-message">
         <div><strong>CEO 鍥炲</strong><time>${escapeHtml(formatTime(run?.startedAt || selected?.createdAt || ""))}</time></div>
         <p>${escapeHtml(report.summary || selected?.goal || "杩樻病鏈夊彲灞曠ず鐨勭洃鎺т换鍔°€傝鍦?CEO 宸ヤ綔鍙扮敤涓€鍙ヨ瘽鍒涘缓銆?")}</p>
-        ${selected ? `<button class="ghost-link" type="button" data-tab-jump="ceo">鏌ョ湅瀹屾暣鍥炲浘 鈫?/button>` : ""}
+        ${selected ? `<button class="ghost-link" type="button" data-tab-jump="ceo">查看完整回图 →</button>` : ""}
       </article>
       <article class="console-section">
         <h4>Next Actions</h4>
@@ -7171,7 +9396,71 @@ function renderWatchCommandConsole(selected, watchPager, watchRuns = []) {
   `;
 }
 
+function renderIndustryWatchBlueprintPanel() {
+  const blueprint = getIndustryWatchBlueprint();
+  if (!blueprint) return "";
+  const templates = getIndustryWatchTemplates();
+  const sources = getIndustryWatchSources();
+  const fields = getIndustryOwnerReportFields();
+  return `
+    <section class="industry-watch-blueprint">
+      <div class="industry-watch-head">
+        <span class="badge ok">${escapeHtml(getSelectedIndustryPack()?.editionName || "Industry Blueprint")}</span>
+        <h3>${escapeHtml(getIndustryWatchBlueprintTitle())}</h3>
+        <p>${escapeHtml(blueprint.summary || "把行业关键数据整理成老板每天能执行的一屏清单。")}</p>
+      </div>
+      <div class="industry-template-grid">
+        ${templates.map((template) => `
+          <button class="industry-template-card" type="button" data-use-watch-template="${escapeHtml(template.id)}">
+            <strong>${escapeHtml(template.title)}</strong>
+            <span>${escapeHtml(template.cadence || "按需")}</span>
+            <small>${escapeHtml(template.output || "异常、负责人和建议动作")}</small>
+          </button>
+        `).join("") || '<em>当前行业还没有预设模板</em>'}
+      </div>
+      <div class="industry-watch-meta">
+        <article>
+          <h4>需要连接的数据</h4>
+          <div class="industry-source-list">
+            ${sources.map((source) => `
+              <span>
+                <strong>${escapeHtml(source.label)}</strong>
+                <small>${escapeHtml(source.owner || "负责人")} · ${source.status === "needs_config" ? "需配置" : escapeHtml(source.status || "待确认")}</small>
+              </span>
+            `).join("") || "<em>暂无数据源边界</em>"}
+          </div>
+        </article>
+        <article>
+          <h4>老板看到的字段</h4>
+          <div class="industry-field-list">
+            ${fields.map((field) => `<span>${escapeHtml(field)}</span>`).join("") || "<em>由 CEO 根据任务生成</em>"}
+          </div>
+        </article>
+      </div>
+    </section>
+  `;
+}
+
 function renderWatchEmptyDashboard() {
+  {
+    const blueprintPanel = renderIndustryWatchBlueprintPanel();
+    return `
+      <div class="watch-empty-dashboard">
+        <span class="badge warn">需要 CEO 创建</span>
+        <h3>还没有长期监控任务</h3>
+        <p>不要在这里手动堆配置。选择一个行业蓝图模板后，我会把它填成自然语言需求，仍然交给 CEO 生成 Mission Plan。</p>
+        ${blueprintPanel || `
+          <div class="watch-example-grid">
+            <span>盯什么：客户流失风险</span>
+            <span>数据源：集成中心配置的数据源</span>
+            <span>频率：每天 08:00</span>
+            <span>输出：最多 5 条</span>
+          </div>
+        `}
+        <button class="btn primary" type="button" data-tab-jump="ceo">去 CEO 工作台创建</button>
+      </div>
+    `;
+  }
   return `
     <div class="watch-empty-dashboard">
       <span class="badge warn">CEO required</span>
@@ -7191,7 +9480,7 @@ function renderWatchEmptyDashboard() {
 function getCustomerServiceStores() {
   const service = state?.customerService || {};
   if (Array.isArray(service.stores) && service.stores.length) {
-    return service.stores.map((store) => ({
+    return service.stores.map((store) => normalizeCustomerServiceStoreForDisplay({
       ...store,
       online: store.online !== false,
       aiMode: store.aiMode || (store.aiOn === false ? "off" : "auto"),
@@ -7199,19 +9488,34 @@ function getCustomerServiceStores() {
       conversations: Number(store.conversations || 0),
     }));
   }
-  const baseStores = [
-    { id: "douyin_orchid", platform: "douyin", platformName: "Douyin Store", name: "Lamboo Flagship", online: true, aiOn: true, conversations: 218 },
-    { id: "taobao_lanbo", platform: "taobao", platformName: "Taobao Store", name: "Lamboo Digital", online: true, aiOn: true, conversations: 156 },
-    { id: "jd_official", platform: "jd", platformName: "JD Store", name: "Lamboo Official", online: true, aiOn: true, conversations: 98 },
-    { id: "wechat_life", platform: "wechat", platformName: "WeChat Store", name: "Lamboo Life", online: false, aiOn: false, conversations: 72 },
-    { id: "pdd_select", platform: "pdd", platformName: "PDD Store", name: "Lamboo Select", online: true, aiOn: true, conversations: 134 },
-    { id: "kuaishou_best", platform: "kuaishou", platformName: "Kuaishou Store", name: "Lamboo Best", online: false, aiOn: false, conversations: 61 },
-  ];
-  return baseStores.map((store) => ({
+  const blueprintStores = getCommerceCustomerServiceBlueprint()?.stores;
+  const baseStores = Array.isArray(blueprintStores) && blueprintStores.length
+    ? blueprintStores
+    : [
+        { id: "douyin_orchid", platform: "douyin", platformName: "抖音小店", name: "兰博旗舰店", online: true, aiOn: true, conversations: 218 },
+        { id: "taobao_lanbo", platform: "taobao", platformName: "淘宝店铺", name: "兰博数码", online: true, aiOn: true, conversations: 156 },
+        { id: "jd_official", platform: "jd", platformName: "京东店铺", name: "兰博官方店", online: true, aiOn: true, conversations: 98 },
+        { id: "wechat_life", platform: "wechat", platformName: "企业微信 / 微信客服", name: "Lamboo 企微客服", online: false, aiOn: false, conversations: 72 },
+        { id: "pdd_select", platform: "pdd", platformName: "拼多多店铺", name: "兰博优选", online: true, aiOn: true, conversations: 134 },
+        { id: "kuaishou_best", platform: "kuaishou", platformName: "快手小店", name: "兰博优品", online: false, aiOn: false, conversations: 61 },
+      ];
+  return baseStores.map((store) => normalizeCustomerServiceStoreForDisplay({
     ...store,
-    aiMode: store.aiOn ? "auto" : "off",
+    online: store.online !== false,
+    aiMode: store.aiMode || (store.aiOn ? "auto" : "off"),
     aiOn: Object.prototype.hasOwnProperty.call(customerStoreAiOverrides, store.id) ? Boolean(customerStoreAiOverrides[store.id]) : store.aiOn,
+    conversations: Number(store.conversations || 0),
   }));
+}
+
+function normalizeCustomerServiceStoreForDisplay(store = {}) {
+  const platform = String(store.platform || "").trim().toLowerCase();
+  const name = cleanDisplayText(store.name || "").trim();
+  return {
+    ...store,
+    name: name || "未命名店铺",
+    platformName: customerServicePlatformLabel(platform),
+  };
 }
 
 function customerServiceKnowledgeCategoryId(doc = {}) {
@@ -7224,39 +9528,217 @@ function isCustomerServiceKnowledgeDoc(doc = {}) {
   return doc.source === "customer_service" || (doc.tags || []).some((tag) => String(tag || "").startsWith("cs:"));
 }
 
+function getCustomerServiceBlueprintKnowledgeDocs(categoryId = "") {
+  const articles = getCommerceCustomerServiceBlueprint()?.knowledgeArticles || [];
+  return articles
+    .filter((article) => !categoryId || article.categoryId === categoryId)
+    .map((article) => ({
+      id: `blueprint_${article.id}`,
+      title: article.title,
+      type: "Policy",
+      status: "active",
+      source: "customer_service_blueprint",
+      categoryId: article.categoryId,
+      question: article.question,
+      answer: article.answer,
+      aliases: article.sampleQuestions || [],
+      tags: article.tags || ["客服知识", `cs:${article.categoryId}`],
+      content: article.riskRule || "",
+      updatedAt: "",
+      readOnly: true,
+    }));
+}
+
 function getCustomerServiceKnowledgeDocs(categoryId = "") {
-  return (state?.knowledgeDocuments || [])
+  const realDocs = (state?.knowledgeDocuments || [])
     .filter(isCustomerServiceKnowledgeDoc)
     .filter((doc) => !categoryId || customerServiceKnowledgeCategoryId(doc) === categoryId);
+  const realCategoryIds = new Set(realDocs.map((doc) => customerServiceKnowledgeCategoryId(doc)).filter(Boolean));
+  const blueprintDocs = getCustomerServiceBlueprintKnowledgeDocs(categoryId)
+    .filter((doc) => !realCategoryIds.has(doc.categoryId));
+  return [...realDocs, ...blueprintDocs];
 }
 
 function getCustomerKnowledgeCards() {
   const serviceCards = state?.customerService?.knowledgeCategories;
-  if (Array.isArray(serviceCards) && serviceCards.length) {
-    return serviceCards.map((card) => {
+  const blueprintCards = getCommerceCustomerServiceBlueprint()?.knowledgeCategories;
+  const sourceCards = Array.isArray(serviceCards) && serviceCards.length
+    ? serviceCards
+    : (Array.isArray(blueprintCards) && blueprintCards.length ? blueprintCards : null);
+  if (Array.isArray(sourceCards) && sourceCards.length) {
+    return sourceCards.map((card) => {
       const docs = getCustomerServiceKnowledgeDocs(card.id).filter((doc) => doc.status !== "inactive");
-      const examples = docs.slice(0, 3).map((doc) => doc.title || doc.question).filter(Boolean);
+      const blueprintArticle = (getCommerceCustomerServiceBlueprint()?.knowledgeArticles || [])
+        .find((article) => article.categoryId === card.id);
+      const examples = docs.length
+        ? docs.slice(0, 3).map((doc) => doc.title || doc.question).filter(Boolean)
+        : (blueprintArticle?.sampleQuestions || []);
       const detail = docs.length
         ? docs.slice(0, 2).map((doc) => doc.answer || doc.content || doc.question).filter(Boolean).join(" / ")
-        : card.detail;
-      return { ...card, count: docs.length, examples, detail };
+        : (blueprintArticle?.answer || card.detail);
+      return { ...card, count: docs.length || card.count || 0, examples, detail, blueprintArticle };
     });
   }
   return [
-    { id: "orders", icon: "order", title: "涓嬪崟鍜ㄨ", count: 128, detail: "浠锋牸銆佸簱瀛樸€佽鏍笺€佷笅鍗曡矾寰勫拰鏀粯璇存槑銆?" },
-    { id: "afterSale", icon: "service", title: "鍞悗闂", count: 156, detail: "鎹㈣揣銆佺淮淇€佽ˉ鍙戙€佸彂绁ㄥ拰鍞悗宸ュ崟澶勭悊瑙勫垯銆?" },
-    { id: "logistics", icon: "truck", title: "鐗╂祦闂", count: 98, detail: "鍙戣揣鏃舵晥銆佽繍鍗曞彿銆佺鏀跺紓甯稿拰鐗╂祦鏀瑰潃銆?" },
-    { id: "product", icon: "product", title: "浜у搧鍜ㄨ", count: 210, detail: "鍟嗗搧鍙傛暟銆侀€傞厤鍦烘櫙銆佸瑁呭樊寮傚拰鎺ㄨ崘璇濇湳銆?" },
-    { id: "refund", icon: "refund", title: "閫€娆鹃€€璐?", count: 134, detail: "涓冨ぉ鏃犵悊鐢便€侀€€璐у湴鍧€銆侀€€娆炬椂鏁堝拰鍑瘉瑕佹眰銆?" },
-    { id: "coupon", icon: "gift", title: "浼樻儬娲诲姩", count: 86, detail: "浼樻儬鍒搞€佹弧鍑忋€佷細鍛樼Н鍒嗗拰鐩存挱闂存椿鍔ㄨ鍒欍€?" },
+    { id: "orders", icon: "order", title: "下单咨询", count: 128, detail: "价格、库存、规格、下单路径和支付说明。" },
+    { id: "afterSale", icon: "service", title: "售后问题", count: 156, detail: "换货、维修、补发、发票和售后工单处理规则。" },
+    { id: "logistics", icon: "truck", title: "物流问题", count: 98, detail: "发货时效、运单号、签收异常和物流改址。" },
+    { id: "product", icon: "product", title: "产品咨询", count: 210, detail: "商品参数、适配场景、套装差异和推荐话术。" },
+    { id: "refund", icon: "refund", title: "退款退货", count: 134, detail: "七天无理由、退货地址、退款时效和凭证要求。" },
+    { id: "coupon", icon: "gift", title: "优惠活动", count: 86, detail: "优惠券、满减、会员积分和直播间活动规则。" },
   ];
 }
 
-function getCustomerServiceConversation(storeId) {
+function setActiveCustomerServiceConversationId(conversationId = "") {
+  activeCustomerServiceConversationId = String(conversationId || "");
+  if (activeCustomerServiceConversationId) {
+    localStorage.setItem("activeCustomerServiceConversationId", activeCustomerServiceConversationId);
+  } else {
+    localStorage.removeItem("activeCustomerServiceConversationId");
+  }
+}
+
+function isRealCustomerServiceConversation(conversation = {}) {
+  const service = state?.customerService || {};
+  const conversationId = String(conversation.id || "");
+  const messages = Array.isArray(service.messages) ? service.messages : [];
+  const conversationMessages = messages.filter((message) => String(message.conversationId || "") === conversationId);
+  const isSystemOnlyWecomEvent = (message = {}) => (
+    /\bkf_account_auth_change\b/i.test(String(message.text || message.content || ""))
+  );
+  const haystack = [
+    conversation.id,
+    conversation.customerName,
+    conversation.externalConversationId,
+    conversation.channel,
+    conversation.source,
+  ].map((value) => String(value || "").toLowerCase()).join(" ");
+  if (
+    conversation.demo === true
+    || conversation.mock === true
+    || conversation.sample === true
+    || conversation.seed === true
+    || /(^|[_\s:-])(demo|mock|sample|seed|debug)([_\s:-]|$)/i.test(haystack)
+    || /production_core|history_preserve|manual_dup|cs_regression|webhook_thread_regression|dy_thread_ui|ui_ascii|ui_pass/i.test(haystack)
+    || /^cs_conv_(douyin_orchid|taobao_lanbo|jd_official|wechat_life|pdd_select|kuaishou_best)$/i.test(conversationId)
+  ) {
+    return false;
+  }
+
+  const hasOfficialCustomerMessage = conversationMessages.some((message) => {
+    const source = String(message.source || "");
+    if (isSystemOnlyWecomEvent(message)) return false;
+    return /(wecom|wechat).*sync_msg|wechat_customer_sync_msg|customer_sync_msg|official.*sync/i.test(source)
+      || /(wecom|wechat|official|platform|customer)_?callback/i.test(source);
+  });
+  if (hasOfficialCustomerMessage) return true;
+
+  const hasVerifiedWebhookMessage = conversationMessages.some((message) => (
+    /(callback|webhook|sync_msg)/i.test(String(message.source || ""))
+    && !isSystemOnlyWecomEvent(message)
+    && !/(regression|debug|demo|mock|sample|seed)/i.test(String(conversation.externalConversationId || ""))
+    && !containsMojibakeText(message.text || message.content || "")
+  ));
+  return hasVerifiedWebhookMessage;
+}
+
+function getCustomerServiceConversationsForStore(storeId) {
   const conversations = state?.customerService?.conversations || [];
-  return conversations.find((conversation) => conversation.storeId === storeId && conversation.status !== "closed")
-    || conversations.find((conversation) => conversation.storeId === storeId)
+  return conversations
+    .filter((conversation) => conversation.storeId === storeId && isRealCustomerServiceConversation(conversation))
+    .sort((a, b) => String(b.updatedAt || b.createdAt || "").localeCompare(String(a.updatedAt || a.createdAt || "")));
+}
+
+function getCustomerServiceConversation(storeId) {
+  const conversations = getCustomerServiceConversationsForStore(storeId);
+  const active = conversations.find((conversation) => (
+    conversation.id === activeCustomerServiceConversationId && conversation.status !== "closed"
+  ));
+  if (active) return active;
+  const fallback = conversations.find((conversation) => conversation.status !== "closed")
+    || conversations[0]
     || null;
+  if (fallback && activeCustomerServiceConversationId !== fallback.id) {
+    setActiveCustomerServiceConversationId(fallback.id);
+  }
+  if (!fallback && activeCustomerServiceConversationId) {
+    setActiveCustomerServiceConversationId("");
+  }
+  return fallback;
+}
+
+function isTechnicalCustomerIdentifier(value = "") {
+  const text = String(value || "").trim();
+  if (!text) return true;
+  if (containsMojibakeText(text)) return true;
+  if (/^(external|internal|customer|user|openid|unionid|wxid|kf|cs|debug|regression|test)[\w:.-]*$/i.test(text)) return true;
+  return /^[a-z0-9]+(?:[_:-][a-z0-9]+){1,}$/i.test(text) && !/[^\x00-\x7F]/.test(text);
+}
+
+function customerServicePlatformCustomerLabel(store = {}, conversation = {}) {
+  const platform = String(store.platform || conversation.platform || "").toLowerCase();
+  return {
+    wechat: "企微客户",
+    douyin: "抖音客户",
+    taobao: "淘宝客户",
+    jd: "京东客户",
+    pdd: "拼多多客户",
+    kuaishou: "快手客户",
+  }[platform] || "客户会话";
+}
+
+function isGenericCustomerServiceName(name = "", store = {}, conversation = {}) {
+  const raw = String(name || "").trim();
+  if (!raw) return true;
+  const base = customerServicePlatformCustomerLabel(store, conversation);
+  return raw === base
+    || /^(企微|微信|抖音|淘宝|京东|拼多多|快手)?客户(?:会话)?(?:\s*\d+)?$/i.test(raw);
+}
+
+function formatCustomerServiceConversationName(conversation = {}, store = {}, options = {}) {
+  const rawName = String(conversation.customerName || "").trim();
+  if (rawName && !isTechnicalCustomerIdentifier(rawName) && !isGenericCustomerServiceName(rawName, store, conversation)) return rawName;
+  const base = customerServicePlatformCustomerLabel(store, conversation);
+  if (options.withIndex && Number.isFinite(options.index)) {
+    return `${base} ${String(options.index + 1).padStart(2, "0")}`;
+  }
+  return base;
+}
+
+function customerServiceConversationAvatarLabel(conversation = {}, store = {}, options = {}) {
+  const displayName = formatCustomerServiceConversationName(conversation, store, options);
+  const index = Number.isFinite(options.index) ? options.index : -1;
+  if (index >= 0 && isGenericCustomerServiceName(conversation.customerName, store, conversation)) {
+    return String(index + 1).padStart(2, "0");
+  }
+  return displayName.slice(0, 2) || "客";
+}
+
+function customerServiceConversationAvatarTone(conversation = {}, index = 0) {
+  const seed = String(conversation.externalConversationId || conversation.id || index);
+  let hash = 0;
+  for (const char of seed) hash = (hash * 31 + char.charCodeAt(0)) % 997;
+  return `tone-${hash % 6}`;
+}
+
+function renderCustomerServiceCustomerAvatar(conversation = {}, store = {}, options = {}) {
+  const avatarUrl = String(conversation.customerAvatar || conversation.avatar || conversation.customerProfile?.avatar || "").trim();
+  const avatarLabel = customerServiceConversationAvatarLabel(conversation, store, options);
+  const avatarTone = customerServiceConversationAvatarTone(conversation, Number.isFinite(options.index) ? options.index : 0);
+  if (avatarUrl) {
+    return `<span class="cs-conversation-avatar image"><img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(formatCustomerServiceConversationName(conversation, store, options))}" loading="lazy" referrerpolicy="no-referrer" /></span>`;
+  }
+  return `<span class="cs-conversation-avatar ${escapeHtml(avatarTone)}">${escapeHtml(avatarLabel)}</span>`;
+}
+
+function renderCustomerServiceMessageAvatar(conversation = {}, store = {}, options = {}) {
+  const avatarUrl = String(conversation.customerAvatar || conversation.avatar || conversation.customerProfile?.avatar || "").trim();
+  const avatarLabel = customerServiceConversationAvatarLabel(conversation, store, options);
+  const avatarTone = customerServiceConversationAvatarTone(conversation, Number.isFinite(options.index) ? options.index : 0);
+  if (avatarUrl) {
+    return `<span class="cs-avatar image"><img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(formatCustomerServiceConversationName(conversation, store, options))}" loading="lazy" referrerpolicy="no-referrer" /></span>`;
+  }
+  return `<span class="cs-avatar ${escapeHtml(avatarTone)}">${escapeHtml(avatarLabel)}</span>`;
 }
 
 function formatCustomerServiceMessageTime(value) {
@@ -7268,13 +9750,15 @@ function formatCustomerServiceMessageTime(value) {
   }
 }
 
-function getCustomerMessages(storeId) {
+function getCustomerMessages(storeId, conversationId = "") {
   const service = state?.customerService || {};
-  const conversation = getCustomerServiceConversation(storeId);
+  const conversation = conversationId
+    ? getCustomerServiceConversationsForStore(storeId).find((item) => item.id === conversationId)
+    : getCustomerServiceConversation(storeId);
   const serviceMessages = Array.isArray(service.messages)
     ? service.messages.filter((message) => {
         if (conversation?.id) return message.conversationId === conversation.id;
-        return message.storeId === storeId;
+        return false;
       })
     : [];
   if (serviceMessages.length) {
@@ -7287,14 +9771,14 @@ function getCustomerMessages(storeId) {
   }
   const defaults = {
     douyin_orchid: [
-      { role: "customer", text: "鎴戠殑璁㈠崟浠€涔堟椂鍊欏彂璐у憖锛?", time: "10:21" },
-      { role: "agent", text: "鎮ㄥソ锛佹偍鐨勮鍗曞凡浜庝粖澶?10:18 鎵撳寘瀹屾垚锛岄璁′粖鏃?18:00 鍓嶇敱鍦嗛€氬揩閫掑彂鍑猴紝杩愬崟鍙凤細YT9876543210987锛屾偍鍙互鐐瑰嚮鏌ョ湅鐗╂祦璇︽儏銆?", time: "10:21" },
-      { role: "customer", text: "杩欎釜鍟嗗搧鏈夌幇璐у悧锛?", time: "10:22" },
-      { role: "agent", text: "杩欐鍟嗗搧鐩墠鏈夌幇璐э紝鎮ㄥ彲浠ユ斁蹇冧笅鍗曘€傛垜浠細灏藉揩涓烘偍瀹夋帓鍙戣揣銆?", time: "10:22" },
-      { role: "customer", text: "涓嶆兂瑕佷簡锛屽彲浠ラ€€璐у悧锛?", time: "10:23" },
-      { role: "agent", text: "鍙互鐨勫摝锛佹湰搴楁敮鎸?7 澶╂棤鐞嗙敱閫€璐с€傝鍦ㄨ鍗曠鏀跺悗 7 澶╁唴鎻愪氦閫€璐х敵璇凤紝淇濇寔鍟嗗搧鍜屽寘瑁呭畬鏁村嵆鍙€?", time: "10:23" },
-      { role: "customer", text: "鏈変紭鎯犲埜鍙互鐢ㄥ悧锛?", time: "10:24" },
-      { role: "agent", text: "鐩墠搴楅摵鏈変互涓嬩紭鎯犳椿鍔細婊?99鍑?0銆佸叧娉ㄥ簵閾洪 5 鍏冨埜銆佷細鍛樻棩鍙韩鍙屽€嶇Н鍒嗐€?", time: "10:24" },
+      { role: "customer", text: "我的订单什么时候发货？", time: "10:21" },
+      { role: "agent", text: "您好！您的订单已于今天 10:18 打包完成，预计今日 18:00 前由圆通快递发出，运单号：YT9876543210987，您可以点击查看物流详情。", time: "10:21" },
+      { role: "customer", text: "这个商品有现货吗？", time: "10:22" },
+      { role: "agent", text: "这款商品目前有现货，您可以放心下单。我们会尽快为您安排发货。", time: "10:22" },
+      { role: "customer", text: "不想要了，可以退货吗？", time: "10:23" },
+      { role: "agent", text: "可以的。本店支持 7 天无理由退货。请在订单签收后 7 天内提交退货申请，保持商品和包装完整即可。", time: "10:23" },
+      { role: "customer", text: "有优惠券可以用吗？", time: "10:24" },
+      { role: "agent", text: "目前店铺有以下优惠活动：满 99 减 10、关注店铺领 5 元券，会员日可享双倍积分。", time: "10:24" },
     ],
   };
   return [];
@@ -7307,11 +9791,49 @@ function saveCustomerMessages(storeId, messages) {
 
 function customerServiceAiModeLabel(mode) {
   return {
-    off: "浜哄伐鎺ョ",
-    draft: "AI 鑽夌",
-    auto: "AI 鑷姩",
-    auto_high_confidence: "楂樼疆淇¤嚜鍔?",
-  }[mode || "auto"] || "AI 鑷姩";
+    off: "人工接管",
+    draft: "AI 草稿",
+    auto: "AI 自动",
+    auto_high_confidence: "高置信自动",
+  }[mode || "auto"] || "AI 自动";
+}
+
+function getCustomerServiceConversationSignals(conversation = null) {
+  const service = state?.customerService || {};
+  const conversationId = String(conversation?.id || "");
+  const byConversation = (item) => item && String(item.conversationId || "") === conversationId;
+  const newestFirst = (items) => items.slice().sort((a, b) => (
+    String(b.createdAt || b.updatedAt || "").localeCompare(String(a.createdAt || a.updatedAt || ""))
+  ));
+  const tickets = newestFirst((Array.isArray(service.tickets) ? service.tickets : []).filter(byConversation));
+  const decisions = newestFirst((Array.isArray(service.aiReplyDecisions) ? service.aiReplyDecisions : []).filter(byConversation));
+  const qualityReviews = newestFirst((Array.isArray(service.qualityReviews) ? service.qualityReviews : []).filter(byConversation));
+  const sentimentEvents = newestFirst((Array.isArray(service.sentimentEvents) ? service.sentimentEvents : []).filter(byConversation));
+  const latestTicket = tickets[0] || null;
+  const latestDecision = decisions[0] || null;
+  const latestQuality = qualityReviews[0] || null;
+  const latestSentiment = sentimentEvents[0] || null;
+  const isHighRisk = latestTicket?.priority === "high"
+    || latestDecision?.riskLevel === "high"
+    || latestSentiment?.riskLevel === "high"
+    || conversation?.status === "escalated";
+  const isEscalated = conversation?.status === "escalated" || Boolean(latestTicket && latestTicket.status !== "resolved");
+  return {
+    tickets,
+    latestTicket,
+    latestDecision,
+    latestQuality,
+    latestSentiment,
+    isHighRisk,
+    isEscalated,
+  };
+}
+
+function customerServiceRiskLabel(signals = {}) {
+  if (signals.isEscalated && signals.latestTicket?.priority === "high") return "高风险已转人工";
+  if (signals.isEscalated) return "已转人工跟进";
+  if (signals.latestDecision?.riskLevel === "medium") return "中风险待观察";
+  return "";
 }
 
 async function updateCustomerServiceAi(storeId, aiOn, aiMode = null) {
@@ -7360,45 +9882,174 @@ function getCustomerServiceChannel(platform) {
 
 function customerServiceChannelStatus(channel = null) {
   const status = String(channel?.status || "needs_auth");
-  if (status === "configured" || status === "connected") return { tone: "ok", label: "宸查厤缃?" };
-  if (status === "disabled") return { tone: "muted", label: "宸插仠鐢?" };
-  return { tone: "warn", label: "闇€杩炴帴" };
+  const platform = String(channel?.platform || channel?.id || "").trim().toLowerCase();
+  const syncState = channel?.wecomSync || {};
+  const platformVerified = Boolean(
+    channel?.platformVerifiedAt
+      || channel?.callbackVerifiedAt
+      || channel?.lastHandshakeAt
+      || channel?.platformHandshakeStatus === "verified"
+  );
+  const hasInboundMessage = Boolean(channel?.lastInboundMessageAt);
+  const lastSuccessfulSyncAt = String(syncState.status || "") === "completed" ? String(syncState.lastSyncedAt || syncState.lastSyncAt || "") : "";
+  const healthySince = [String(channel?.lastInboundMessageAt || ""), lastSuccessfulSyncAt].sort().pop() || "";
+  const hasSuccessfulSync = Boolean(lastSuccessfulSyncAt && !syncState.lastSyncErrorAt);
+  const hasRecentCallbackFailure = Boolean(channel?.lastCallbackFailureAt && (!healthySince || String(channel.lastCallbackFailureAt) > healthySince));
+  const hasRecentSyncFailure = Boolean(syncState.lastSyncErrorAt && (!healthySince || String(syncState.lastSyncErrorAt) > healthySince));
+  if (status === "configured" || status === "connected") {
+    if (platform === "wechat") {
+      if (hasRecentSyncFailure) return { tone: "warn", label: "同步失败" };
+      if (hasRecentCallbackFailure) return { tone: "warn", label: "回调失败" };
+      if (hasInboundMessage || hasSuccessfulSync) return { tone: "ok", label: "真实消息已接入" };
+      if (platformVerified) return { tone: "warn", label: "等待真实消息" };
+      return { tone: "warn", label: "本地通过" };
+    }
+    return { tone: "ok", label: status === "connected" ? "已接通" : "已配置" };
+  }
+  if (status === "disabled") return { tone: "muted", label: "已停用" };
+  return { tone: "warn", label: "需连接" };
+}
+
+function customerServiceWechatConnectionCopy(channel = null) {
+  const platformVerified = Boolean(
+    channel?.platformVerifiedAt
+      || channel?.callbackVerifiedAt
+      || channel?.lastHandshakeAt
+      || channel?.platformHandshakeStatus === "verified"
+  );
+  const lastInboundMessageAt = String(channel?.lastInboundMessageAt || "").trim();
+  const lastCallbackFailureAt = String(channel?.lastCallbackFailureAt || "").trim();
+  const lastCallbackFailureCode = String(channel?.lastCallbackFailureCode || "").trim();
+  const lastCallbackFailureMessage = String(channel?.lastCallbackFailureMessage || "").trim();
+  const syncState = channel?.wecomSync || {};
+  const lastSyncErrorAt = String(syncState.lastSyncErrorAt || "").trim();
+  const lastSyncErrorCode = String(syncState.lastSyncErrorCode || "").trim();
+  const lastSyncErrorMessage = String(syncState.lastSyncErrorMessage || "").trim();
+  const lastSuccessfulSyncAt = String(syncState.status || "") === "completed" ? String(syncState.lastSyncedAt || syncState.lastSyncAt || "") : "";
+  const healthySince = [lastInboundMessageAt, lastSuccessfulSyncAt].sort().pop() || "";
+  if (lastInboundMessageAt || lastSuccessfulSyncAt) {
+    const syncCount = Number(syncState.lastSyncCount || 0);
+    return {
+      ready: true,
+      label: "真实消息已接入",
+      text: syncCount > 0
+        ? `系统已通过企业微信回调触发 sync_msg 拉取真实客户消息，最近同步 ${syncCount} 条，时间：${healthySince}。`
+        : `企业微信回调与 sync_msg 主动同步均正常，最近同步时间：${healthySince}。`,
+    };
+  }
+  if (lastSyncErrorAt) {
+    return {
+      ready: false,
+      label: "同步失败",
+      text: `企业微信主动同步失败：${lastSyncErrorCode || lastSyncErrorMessage || "同步失败"}（${lastSyncErrorAt}）。${lastSyncErrorMessage || "请确认 API Secret、Token、EncodingAESKey 和当前回调 URL 都是最新配置。"}`,
+    };
+  }
+  if (lastCallbackFailureAt) {
+    return {
+      ready: false,
+      label: "回调失败",
+      text: `系统最近收到企业微信回调，但处理失败：${lastCallbackFailureCode || lastCallbackFailureMessage || "回调失败"}（${lastCallbackFailureAt}）。请确认企业微信后台和 lamboo 里保存的是同一组 URL、Token、EncodingAESKey。`,
+    };
+  }
+  if (platformVerified) {
+    return {
+      ready: false,
+      label: "等待真实消息",
+      text: "企业微信后台 URL 验证已通过，但系统还没有收到真实客户消息。请确认该客服账号已交给 API 管理/机器人接待，并用真实客户从接入链接发一条消息。",
+    };
+  }
+  return {
+    ready: false,
+    label: "等待后台保存",
+    text: "本地参数校验通过后，还需要把回调 URL、Token 和 EncodingAESKey 填到企业微信后台并保存。",
+  };
 }
 
 function customerServicePlatformLabel(platform) {
   const labels = {
-    douyin: "鎶栭煶 / 鎶栧簵",
-    taobao: "娣樺疂 / 澶╃尗",
-    jd: "浜笢",
-    wechat: "寰俊 / 浼佸井",
-    pdd: "鎷煎澶?",
-    kuaishou: "蹇墜灏忓簵",
+    douyin: "抖音 / 抖店",
+    taobao: "淘宝 / 天猫",
+    jd: "京东",
+    wechat: "企业微信 / 微信客服",
+    pdd: "拼多多",
+    kuaishou: "快手小店",
   };
-  return labels[String(platform || "").trim().toLowerCase()] || platform || "骞冲彴";
+  return labels[String(platform || "").trim().toLowerCase()] || platform || "平台";
+}
+
+const customerServiceSecretFieldNames = new Set(["clientSecret", "accessToken", "refreshToken", "token", "secret", "encodingAesKey"]);
+
+function isCustomerServiceMaskedSecret(value) {
+  const raw = String(value || "").trim();
+  return raw === "<configured>" || raw === "[secret-ref]" || /^[*•]{6,}$/.test(raw);
+}
+
+function isCustomerServiceCorruptedSecretValue(value) {
+  const raw = String(value || "").trim();
+  return raw === "[object Object]"
+    || raw === "[object HTMLInputElement]"
+    || raw === "[object File]"
+    || raw === "[object FormData]";
+}
+
+function customerServiceInputValue(field, value) {
+  if (customerServiceSecretFieldNames.has(field.name)) {
+    if (!value || typeof value === "object" || isCustomerServiceMaskedSecret(value) || isCustomerServiceCorruptedSecretValue(value)) return "";
+  }
+  return value || "";
+}
+
+function customerServiceInputPlaceholder(field, value) {
+  if (customerServiceSecretFieldNames.has(field.name) && value) return "已保存；留空则不修改";
+  return field.placeholder || "";
 }
 
 function customerServiceChannelFields(channel = {}) {
   const config = channel.config || {};
+  const platform = String(channel.platform || channel.id || "").trim().toLowerCase();
   const required = Array.isArray(channel.configRequired) && channel.configRequired.length
     ? channel.configRequired
-    : (channel.adapter?.requiredConfigByMode?.[config.mode || "webhook"] || ["storeId", "secret"]);
+    : (channel.adapter?.requiredConfigByMode?.[config.mode || (platform === "wechat" ? "wecom_callback" : "webhook")] || ["storeId", "secret"]);
   const fieldMeta = {
-    mode: { label: "杩炴帴鏂瑰紡", type: "select", options: ["webhook", "official_api"], help: "Webhook 閫傚悎鍏堟帴骞冲彴鍥炶皟锛沷fficial_api 鐢ㄤ簬鍚庣画瀹樻柟鎺ュ彛鎷夊彇銆?" },
-    enabled: { label: "鍚敤娓犻亾", type: "checkbox" },
-    storeId: { label: "搴楅摵 ID", placeholder: "渚嬪 douyin_orchid 鎴栧钩鍙板簵閾?ID" },
-    externalStoreId: { label: "骞冲彴搴楅摵澶栭儴 ID", placeholder: "鏈嶅姟鍟嗗悗鍙版樉绀虹殑 shopId / storeId" },
-    accountLabel: { label: "璐﹀彿澶囨敞", placeholder: "渚嬪锛氬叞鍗氭棗鑸板簵" },
-    appKey: { label: "App Key", placeholder: "鏈嶅姟鍟嗗紑鏀惧钩鍙?App Key" },
+    mode: {
+      label: "连接方式",
+      type: "select",
+      options: platform === "wechat" ? ["wecom_callback", "webhook", "official_api"] : ["webhook", "official_api"],
+      optionLabels: platform === "wechat"
+        ? {
+            wecom_callback: "企业微信回调 + sync_msg 自动拉取",
+            webhook: "通用 JSON Webhook",
+            official_api: "仅官方 API（后续扩展）",
+          }
+        : {
+            webhook: "通用 Webhook",
+            official_api: "官方 API",
+          },
+      help: platform === "wechat"
+        ? "选择企业微信回调即可；sync_msg 是收到企微回调后由 lamboo 自动调用的官方拉消息接口，不需要单独选择。"
+        : "Webhook 适合先接平台回调；official_api 用于后续官方接口拉取。",
+    },
+    enabled: { label: "启用渠道", type: "checkbox" },
+    storeId: { label: platform === "wechat" ? "内部店铺 ID" : "店铺 ID", placeholder: platform === "wechat" ? "例如：wechat_customer_service" : "例如 douyin_orchid 或平台店铺 ID" },
+    externalStoreId: { label: platform === "wechat" ? "企微客服账号 ID" : "平台店铺外部 ID", placeholder: platform === "wechat" ? "可填 open_kfid，留空也可先接回调" : "服务商后台显示的 shopId / storeId" },
+    accountLabel: { label: "账号备注", placeholder: platform === "wechat" ? "例如：企业微信测试客服" : "例如：兰博官方旗舰店" },
+    corpId: { label: "企业 ID / CorpID", placeholder: "企业微信管理后台可复制 CorpID" },
+    appId: { label: "AppID", placeholder: "微信平台 AppID，可选" },
+    openKfid: { label: "客服账号 ID", placeholder: "接入链接 /kfid/ 后面的那串，例如 kfcddf144b65f62d0b5" },
+    appKey: { label: "App Key", placeholder: "服务商开放平台 App Key" },
     clientId: { label: "Client ID", placeholder: "OAuth Client ID" },
-    clientSecret: { label: "Client Secret", type: "password", placeholder: "淇濆瓨鍚庡彧鏄剧ず宸查厤缃?" },
-    accessToken: { label: "Access Token", type: "password", placeholder: "淇濆瓨鍚庡彧鏄剧ず宸查厤缃?" },
-    refreshToken: { label: "Refresh Token", type: "password", placeholder: "淇濆瓨鍚庡彧鏄剧ず宸查厤缃?" },
-    token: { label: "Webhook Token", type: "password", placeholder: "骞冲彴鍥炶皟 token" },
-    secret: { label: "Webhook Secret", type: "password", placeholder: "鐢ㄤ簬 HMAC-SHA256 楠岀" },
-    encodingAesKey: { label: "Encoding AES Key", type: "password", placeholder: "寰俊绫诲钩鍙板彲閫?" },
-    officialApiBaseUrl: { label: "API Base URL", placeholder: "鍙€夛紝鐣欑┖浣跨敤榛樿瀹樻柟鍦板潃" },
+    clientSecret: { label: "Client Secret", type: "password", placeholder: "保存后只显示已配置" },
+    accessToken: { label: "Access Token", type: "password", placeholder: "保存后只显示已配置" },
+    refreshToken: { label: "Refresh Token", type: "password", placeholder: "保存后只显示已配置" },
+    token: { label: platform === "wechat" ? "回调 Token" : "Webhook Token", type: "password", placeholder: platform === "wechat" ? "企微后台填写并同步到这里" : "平台回调 token" },
+    secret: { label: platform === "wechat" ? "企业微信 API Secret" : "Webhook Secret", type: "password", placeholder: platform === "wechat" ? "用于主动拉取消息，可先留空" : "用于 HMAC-SHA256 验签" },
+    encodingAesKey: { label: "EncodingAESKey", type: "password", placeholder: platform === "wechat" ? "企微后台生成的 43 位 EncodingAESKey" : "微信类平台可选" },
+    officialApiBaseUrl: { label: "API Base URL", placeholder: "可选，留空使用默认官方地址" },
   };
-  return ["mode", "enabled", ...new Set([...required, "externalStoreId", "accountLabel", "officialApiBaseUrl"])].map((name) => ({
+  const optionalFields = platform === "wechat"
+    ? ["openKfid", "externalStoreId", "accountLabel", "secret", "officialApiBaseUrl"]
+    : ["externalStoreId", "accountLabel", "officialApiBaseUrl"];
+  return ["mode", "enabled", ...new Set([...required, ...optionalFields])].map((name) => ({
     name,
     required: required.includes(name),
     ...(fieldMeta[name] || { label: name }),
@@ -7411,28 +10062,45 @@ function renderCustomerServiceChannelModal() {
   const channel = getCustomerServiceChannel(platform) || { platform, config: { mode: "webhook", enabled: true } };
   const config = channel.config || {};
   const fields = customerServiceChannelFields(channel);
+  const isWechat = String(platform || "").trim().toLowerCase() === "wechat";
+  const nativePath = channel.nativeWebhookEndpoint || "/api/customer-service/wecom/callback";
+  const callbackStoreId = config.storeId || "你的内部店铺ID";
+  const callbackUrl = isWechat
+    ? `${window.location.origin}${nativePath}?storeId=${encodeURIComponent(callbackStoreId)}`
+    : `${window.location.origin}${channel.webhookEndpoint || `/api/customer-service/webhooks/${platform}`}`;
   const status = customerServiceChannelModal.status || customerServiceChannelStatus(channel);
+  const platformVerified = Boolean(channel.platformVerifiedAt || channel.callbackVerifiedAt || channel.lastHandshakeAt || channel.platformHandshakeStatus === "verified");
+  const wechatConnectionCopy = isWechat ? customerServiceWechatConnectionCopy(channel) : null;
   const statusText = customerServiceChannelModal.statusText || (
-    status.tone === "ok" ? "閰嶇疆鍙敤锛屽鏈嶆秷鎭彲浠ラ€氳繃璇ユ笭閬撹繘鍏ヤ細璇濄€?" : "濉啓蹇呰閰嶇疆鍚庝繚瀛橈紝绯荤粺浼氳嚜鍔ㄦ祴璇曡繛鎺ャ€?"
+    status.tone === "ok"
+      ? (isWechat
+        ? wechatConnectionCopy.text
+        : "配置可用，客服消息可以通过该渠道进入会话。")
+      : "填写必要配置后保存，系统会自动测试连接。"
   );
   return `
     <div class="modal-backdrop" data-close-cs-channel-config>
-      <article class="readme-modal cs-channel-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(customerServicePlatformLabel(platform))} customer service channel configuration">
+      <article class="readme-modal cs-channel-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(customerServicePlatformLabel(platform))} 客服渠道配置">
         <div class="readme-modal-head">
           <div class="cs-channel-modal-title">
             ${renderCustomerPlatformIcon(platform)}
             <div>
               <span class="badge ${status.tone === "ok" ? "ok" : "warn"}">${escapeHtml(status.label || channel.status || "needs_config")}</span>
-              <h3>${escapeHtml(customerServicePlatformLabel(platform))} customer service access</h3>
-              <p>After saving, messages go through the channel adapter. Webhook endpoint: ${escapeHtml(channel.webhookEndpoint || `/api/customer-service/webhooks/${platform}`)}</p>
+              <h3>${escapeHtml(customerServicePlatformLabel(platform))} 客服渠道配置</h3>
+              <p>${isWechat ? escapeHtml(wechatConnectionCopy.text) : "保存后，平台消息会通过该渠道进入客服会话。"} 回调地址：${escapeHtml(callbackUrl)}</p>
             </div>
           </div>
-          <button class="btn small" type="button" data-close-cs-channel-config>Close</button>
+          <button class="btn small" type="button" data-close-cs-channel-config>关闭</button>
         </div>
         <form class="readme-modal-body cs-channel-config-body" data-cs-channel-form="${escapeHtml(platform)}">
           <div class="cs-channel-help">
-            <strong>Connection notes</strong>
-            <p>Use the webhook first for platform message callbacks. Official API authorization can later add order, logistics, refund, and private-message sync.</p>
+            <strong>连接说明</strong>
+            ${isWechat ? `
+              <p>进入企业微信管理后台，打开「应用管理 / 自建应用 lamboo / 接收消息 / API 接收消息」，填写回调 URL、Token 和 EncodingAESKey，并确认接收事件里包含“微信客服消息和事件”。保存后，企微会先发起 URL 验证，本系统会自动解密并返回验证文本。</p>
+              <p>连接方式选「企业微信回调 + sync_msg 自动拉取」即可；sync_msg 不是企业微信后台里的独立选项，而是客户消息回调进来后，lamboo 用回调 token 自动调用的官方拉消息接口。CorpID 在「我的企业 / 企业信息」里复制；客服账号 ID 会优先使用企微账号列表接口返回的 open_kfid（通常以 wk 开头）。</p>
+            ` : `
+              <p>优先使用 Webhook 接收平台消息回调；完成官方授权后，可以继续补充订单、物流、退款和私信同步能力。</p>
+            `}
           </div>
           <div class="cs-channel-fields">
             ${fields.map((field) => {
@@ -7451,7 +10119,7 @@ function renderCustomerServiceChannelModal() {
                   <label class="cs-channel-field">
                     <span>${escapeHtml(field.label)}${field.required ? " *" : ""}</span>
                     <select class="field" name="${escapeHtml(field.name)}">
-                      ${options.map((option) => `<option value="${escapeHtml(option)}" ${String(value || "webhook") === option ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}
+                      ${options.map((option) => `<option value="${escapeHtml(option)}" ${String(value || (isWechat ? "wecom_callback" : "webhook")) === option ? "selected" : ""}>${escapeHtml(field.optionLabels?.[option] || option)}</option>`).join("")}
                     </select>
                     ${field.help ? `<small>${escapeHtml(field.help)}</small>` : ""}
                   </label>
@@ -7460,7 +10128,7 @@ function renderCustomerServiceChannelModal() {
               return `
                 <label class="cs-channel-field">
                   <span>${escapeHtml(field.label)}${field.required ? " *" : ""}</span>
-                  <input class="field" name="${escapeHtml(field.name)}" type="${escapeHtml(field.type || "text")}" value="${escapeHtml(value || "")}" placeholder="${escapeHtml(field.placeholder || "")}" autocomplete="off" />
+                  <input class="field" name="${escapeHtml(field.name)}" type="${escapeHtml(field.type || "text")}" value="${escapeHtml(customerServiceInputValue(field, value))}" placeholder="${escapeHtml(customerServiceInputPlaceholder(field, value))}" autocomplete="off" />
                 </label>
               `;
             }).join("")}
@@ -7470,8 +10138,9 @@ function renderCustomerServiceChannelModal() {
             <span>${escapeHtml(statusText)}</span>
           </div>
           <div class="modal-actions">
-            <button class="btn" type="button" data-close-cs-channel-config>鍙栨秷</button>
-            <button class="btn primary" type="submit" ${customerServiceChannelModal.saving ? "disabled" : ""}>淇濆瓨骞舵祴璇?/button>
+            <button class="btn" type="button" data-close-cs-channel-config>取消</button>
+            ${isWechat ? `<button class="btn" type="button" data-cs-wecom-sync="${escapeHtml(platform)}" ${customerServiceChannelModal.saving ? "disabled" : ""}>主动同步消息</button>` : ""}
+            <button class="btn primary" type="submit" ${customerServiceChannelModal.saving ? "disabled" : ""}>保存并测试</button>
           </div>
         </form>
       </article>
@@ -7482,48 +10151,48 @@ function renderCustomerServiceChannelModal() {
 function renderCustomerServiceStoreModal() {
   if (!customerServiceStoreModal) return "";
   const platform = customerServiceStoreModal.platform || "douyin";
-  const statusText = customerServiceStoreModal.statusText || "鏂板鍚庝細杩涘叆寰呰繛鎺ョ姸鎬侊紝淇濆瓨鍚庡彲浠ョ户缁厤缃钩鍙版巿鏉冦€?";
+  const statusText = customerServiceStoreModal.statusText || "新增后会进入待连接状态，保存后可以继续配置平台授权。";
   const platforms = [
-    ["douyin", "鎶栭煶 / 鎶栧簵"],
-    ["taobao", "娣樺疂 / 澶╃尗"],
-    ["jd", "浜笢"],
-    ["wechat", "寰俊灏忓簵"],
-    ["pdd", "鎷煎澶?"],
-    ["kuaishou", "蹇墜灏忓簵"],
+    ["douyin", "抖音 / 抖店"],
+    ["taobao", "淘宝 / 天猫"],
+    ["jd", "京东"],
+    ["wechat", "企业微信 / 微信客服"],
+    ["pdd", "拼多多"],
+    ["kuaishou", "快手小店"],
   ];
   return `
     <div class="modal-backdrop" data-close-cs-store-modal>
-      <article class="readme-modal cs-store-modal" role="dialog" aria-modal="true" aria-label="娣诲姞瀹㈡湇搴楅摵">
+      <article class="readme-modal cs-store-modal" role="dialog" aria-modal="true" aria-label="添加客服店铺">
         <div class="readme-modal-head">
           <div class="cs-channel-modal-title">
             ${renderCustomerPlatformIcon(platform)}
             <div>
-              <span class="badge warn">New Store</span>
-              <h3>娣诲姞瀹㈡湇搴楅摵</h3>
-              <p>鎺ュ叆鍚庡彲鐙珛鎺у埗 AI 鑷姩瀹㈡湇銆佷汉宸ユ帴绠″拰娓犻亾鎺堟潈銆?/p>
+              <span class="badge warn">新店铺</span>
+              <h3>添加客服店铺</h3>
+              <p>接入后可独立控制 AI 自动客服、人工接管和渠道授权。</p>
             </div>
           </div>
-          <button class="btn small" type="button" data-close-cs-store-modal>鍏抽棴</button>
+          <button class="btn small" type="button" data-close-cs-store-modal>关闭</button>
         </div>
         <form class="readme-modal-body cs-channel-config-body" data-cs-store-form>
           <div class="cs-channel-fields">
             <label class="cs-channel-field">
-              <span>骞冲彴 *</span>
+              <span>平台 *</span>
               <select class="field" name="platform" data-cs-store-platform>
                 ${platforms.map(([value, label]) => `<option value="${escapeHtml(value)}" ${platform === value ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}
               </select>
             </label>
             <label class="cs-channel-field">
-              <span>搴楅摵鍚嶇О *</span>
-              <input class="field" name="name" type="text" value="${escapeHtml(customerServiceStoreModal.name || "")}" placeholder="渚嬪锛氬叞鍗氬畼鏂规棗鑸板簵" autocomplete="off" />
+              <span>店铺名称 *</span>
+              <input class="field" name="name" type="text" value="${escapeHtml(customerServiceStoreModal.name || "")}" placeholder="例如：兰博官方旗舰店" autocomplete="off" />
             </label>
             <label class="cs-channel-field">
-              <span>骞冲彴搴楅摵 ID</span>
-              <input class="field" name="externalStoreId" type="text" value="${escapeHtml(customerServiceStoreModal.externalStoreId || "")}" placeholder="鍙悗缁湪鎺堟潈閰嶇疆閲岃ˉ鍏?" autocomplete="off" />
+              <span>平台店铺 ID</span>
+              <input class="field" name="externalStoreId" type="text" value="${escapeHtml(customerServiceStoreModal.externalStoreId || "")}" placeholder="可后续在授权配置里补充" autocomplete="off" />
             </label>
             <label class="cs-channel-check">
               <input type="checkbox" name="aiOn" ${checkedIf(customerServiceStoreModal.aiOn !== false)} />
-              <span>榛樿寮€鍚?AI 鑷姩瀹㈡湇</span>
+              <span>默认开启 AI 自动客服</span>
             </label>
           </div>
           <div class="skill-config-status ${customerServiceStoreModal.statusTone || "warn"}">
@@ -7531,8 +10200,8 @@ function renderCustomerServiceStoreModal() {
             <span>${escapeHtml(statusText)}</span>
           </div>
           <div class="modal-actions">
-            <button class="btn" type="button" data-close-cs-store-modal>鍙栨秷</button>
-            <button class="btn primary" type="submit" ${customerServiceStoreModal.saving ? "disabled" : ""}>淇濆瓨搴楅摵</button>
+            <button class="btn" type="button" data-close-cs-store-modal>取消</button>
+            <button class="btn primary" type="submit" ${customerServiceStoreModal.saving ? "disabled" : ""}>保存店铺</button>
           </div>
         </form>
       </article>
@@ -7545,46 +10214,70 @@ function renderCustomerServiceKnowledgeModal() {
   const cards = getCustomerKnowledgeCards();
   const item = cards.find((card) => card.id === customerServiceKnowledgeModal.id) || cards[0];
   if (!item) return "";
-  const examples = {
-    orders: ["杩欎釜鎬庝箞涓嬪崟锛?", "鍙互寮€鍙戠エ鍚楋紵", "鏀寔鍝簺鏀粯鏂瑰紡锛?"],
-    afterSale: ["鏀跺埌鍚庝笉鍚堥€傛€庝箞鍔烇紵", "淇濅慨澶氫箙锛?", "缂轰欢鍙互琛ュ彂鍚楋紵"],
-    logistics: ["浠€涔堟椂鍊欏彂璐э紵", "杩愬崟鍙锋槸澶氬皯锛?", "鑳芥敼鏀惰揣鍦板潃鍚楋紵"],
-    product: ["杩欎釜鏈夌幇璐у悧锛?", "鍝釜瑙勬牸閫傚悎鎴戯紵", "涓昏鍗栦粈涔堬紵"],
-    refund: ["鍙互閫€璐у悧锛?", "閫€娆惧涔呭埌璐︼紵", "閫€璐у湴鍧€鍦ㄥ摢閲岋紵"],
-    coupon: ["浠婂ぉ鏈変紭鎯犲悧锛?", "鏈夋病鏈夊埜锛?", "浼氬憳鏈変粈涔堟椿鍔紵"],
-  }[item.id] || ["瀹㈡埛闂绀轰緥", "鍞墠鍜ㄨ绀轰緥", "鍞悗澶勭悊绀轰緥"];
+  const defaultDetails = {
+    orders: "客户可以在商品页选择规格后直接下单，支持平台内可用的支付方式。遇到支付失败时，先确认库存、地址和平台支付状态，再引导客户重新提交订单。",
+    afterSale: "先安抚客户并收集订单号、问题照片或视频、收货状态，再创建售后工单。涉及赔付、投诉、差评威胁或平台介入时必须转人工。",
+    logistics: "查询发货时效、运单号和签收状态。若出现延迟、改址、拒收或丢件风险，先说明当前状态，再给出下一步处理方式。",
+    product: "基于商品参数、适用场景、库存和规格差异回答客户问题；不确定时生成草稿并提醒客服确认。",
+    refund: "根据平台规则说明退款退货条件、凭证要求、退货地址和预计到账时间；高金额或争议订单转人工审核。",
+    coupon: "优先查询当前店铺活动、优惠券、满减、会员积分和直播间规则；没有活动时给出礼貌说明和替代建议。",
+  };
+  const defaultExamples = {
+    orders: ["这个怎么下单？", "可以开发票吗？", "支持哪些支付方式？"],
+    afterSale: ["收到后不合适怎么办？", "保修多久？", "缺件可以补发吗？"],
+    logistics: ["什么时候发货？", "运单号是多少？", "能改收货地址吗？"],
+    product: ["这个有现货吗？", "哪个规格适合我？", "主要卖什么？"],
+    refund: ["可以退货吗？", "退款多久到账？", "退货地址在哪里？"],
+    coupon: ["今天有优惠吗？", "有没有券？", "会员有什么活动？"],
+  };
+  const article = item.blueprintArticle
+    || (getCommerceCustomerServiceBlueprint()?.knowledgeArticles || []).find((entry) => entry.categoryId === item.id)
+    || null;
+  const examples = Array.isArray(article?.sampleQuestions) && article.sampleQuestions.length
+    ? article.sampleQuestions
+    : (Array.isArray(item.examples) && item.examples.length ? item.examples : (defaultExamples[item.id] || ["客户问题示例", "售前咨询示例", "售后处理示例"]));
+  const title = repairMojibakeText(item.title || "知识库详情");
+  const repairedDetail = repairMojibakeText(item.detail || "");
+  const detail = repairedDetail && !containsMojibakeText(repairedDetail)
+    ? repairedDetail
+    : (article?.answer || defaultDetails[item.id] || "暂无详情");
+  const riskRule = repairMojibakeText(article?.riskRule || "");
+  const cleanExamples = examples
+    .map((example) => repairMojibakeText(example))
+    .map((example, index) => (containsMojibakeText(example) ? examples[index] : example));
+  const count = Number.isFinite(Number(item.count)) ? Number(item.count) : 0;
   return `
     <div class="modal-backdrop" data-close-cs-knowledge-modal>
-      <article class="readme-modal cs-knowledge-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(item.title)} 鐭ヨ瘑搴撹鎯?">
+      <article class="readme-modal cs-knowledge-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)} 知识库详情">
         <div class="readme-modal-head">
           <div class="cs-channel-modal-title">
             <span class="cs-knowledge-modal-icon">${renderCustomerKnowledgeIcon(item.icon)}</span>
             <div>
-              <span class="badge ok">${escapeHtml(item.count)} 鏉＄煡璇?/span>
-              <h3>${escapeHtml(item.title)}</h3>
-              <p>杩欑被鐭ヨ瘑浼氳 RAG 妫€绱㈠悗浜ょ粰 DeepSeek 鐢熸垚瀹㈡湇鍥炲銆?/p>
+              <span class="badge ok">${escapeHtml(count)} 条知识</span>
+              <h3>${escapeHtml(title)}</h3>
+              <p>这类知识会先进入 RAG 检索，再交给 DeepSeek 生成客服回复。</p>
             </div>
           </div>
-          <button class="btn small" type="button" data-close-cs-knowledge-modal>鍏抽棴</button>
+          <button class="btn small" type="button" data-close-cs-knowledge-modal>关闭</button>
         </div>
         <div class="readme-modal-body cs-knowledge-modal-body">
           <section>
-            <strong>褰撳墠绛栫暐</strong>
-            <p>${escapeHtml(item.detail || "鏆傛棤璇︽儏")}</p>
+            <strong>当前策略</strong>
+            <p>${escapeHtml(detail)}</p>
           </section>
           <section>
-            <strong>鍏稿瀷瀹㈡埛闂</strong>
+            <strong>典型客户问题</strong>
             <div class="cs-knowledge-examples">
-              ${examples.map((example) => `<span>${escapeHtml(example)}</span>`).join("")}
+              ${cleanExamples.map((example) => `<span>${escapeHtml(example)}</span>`).join("")}
             </div>
           </section>
           <section>
-            <strong>鍚庣画閰嶇疆鏂瑰悜</strong>
-            <p>杩欓噷鍚庣画浼氭帴鍏ヤ紒涓氱煡璇嗗簱鏉＄洰缂栬緫銆佸紩鐢ㄥ懡涓巼銆佷綆缃俊搴﹂棶棰樻矇娣€鍜屼汉宸ュ鏍搞€?/p>
+            <strong>自动回复边界</strong>
+            <p>${escapeHtml(riskRule || "低风险问题可自动回复；涉及金额、投诉、差评威胁、平台介入或信息不确定时转人工。")}</p>
           </section>
           <div class="modal-actions">
-            <button class="btn" type="button" data-close-cs-knowledge-modal>鍏抽棴</button>
-            <button class="btn primary" type="button" data-cs-open-knowledge-page>鎵撳紑鐭ヨ瘑搴?/button>
+            <button class="btn" type="button" data-close-cs-knowledge-modal>关闭</button>
+            <button class="btn primary" type="button" data-cs-open-knowledge-page>打开知识库</button>
           </div>
         </div>
       </article>
@@ -7604,7 +10297,7 @@ async function saveCustomerServiceStore(form) {
     ...body,
     saving: true,
     statusTone: "warn",
-    statusText: "姝ｅ湪鍒涘缓搴楅摵...",
+    statusText: "正在创建店铺...",
   };
   render();
   try {
@@ -7621,7 +10314,7 @@ async function saveCustomerServiceStore(form) {
       ...body,
       saving: false,
       statusTone: "warn",
-      statusText: error.message || "搴楅摵鍒涘缓澶辫触锛岃妫€鏌ュ悕绉板拰骞冲彴銆?",
+      statusText: error.message || "店铺创建失败，请检查名称和平台。",
     };
   }
   render();
@@ -7631,14 +10324,53 @@ async function saveCustomerServiceChannelConfig(form) {
   const platform = form.dataset.csChannelForm || customerServiceChannelModal?.platform || "";
   const formData = new FormData(form);
   const body = {};
-  for (const [key, value] of formData.entries()) body[key] = value;
+  const corruptedSecretFields = [];
+  for (const [key, value] of formData.entries()) {
+    const raw = typeof value === "string" ? value.trim() : "";
+    if (customerServiceSecretFieldNames.has(key)) {
+      if (!raw || isCustomerServiceMaskedSecret(raw)) continue;
+      if (isCustomerServiceCorruptedSecretValue(raw)) {
+        corruptedSecretFields.push(key);
+        continue;
+      }
+    }
+    if (!raw) continue;
+    body[key] = raw;
+  }
   body.enabled = form.querySelector('[name="enabled"]')?.checked !== false;
+  if (
+    String(platform || "").trim().toLowerCase() === "wechat"
+    && String(body.mode || "wecom_callback").trim().toLowerCase() === "wecom_callback"
+    && body.encodingAesKey
+    && !/^[A-Za-z0-9_-]{43}$/.test(String(body.encodingAesKey || ""))
+  ) {
+    customerServiceChannelModal = {
+      ...(customerServiceChannelModal || {}),
+      platform,
+      saving: false,
+      status: { tone: "warn", label: "保存失败" },
+      statusText: `EncodingAESKey 必须是企业微信后台生成的 43 位字符串；当前读取到 ${String(body.encodingAesKey || "").length} 位。`,
+    };
+    render();
+    return;
+  }
+  if (corruptedSecretFields.length) {
+    customerServiceChannelModal = {
+      ...(customerServiceChannelModal || {}),
+      platform,
+      saving: false,
+      status: { tone: "warn", label: "保存失败" },
+      statusText: "密钥字段读取异常，请重新打开配置窗口后手动填写企业微信后台的真实字符串。",
+    };
+    render();
+    return;
+  }
   customerServiceChannelModal = {
     ...(customerServiceChannelModal || {}),
     platform,
     saving: true,
-    status: { tone: "warn", label: "娴嬭瘯涓?" },
-    statusText: "姝ｅ湪淇濆瓨閰嶇疆骞舵祴璇曡繛鎺?..",
+    status: { tone: "warn", label: "测试中" },
+    statusText: "正在保存配置并测试连接...",
   };
   render();
   try {
@@ -7652,35 +10384,82 @@ async function saveCustomerServiceChannelConfig(form) {
       body: JSON.stringify({}),
     });
     updateFromPayload(tested);
+    const result = tested.result || {};
+    const refreshedChannel = getCustomerServiceChannel(platform);
+    const refreshedStatus = customerServiceChannelStatus(refreshedChannel);
+    const isWechat = String(platform || "").trim().toLowerCase() === "wechat";
+    const platformVerified = Boolean(
+      refreshedChannel?.platformVerifiedAt
+        || refreshedChannel?.callbackVerifiedAt
+        || refreshedChannel?.lastHandshakeAt
+        || refreshedChannel?.platformHandshakeStatus === "verified"
+    );
+    const wechatConnectionCopy = isWechat ? customerServiceWechatConnectionCopy(refreshedChannel) : null;
     customerServiceChannelModal = {
       platform,
       saving: false,
-      status: { tone: "ok", label: "宸查厤缃?" },
-      statusText: "杩炴帴閰嶇疆宸蹭繚瀛橈紝Adapter 鏈湴鏍￠獙閫氳繃銆?",
+      status: refreshedStatus,
+      statusText: isWechat
+        ? (result.message || wechatConnectionCopy.text)
+        : (result.message || (platform === "wechat"
+          ? "企微回调配置已保存，本地验签参数完整。请继续到企业微信后台保存回调 URL；后台保存通过后才会接收真实消息。"
+          : "连接配置已保存，Adapter 本地校验通过。")),
     };
   } catch (error) {
+    const result = error.result || {};
+    const invalid = Array.isArray(error.invalid) ? error.invalid : (Array.isArray(result.invalid) ? result.invalid : []);
+    const details = error.details || result.details || {};
+    const missing = Array.isArray(error.missing) ? error.missing : (Array.isArray(result.missing) ? result.missing : []);
+    const invalidText = invalid.length
+      ? invalid.map((key) => details[key] || key).join(" / ")
+      : "";
     customerServiceChannelModal = {
       platform,
       saving: false,
-      status: { tone: "warn", label: "闇€琛ラ厤缃?" },
-      statusText: error.missing?.length
-        ? `杩樼己锛?{error.missing.join(" / ")}`
-        : (error.message || "杩炴帴娴嬭瘯鏈€氳繃锛岃妫€鏌ラ厤缃€?"),
+      status: { tone: "warn", label: "需补配置" },
+      statusText: invalidText
+        ? invalidText
+        : missing.length
+        ? `还缺：${missing.join(" / ")}`
+        : (result.message || error.message || "连接测试未通过，请检查配置。"),
     };
   }
   render();
 }
 
-function renderCustomerPlatformIcon(platform) {
-  const labelMap = {
-    douyin: "鎶?",
-    taobao: "娣?",
-    jd: "JD",
-    wechat: "寰?",
-    pdd: "鎷?",
-    kuaishou: "蹇?",
+async function syncCustomerServiceWecomMessages(platform = "wechat") {
+  customerServiceChannelModal = {
+    ...(customerServiceChannelModal || {}),
+    platform,
+    saving: true,
+    status: { tone: "warn", label: "同步中" },
+    statusText: "正在调用企业微信官方 sync_msg 主动同步客服消息...",
   };
-  return `<span class="cs-platform-icon ${escapeHtml(platform)}">${escapeHtml(labelMap[platform] || "搴?")}</span>`;
+  render();
+  try {
+    const payload = await api(`/api/customer-service/channels/${encodeURIComponent(platform)}/sync`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    updateFromPayload(payload);
+    const refreshedChannel = getCustomerServiceChannel(platform);
+    customerServiceChannelModal = {
+      platform,
+      saving: false,
+      status: customerServiceChannelStatus(refreshedChannel),
+      statusText: payload.result?.message || customerServiceWechatConnectionCopy(refreshedChannel).text,
+    };
+  } catch (error) {
+    if (error.state || error.customerService) updateFromPayload(error);
+    const refreshedChannel = getCustomerServiceChannel(platform);
+    customerServiceChannelModal = {
+      platform,
+      saving: false,
+      status: { tone: "warn", label: "同步失败" },
+      statusText: error.message || customerServiceWechatConnectionCopy(refreshedChannel).text || "企业微信主动同步失败。",
+    };
+  }
+  render();
 }
 
 function renderCustomerPlatformIcon(platform) {
@@ -7694,18 +10473,18 @@ function renderCustomerPlatformIcon(platform) {
     kuaishou: "/assets/brands/kuaishou.svg",
   };
   const nameMap = {
-    douyin: "鎶栭煶",
-    taobao: "娣樺疂",
-    jd: "浜笢",
-    wechat: "寰俊",
-    pdd: "鎷煎澶?",
-    kuaishou: "蹇墜",
+    douyin: "抖音",
+    taobao: "淘宝",
+    jd: "京东",
+    wechat: "企业微信",
+    pdd: "拼多多",
+    kuaishou: "快手",
   };
   const iconSrc = iconMap[platformKey];
   if (iconSrc) {
     return `<span class="cs-platform-icon ${escapeHtml(platformKey)}"><img src="${escapeHtml(iconSrc)}" alt="${escapeHtml(nameMap[platformKey] || platformKey)}" loading="lazy" /></span>`;
   }
-  return `<span class="cs-platform-icon unknown">${escapeHtml(nameMap[platformKey] || "搴?")}</span>`;
+  return `<span class="cs-platform-icon unknown">${escapeHtml(nameMap[platformKey] || "店铺")}</span>`;
 }
 
 function renderCustomerKnowledgeIcon(type) {
@@ -7765,43 +10544,85 @@ function renderCustomerService() {
   selectedCustomerStoreId = selectedStore.id;
   const selectedAiMode = selectedStore.aiMode || (selectedStore.aiOn ? "auto" : "off");
   const selectedAiModeText = customerServiceAiModeLabel(selectedAiMode);
-  const messages = getCustomerMessages(selectedStore.id);
+  const storeConversations = getCustomerServiceConversationsForStore(selectedStore.id);
+  const selectedConversation = getCustomerServiceConversation(selectedStore.id);
+  const messages = getCustomerMessages(selectedStore.id, selectedConversation?.id || "");
+  const conversationSignals = getCustomerServiceConversationSignals(selectedConversation);
+  const selectedConversationIndex = selectedConversation
+    ? storeConversations.findIndex((conversation) => conversation.id === selectedConversation.id)
+    : -1;
+  const selectedConversationName = selectedConversation
+    ? formatCustomerServiceConversationName(selectedConversation, selectedStore, { withIndex: true, index: selectedConversationIndex })
+    : "";
+  const selectedMessageAvatar = selectedConversation
+    ? renderCustomerServiceMessageAvatar(selectedConversation, selectedStore, { index: selectedConversationIndex })
+    : `<span class="cs-avatar">客</span>`;
+  const riskLabel = customerServiceRiskLabel(conversationSignals);
+  const effectiveAiModeText = conversationSignals.isEscalated ? "人工跟进中" : selectedAiModeText;
   const knowledgeCards = getCustomerKnowledgeCards();
   const onlineCount = stores.filter((item) => item.online).length;
   const aiCount = stores.filter((item) => item.aiOn).length;
   const todayConversations = stores.reduce((sum, item) => sum + item.conversations, 0);
   const realtimeLabel = {
-    connected: "瀹炴椂宸茶繛鎺?",
-    connecting: "瀹炴椂杩炴帴涓?",
-    disconnected: "瀹炴椂閲嶈繛涓?",
-    error: "瀹炴椂閲嶈繛涓?",
-    unsupported: "娴忚鍣ㄤ笉鏀寔瀹炴椂",
-    idle: "瀹炴椂鍑嗗涓?",
-  }[customerServiceRealtimeStatus] || "瀹炴椂鍑嗗涓?";
+    connected: "实时已连接",
+    connecting: "实时连接中",
+    disconnected: "实时重连中",
+    error: "实时重连中",
+    unsupported: "浏览器不支持实时",
+    idle: "实时准备中",
+  }[customerServiceRealtimeStatus] || "实时准备中";
   const realtimeOk = customerServiceRealtimeStatus === "connected";
+  const conversationListHtml = storeConversations.length
+    ? storeConversations.slice(0, 50).map((conversation, index) => {
+        const conversationMessages = getCustomerMessages(selectedStore.id, conversation.id);
+        const lastMessage = conversationMessages[conversationMessages.length - 1] || {};
+        const displayName = formatCustomerServiceConversationName(conversation, selectedStore, { withIndex: true, index });
+        const avatarHtml = renderCustomerServiceCustomerAvatar(conversation, selectedStore, { index });
+        const signals = getCustomerServiceConversationSignals(conversation);
+        const preview = String(lastMessage.text || conversation.lastMessage || "新会话").trim();
+        const time = lastMessage.time || formatCustomerServiceMessageTime(conversation.updatedAt || conversation.createdAt);
+        return `
+          <button type="button" class="cs-conversation-item ${conversation.id === selectedConversation?.id ? "active" : ""}" data-cs-conversation="${escapeHtml(conversation.id)}">
+            ${avatarHtml}
+            <span class="cs-conversation-copy">
+              <span class="cs-conversation-meta">
+                <strong>${escapeHtml(displayName)}</strong>
+                <em class="${signals.isEscalated ? "high" : ""}">${signals.isEscalated ? "高风险" : escapeHtml(time || "新")}</em>
+              </span>
+              <span>${escapeHtml(preview)}</span>
+            </span>
+          </button>
+        `;
+      }).join("")
+    : `
+      <div class="cs-conversation-empty">
+        <strong>等待真实客户消息</strong>
+        <span>客户通过企业微信、微信客服或 Webhook 发来消息后，会出现在这里。</span>
+      </div>
+    `;
   return `
     <section class="enterprise-page customer-service-page">
       <header class="cs-hero">
         <div class="cs-title">
           <span class="cs-title-icon">${lineIcon(`<path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"></path><path d="M9 10h6M9 14h4"></path>`)}</span>
           <div>
-            <h1>鏅鸿兘瀹㈡湇绠＄悊</h1>
-            <p>AI 椹卞姩鐨勫叏娓犻亾瀹㈡湇锛?脳24 灏忔椂鑷姩鍥炲锛屾彁鍗囧鎴蜂綋楠屻€?/p>
+            <h1>智能客服管理</h1>
+            <p>AI 驱动的全渠道客服，7×24 小时自动回复，提升客户体验。</p>
           </div>
         </div>
         <div class="cs-stats">
-          <article><span>${renderCustomerKnowledgeIcon("product")}</span><small>鍦ㄧ嚎搴楅摵</small><strong>${onlineCount}</strong><em>杈冩槰鏃?+2</em></article>
-          <article><span>${renderCustomerKnowledgeIcon("service")}</span><small>AI 鎵樼涓?/small><strong>${aiCount}</strong><em>鎵樼鐜?"${Math.round((aiCount / stores.length) * 100)}%</em></article>
-          <article><span>${renderCustomerKnowledgeIcon("order")}</span><small>浠婃棩浼氳瘽</small><strong>${todayConversations.toLocaleString("zh-CN")}</strong><em>杈冩槰鏃?+18.6%</em></article>
-          <article><span>${renderCustomerKnowledgeIcon("refund")}</span><small>鑷姩瑙ｅ喅鐜?/small><strong>82.4%</strong><em>Shopify 绾у悗鍙?/em></article>
+          <article><span>${renderCustomerKnowledgeIcon("product")}</span><small>在线店铺</small><strong>${onlineCount}</strong><em>较昨日 +2</em></article>
+          <article><span>${renderCustomerKnowledgeIcon("service")}</span><small>AI 托管中</small><strong>${aiCount}</strong><em>托管率 ${Math.round((aiCount / stores.length) * 100)}%</em></article>
+          <article><span>${renderCustomerKnowledgeIcon("order")}</span><small>今日会话</small><strong>${todayConversations.toLocaleString("zh-CN")}</strong><em>较昨日 +18.6%</em></article>
+          <article><span>${renderCustomerKnowledgeIcon("refund")}</span><small>自动解决率</small><strong>82.4%</strong><em>Shopify 级后台</em></article>
         </div>
       </header>
 
       <div class="cs-workspace">
         <aside class="cs-store-panel">
           <div class="cs-panel-head">
-            <div><h2>搴楅摵鏍?/h2><span>/ Store List</span></div>
-            <button type="button" class="cs-add-store">+ 娣诲姞搴楅摵</button>
+            <div><h2>店铺栏</h2><span>/ Store List</span></div>
+            <button type="button" class="cs-add-store">+ 添加店铺</button>
           </div>
           <div class="cs-store-list">
             ${stores.map((store) => {
@@ -7811,17 +10632,17 @@ function renderCustomerService() {
                 <article class="cs-store-card ${store.id === selectedStore.id ? "active" : ""}" data-cs-store="${escapeHtml(store.id)}">
                   ${renderCustomerPlatformIcon(store.platform)}
                   <div class="cs-store-copy">
-                    <strong>${escapeHtml(store.platformName)} 路 ${escapeHtml(store.name)}</strong>
-                    <span class="${store.online ? "online" : "offline"}">${store.online ? "鍦ㄧ嚎" : "绂荤嚎"}</span>
-                    <small>${escapeHtml(store.platformName)} 路 ${escapeHtml(channelState.label)}</small>
+                    <strong>${escapeHtml(store.platformName)} · ${escapeHtml(store.name)}</strong>
+                    <span class="${store.online ? "online" : "offline"}">${store.online ? "在线" : "离线"}</span>
+                    <small>${escapeHtml(store.platformName)} · ${escapeHtml(channelState.label)}</small>
                   </div>
                   <div class="cs-store-tools">
                     <button type="button" class="cs-channel-button ${escapeHtml(channelState.tone)}" data-cs-channel-config="${escapeHtml(store.platform)}">
-                      ${channelState.tone === "ok" ? "绠＄悊" : "杩炴帴"}
+                      ${channelState.tone === "ok" ? "管理" : "连接"}
                     </button>
-                    <label class="cs-ai-mode" title="AI 鍥炲绛栫暐">
+                    <label class="cs-ai-mode" title="AI 回复策略">
                       <span>AI</span>
-                      <select data-cs-ai-mode="${escapeHtml(store.id)}" aria-label="AI 鍥炲绛栫暐">
+                      <select data-cs-ai-mode="${escapeHtml(store.id)}" aria-label="AI 回复策略">
                         ${["off", "draft", "auto", "auto_high_confidence"].map((mode) => (
                           `<option value="${escapeHtml(mode)}" ${String(store.aiMode || (store.aiOn ? "auto" : "off")) === mode ? "selected" : ""}>${escapeHtml(customerServiceAiModeLabel(mode))}</option>`
                         )).join("")}
@@ -7832,68 +10653,102 @@ function renderCustomerService() {
               `;
             }).join("")}
           </div>
-          <button type="button" class="cs-more-store">鏇村搴楅摵锛?锛?/button>
+          <button type="button" class="cs-more-store">更多店铺（6）</button>
         </aside>
 
-        <main class="cs-chat-panel">
-          <div class="cs-chat-head">
-            <div class="cs-current-store">
-              ${renderCustomerPlatformIcon(selectedStore.platform)}
-              <div>
-                <strong>褰撳墠浼氳瘽锛?{escapeHtml(selectedStore.platformName)} 路 ${escapeHtml(selectedStore.name)}</strong>
-                <span class="${selectedStore.online ? "online" : "offline"}">${selectedStore.online ? "鍦ㄧ嚎" : "绂荤嚎"}</span>
+        <main class="cs-chat-panel ${conversationSignals.latestTicket ? "has-escalation" : ""}">
+          <div class="cs-chat-layout">
+            <aside class="cs-conversation-panel">
+              <div class="cs-conversation-head">
+                <strong>会话</strong>
+                <span>${storeConversations.length} 个真实会话</span>
               </div>
-            </div>
-            <div class="cs-chat-actions">
-              <span class="cs-pill ${realtimeOk ? "ok" : "warn"}">${escapeHtml(realtimeLabel)}</span>
-              <span class="cs-pill">${escapeHtml(selectedAiModeText)}</span>
-              <span class="cs-pill ${selectedStore.aiOn ? "ok" : "warn"}">${selectedStore.aiOn ? "AI 鍙弬涓?" : "AI 宸叉殏鍋?"}</span>
-              <button type="button" data-cs-transfer>${selectedStore.aiOn ? "杞汉宸ユ帴鍏?" : "鎭㈠ AI 鎵樼"}</button>
-            </div>
-          </div>
+              <div class="cs-conversation-list">
+                ${conversationListHtml}
+              </div>
+            </aside>
 
-          <div class="cs-chat-stream" id="customerChatStream">
-            ${messages.length ? messages.map((message) => `
-              <div class="cs-message-row ${message.role}">
-                ${message.role === "customer" ? `<span class="cs-avatar">瀹?/span>` : ""}
-                <div class="cs-message">
-                  <p>${escapeHtml(message.text)}</p>
-                  <time>${escapeHtml(message.time)}</time>
+            <section class="cs-chat-main">
+              <div class="cs-chat-head">
+                <div class="cs-current-store">
+                  ${renderCustomerPlatformIcon(selectedStore.platform)}
+                  <div>
+                    <strong>当前店铺：${escapeHtml(selectedStore.platformName)} · ${escapeHtml(selectedStore.name)}</strong>
+                    <span class="${selectedStore.online ? "online" : "offline"}">${selectedStore.online ? "在线" : "离线"}${selectedConversationName ? ` · ${escapeHtml(selectedConversationName)}` : " · 等待客户会话"}</span>
+                  </div>
                 </div>
-                ${message.role !== "customer" ? `<span class="cs-bot-avatar">${message.role === "human" ? "瀹㈡湇" : "AI"}</span>` : ""}
+                <div class="cs-chat-actions">
+                  <span class="cs-pill ${realtimeOk ? "ok" : "warn"}">${escapeHtml(realtimeLabel)}</span>
+                  ${riskLabel ? `<span class="cs-pill risk">${escapeHtml(riskLabel)}</span>` : ""}
+                  <span class="cs-pill">${escapeHtml(effectiveAiModeText)}</span>
+                  <span class="cs-pill ${conversationSignals.isEscalated ? "warn" : selectedStore.aiOn ? "ok" : "warn"}">${conversationSignals.isEscalated ? "AI 仅生成草稿" : selectedStore.aiOn ? "AI 可参与" : "AI 已暂停"}</span>
+                  <button type="button" data-cs-transfer>${selectedStore.aiOn ? "转人工接入" : "恢复 AI 托管"}</button>
+                </div>
               </div>
-            `).join("") : `
-              <div class="cs-empty-chat">
-                <strong>绛夊緟鐪熷疄瀹㈡埛浼氳瘽杩涘叆</strong>
-                <span>杩炴帴瀹樻柟娓犻亾銆乄ebhook 鎴栧鍏ユ秷鎭悗锛屼細璇濅細鍑虹幇鍦ㄨ繖閲屻€傚鏈嶅湪涓嬫柟杈撳叆鏃朵唬琛ㄤ汉宸ヤ粙鍏ュ洖澶嶃€?/span>
-              </div>
-            `}
-          </div>
 
-          <form class="cs-composer" id="customerServiceForm">
-            <div class="cs-quick-actions">
-              ${["璁㈠崟鏌ヨ", "鐗╂祦鏌ヨ", "鍞悗澶勭悊", "鎺ㄨ崘璇濇湳"].map((item) => `<button type="button" data-cs-quick="${escapeHtml(item)}">${escapeHtml(item)}</button>`).join("")}
-            </div>
-            <div class="cs-input-wrap">
-              <input name="message" autocomplete="off" placeholder="璇疯緭鍏ユ秷鎭紝Enter 鍙戦€?/ Shift + Enter 鎹㈣" />
-              <button type="submit">鍙戦€?/button>
-            </div>
-            <div class="cs-chat-status ${selectedStore.aiOn ? "ok" : "warn"}">
-              <span></span>${selectedStore.aiOn ? `${escapeHtml(selectedAiModeText)} | knowledge-base context | human can take over anytime` : "Human service is handling this; AI will not auto-send."}
-            </div>
-            ${customerServiceNotice ? `<div class="cs-runtime-notice warn">${escapeHtml(customerServiceNotice)}</div>` : ""}
-          </form>
+              ${conversationSignals.latestTicket ? `
+                <div class="cs-escalation-banner">
+                  <span>${conversationSignals.latestTicket.priority === "high" ? "高风险工单" : "人工工单"}</span>
+                  <strong>${escapeHtml(conversationSignals.latestTicket.title || "已创建人工跟进工单")}</strong>
+                  <p>
+                    状态：${escapeHtml(conversationSignals.latestTicket.status === "open" ? "待人工处理" : conversationSignals.latestTicket.status || "待处理")}
+                    ${conversationSignals.latestQuality ? ` · 质检：${escapeHtml(String(conversationSignals.latestQuality.score || "-"))} 分` : ""}
+                    ${conversationSignals.latestDecision?.routeReason ? ` · 原因：${escapeHtml(conversationSignals.latestDecision.routeReason)}` : ""}
+                  </p>
+                </div>
+              ` : ""}
+
+              <div class="cs-chat-stream" id="customerChatStream">
+                ${messages.length ? messages.map((message) => `
+                  <div class="cs-message-row ${message.role}">
+                    ${message.role === "customer" ? selectedMessageAvatar : ""}
+                    <div class="cs-message">
+                      <p>${escapeHtml(message.text)}</p>
+                      <time>
+                        ${escapeHtml(message.time)}
+                        ${message.role !== "customer" && message.deliverStatus === "delivered" ? `<span class="cs-message-tag">已送达企微</span>` : ""}
+                        ${message.role !== "customer" && message.deliverStatus === "failed" ? `<span class="cs-message-tag high" title="${escapeHtml(message.deliveryErrorMessage || "企微发送失败")}">企微发送失败</span>` : ""}
+                        ${selectedStore.platform === "wechat" && message.role !== "customer" && !message.deliverStatus ? `<span class="cs-message-tag warn" title="这条历史消息没有企微 send_msg 投递回执，不能证明客户已收到。">未确认送达企微</span>` : ""}
+                        ${message.ticketId ? `<span class="cs-message-tag high">已建工单</span>` : ""}
+                        ${message.source === "ai_guarded_handoff" ? `<span class="cs-message-tag">保护性回复</span>` : ""}
+                      </time>
+                    </div>
+                    ${message.role !== "customer" ? `<span class="cs-bot-avatar">${message.role === "human" ? "客服" : "AI"}</span>` : ""}
+                  </div>
+                `).join("") : `
+                  <div class="cs-empty-chat">
+                    <strong>等待真实客户会话进入</strong>
+                    <span>连接官方渠道、Webhook 或导入消息后，会话会出现在这里。客服在下方输入时代表人工介入回复。</span>
+                  </div>
+                `}
+              </div>
+
+              <form class="cs-composer" id="customerServiceForm">
+                <div class="cs-quick-actions">
+                  ${["订单查询", "物流查询", "售后处理", "推荐话术"].map((item) => `<button type="button" data-cs-quick="${escapeHtml(item)}">${escapeHtml(item)}</button>`).join("")}
+                </div>
+                <div class="cs-input-wrap">
+                  <input name="message" autocomplete="off" placeholder="请输入消息，Enter 发送 / Shift + Enter 换行" />
+                  <button type="submit">发送</button>
+                </div>
+                <div class="cs-chat-status ${selectedStore.aiOn ? "ok" : "warn"}">
+                  <span></span>${conversationSignals.isEscalated ? "高风险会话已转人工：AI 不再自动发送，只保留草稿和质检记录。" : selectedStore.aiOn ? `${escapeHtml(effectiveAiModeText)} | 知识库上下文 | 客服可随时接管` : "人工客服接管中，AI 不会自动发送。"}
+                </div>
+                ${customerServiceNotice ? `<div class="cs-runtime-notice warn">${escapeHtml(customerServiceNotice)}</div>` : ""}
+              </form>
+            </section>
+          </div>
         </main>
 
         <aside class="cs-brain-panel">
           <section class="cs-knowledge-card">
-            <div class="cs-right-tabs"><strong>鐭ヨ瘑搴?/strong><span>AI 鍥炲绛栫暐</span></div>
+            <div class="cs-right-tabs"><strong>知识库</strong><span>AI 回复策略</span></div>
             <div class="cs-knowledge-grid">
               ${knowledgeCards.map((item) => `
                 <button type="button" class="cs-knowledge-item ${expandedCustomerKnowledge === item.id ? "active" : ""}" data-cs-knowledge="${escapeHtml(item.id)}">
                   <span>${renderCustomerKnowledgeIcon(item.icon)}</span>
                   <strong>${escapeHtml(item.title)}</strong>
-                  <small>${escapeHtml(item.count)} 鏉?/small>
+                  <small>${escapeHtml(item.count)} 条</small>
                 </button>
               `).join("")}
             </div>
@@ -7902,25 +10757,33 @@ function renderCustomerService() {
             </div>
           </section>
 
-          <section class="cs-ai-flow">
-            <h3>AI 宸ヤ綔鍘熺悊</h3>
-            <p>瀛︿範鐭ヨ瘑搴?+ 澶фā鍨嬫帹鐞?= 鏅鸿兘鑷姩鍥炲</p>
-            <div class="cs-flow-row">
-              <article><span>${renderCustomerKnowledgeIcon("order")}</span><strong>鐭ヨ瘑搴撳涔?/strong><small>搴楅摵鐭ヨ瘑娌夋穩缁欑煡璇嗗簱</small></article>
-              <b>+</b>
-              <article><span>${lineIcon(`<path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"></path><circle cx="12" cy="12" r="4"></circle>`)}</span><strong>澶фā鍨嬫帹鐞?/strong><small>鐞嗚В鎰忓浘鐢熸垚鏈€浼樼瓟妗?/small></article>
-              <b>=</b>
-              <article><span>${renderCustomerKnowledgeIcon("service")}</span><strong>鑷姩鍥炲</strong><small>鑷劧璇█鐢熸垚 24/7 鍝嶅簲</small></article>
-            </div>
-          </section>
+          ${conversationSignals.latestTicket ? `
+            <section class="cs-risk-card">
+              <div class="cs-risk-head">
+                <span>${renderCustomerKnowledgeIcon("service")}</span>
+                <div>
+                  <h3>风险与工单</h3>
+                  <p>${escapeHtml(conversationSignals.latestTicket.priority === "high" ? "高风险客户情绪，需要人工跟进" : "已创建人工跟进")}</p>
+                </div>
+                <strong>${escapeHtml(conversationSignals.latestTicket.priority === "high" ? "High" : "Open")}</strong>
+              </div>
+              <p class="cs-risk-summary">${escapeHtml(conversationSignals.latestTicket.title || conversationSignals.latestDecision?.routeReason || "该会话已进入人工跟进。")}</p>
+              <div class="cs-risk-grid">
+                <div><small>工单状态</small><strong>${escapeHtml(conversationSignals.latestTicket.status === "open" ? "待人工处理" : conversationSignals.latestTicket.status || "待处理")}</strong></div>
+                <div><small>AI 路由</small><strong>${escapeHtml(conversationSignals.latestDecision?.route || "转人工")}</strong></div>
+                <div><small>情绪</small><strong>${escapeHtml(conversationSignals.latestSentiment?.sentiment || "negative")}</strong></div>
+                <div><small>质检</small><strong>${conversationSignals.latestQuality ? `${escapeHtml(String(conversationSignals.latestQuality.score || "-"))} 分` : "待质检"}</strong></div>
+              </div>
+            </section>
+          ` : ""}
 
           <section class="cs-health-card">
-            <div><h3>鐭ヨ瘑搴撳仴搴峰害</h3><strong>浼樼 92 鍒?/strong></div>
+            <div><h3>知识库健康度</h3><strong>优秀 92 分</strong></div>
             <div class="cs-health-bar"><i style="width:92%"></i></div>
-            <p><span>鐭ヨ瘑瑕嗙洊鐜?/span><strong>92%</strong></p>
-            <p><span>鐭ヨ瘑鍑嗙‘鐜?/span><strong>95%</strong></p>
-            <p><span>鏈€杩戞洿鏂?/span><strong>浠婂ぉ 09:32</strong></p>
-            <button type="button">鍘讳紭鍖栫煡璇嗗簱</button>
+            <p><span>知识覆盖率</span><strong>92%</strong></p>
+            <p><span>知识准确率</span><strong>95%</strong></p>
+            <p><span>最近更新</span><strong>今天 09:32</strong></p>
+            <button type="button">去优化知识库</button>
           </section>
         </aside>
       </div>
@@ -7943,7 +10806,19 @@ function bindCustomerServiceEvents() {
       if (event.target.closest("[data-cs-ai-toggle], [data-cs-ai-mode], [data-cs-channel-config]")) return;
       selectedCustomerStoreId = card.dataset.csStore || selectedCustomerStoreId;
       localStorage.setItem("selectedCustomerStoreId", selectedCustomerStoreId);
-      render();
+      const conversation = getCustomerServiceConversation(selectedCustomerStoreId);
+      if (conversation?.id) setActiveCustomerServiceConversationId(conversation.id);
+      render({ preserveCeoScroll: true });
+    });
+  });
+  document.getElementById("customerServiceConversationSelect")?.addEventListener("change", (event) => {
+    setActiveCustomerServiceConversationId(event.currentTarget.value || "");
+    render();
+  });
+  document.querySelectorAll("[data-cs-conversation]").forEach((button) => {
+    button.addEventListener("click", () => {
+      setActiveCustomerServiceConversationId(button.dataset.csConversation || "");
+      render({ preserveCeoScroll: true });
     });
   });
   document.querySelectorAll("[data-cs-channel-config]").forEach((button) => {
@@ -7977,9 +10852,9 @@ function bindCustomerServiceEvents() {
       event.currentTarget.disabled = true;
       try {
         await updateCustomerServiceAi(storeId, mode !== "off", mode);
-        customerServiceNotice = `宸插垏鎹负锛?{customerServiceAiModeLabel(mode)}`;
+        customerServiceNotice = `已切换为：${customerServiceAiModeLabel(mode)}`;
       } catch (error) {
-        customerServiceNotice = error.message || "AI 鍥炲绛栫暐淇濆瓨澶辫触锛岃妫€鏌ユ湇鍔¤繛鎺ュ悗閲嶈瘯銆?";
+        customerServiceNotice = error.message || "AI 回复策略保存失败，请检查服务连接后重试。";
       }
       render();
     });
@@ -7999,7 +10874,7 @@ function bindCustomerServiceEvents() {
       await updateCustomerServiceAi(store.id, !store.aiOn);
       customerServiceNotice = "";
     } catch (error) {
-      customerServiceNotice = error.message || "AI 鎺ョ鐘舵€佸垏鎹㈠け璐ワ紝璇锋鏌ユ湇鍔¤繛鎺ュ悗閲嶈瘯銆?";
+      customerServiceNotice = error.message || "AI 接管状态切换失败，请检查服务连接后重试。";
     }
     render();
   });
@@ -8008,10 +10883,10 @@ function bindCustomerServiceEvents() {
       const stores = getCustomerServiceStores();
       const store = stores.find((item) => item.id === selectedCustomerStoreId) || stores[0];
       const actionMap = {
-        "璁㈠崟鏌ヨ": "order-query",
-        "鐗╂祦鏌ヨ": "logistics-query",
-        "鍞悗澶勭悊": "after-sales-ticket",
-        "鎺ㄨ崘璇濇湳": "recommend-reply",
+        "订单查询": "order-query",
+        "物流查询": "logistics-query",
+        "售后处理": "after-sales-ticket",
+        "推荐话术": "recommend-reply",
       };
       const action = actionMap[button.dataset.csQuick] || "recommend-reply";
       button.disabled = true;
@@ -8019,16 +10894,16 @@ function bindCustomerServiceEvents() {
         const payload = await executeCustomerServiceQuickAction(store.id, action);
         const result = payload.result || {};
         if (result.status === "blocked") {
-          customerServiceNotice = result.message || "璇ュ姩浣滅己灏戝钩鍙版巿鏉冩垨涓氬姟鏁版嵁銆?";
+          customerServiceNotice = result.message || "该动作缺少平台授权或业务数据。";
         } else if (result.draft?.reply) {
-          customerServiceNotice = `AI 鑽夌宸茬敓鎴愶細${result.draft.reply}`;
+          customerServiceNotice = `AI 草稿已生成：${result.draft.reply}`;
         } else if (result.ticket?.title) {
-          customerServiceNotice = `宸插垱寤哄伐鍗曪細${result.ticket.title}`;
+          customerServiceNotice = `已创建工单：${result.ticket.title}`;
         } else {
-          customerServiceNotice = "鍔ㄤ綔宸插畬鎴愩€?";
+          customerServiceNotice = "动作已完成。";
         }
       } catch (error) {
-        customerServiceNotice = error.message || "蹇嵎鍔ㄤ綔鎵ц澶辫触锛岃妫€鏌ユ笭閬撴巿鏉冨拰鏁版嵁婧愩€?";
+        customerServiceNotice = error.message || "快捷动作执行失败，请检查渠道授权和数据源。";
       }
       render();
     });
@@ -8048,7 +10923,7 @@ function bindCustomerServiceEvents() {
       return;
     } catch (error) {
       if (input) input.value = text;
-      customerServiceNotice = error.message || "娑堟伅鍙戦€佸け璐ワ紝璇锋鏌ュ鏈嶆湇鍔¤繛鎺ュ悗閲嶈瘯銆?";
+      customerServiceNotice = error.message || "消息发送失败，请检查客服服务连接后重试。";
       render();
       return;
     }
@@ -8227,7 +11102,7 @@ function renderIntegrations() {
               <h3>鍙敤鎻掍欢搴?/h3>
               <p>鎷栨嫿鎻掍欢鍒拌建閬撴彃妲借繘琛岃繛鎺?/p>
             </div>
-            <button class="plugin-market-button" type="button" data-tab-jump="integrations">鎻掍欢甯傚満</button>
+            <button class="plugin-market-button" type="button" data-open-skill-marketplace>插件市场</button>
           </div>
           <div class="plugin-dock-filter">
             <span>鍏ㄩ儴绫诲瀷</span>
@@ -8354,6 +11229,13 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       category: fallback.category,
       ready,
       enabled,
+      productionStatus: skill.productionStatus || "",
+      productionReady: Boolean(skill.productionReady),
+      productionSeverity: skill.productionSeverity || "",
+      productionStatusLabel: skill.productionStatusLabel || "",
+      productionTone: skill.productionTone || "",
+      productionReason: skill.productionReason || "",
+      productionNextStep: skill.productionNextStep || "",
       icon: fallback.icon || renderSkillCapabilityIcon(skill.category ? skill : { category: fallback.skillCategory || fallback.category }),
     };
   };
@@ -8560,6 +11442,9 @@ function renderIntegrationPluginModule(plugin = null, options = {}) {
   if (!plugin) return "";
   const connectedTone = plugin.ready ? "connected" : "pending";
   const enabledTone = plugin.enabled ? "enabled" : "disabled";
+  const productionTone = plugin.productionTone || (plugin.productionReady ? "ready" : plugin.kind === "skill" ? "blocked" : "");
+  const productionLabel = plugin.productionStatusLabel || "";
+  const productionTitle = [plugin.productionReason, plugin.productionNextStep].filter(Boolean).join(" ");
   const actionHtml = plugin.kind === "skill"
     ? `
       <button class="plugin-action" type="button" data-config-skill="${escapeHtml(plugin.skillId)}">${plugin.ready ? "绠＄悊" : "杩炴帴"}</button>
@@ -8578,6 +11463,7 @@ function renderIntegrationPluginModule(plugin = null, options = {}) {
       <span class="plugin-copy">
         <strong>${escapeHtml(plugin.name)}</strong>
         <small>${escapeHtml(plugin.description)}</small>
+        ${productionLabel ? `<em class="plugin-production-pill ${escapeHtml(productionTone)}" title="${escapeHtml(productionTitle)}">${escapeHtml(productionLabel)}</em>` : ""}
       </span>
       <span class="plugin-lights" aria-label="杩炴帴鍜屽惎鐢ㄧ姸鎬?">
         <i class="status-light ${connectedTone}" title="${plugin.ready ? "Connected" : "Pending"}"></i>
@@ -8704,6 +11590,7 @@ function ownerSkillSummary(item = {}) {
     document_office: "澶勭悊 PDF銆乄ord銆丒xcel銆丳PT銆佺鍚嶅拰姘村嵃",
     azure_document_intelligence: "瑙ｆ瀽澶嶆潅鏂囨。銆佹壂鎻忎欢銆佽〃鏍煎拰寮曠敤",
     firecrawl_web_access: "鎶撳彇缃戦〉銆佹悳绱俊鎭€佺洃鎺ч〉闈㈠彉鍖?",
+    web_research: "检索公开网页、读取 URL、生成带来源引用的研究结果",
     webapp_testing: "鑷姩鎵撳紑椤甸潰骞堕獙鏀跺叧閿祦绋?",
     cloudflare_runtime: "鎶婂簲鐢ㄥ彂甯冨埌鍏綉骞惰繍琛屽畾鏃朵换鍔?",
     courier_notifications: "閫氳繃閭欢銆佺煭淇℃垨缇ゆ満鍣ㄤ汉鍙戦€侀€氱煡",
@@ -9172,8 +12059,8 @@ function renderProfileCenter() {
     <section class="enterprise-page profile-center-page">
       <div class="page-title-row">
         <div>
-          <h1>涓汉涓績</h1>
-          <p>璐﹀彿銆佽澶囥€佹湰鍦版暟鎹竟鐣屽拰涓汉浜や粯閰嶇疆缁熶竴鏀惧湪杩欓噷銆?/p>
+          <h1>个人中心</h1>
+          <p>账户、设备、本地数据边界和个人交付配置统一放在这里。</p>
         </div>
       </div>
       ${renderHybridRuntimePanel()}
@@ -9190,47 +12077,47 @@ function renderPersonalProfileOverview() {
   const runtime = state?.hybridRuntime || {};
   const deliverableCount = (state.missions || []).reduce((sum, mission) => sum + (mission.delivery?.files?.length || mission.artifacts?.length || 0), 0);
   const localItems = [
-    { label: "涓婁紶鏂囦欢", value: runtime.localData?.uploads ?? state.uploads?.length ?? 0 },
-    { label: "浜や粯浜х墿", value: runtime.localData?.outputs ?? deliverableCount },
-    { label: "鐭ヨ瘑搴?", value: state.knowledge?.length ?? 0 },
-    { label: "鏂囨。婧?", value: state.documentSources?.length ?? 0 },
+    { label: "上传文件", value: runtime.localData?.uploads ?? state.uploads?.length ?? 0 },
+    { label: "交付产物", value: runtime.localData?.outputs ?? deliverableCount },
+    { label: "知识库", value: state.knowledge?.length ?? 0 },
+    { label: "文档源", value: state.documentSources?.length ?? 0 },
   ];
   return `
     <section class="personal-profile-grid">
       <article class="enterprise-card personal-profile-card">
         <div class="subcard-head">
           <div>
-            <h3>璐﹀彿璧勬枡</h3>
-            <p>杩欓噷淇濈暀鐢ㄦ埛韬唤銆佸椁愬拰璁惧鐘舵€併€傚閮ㄨ兘鍔涜繛鎺ヨ鍒伴泦鎴愪腑蹇冨畬鎴愩€?/p>
+            <h3>账户资料</h3>
+            <p>这里保留用户身份、套餐和设备状态。外部能力连接请到集成中心完成。</p>
           </div>
-          ${renderEnterpriseStatus(account.status || "active", account.status === "banned" ? "宸插皝绂?" : "姝ｅ父")}
+          ${renderEnterpriseStatus(account.status || "active", account.status === "banned" ? "已封禁" : "正常")}
         </div>
         <div class="personal-profile-main">
           <div class="account-avatar">${escapeHtml((profile.companyName || profile.ownerName || "L").slice(0, 1).toUpperCase())}</div>
           <div>
             <strong>${escapeHtml(profile.ownerName || account.name || "Lamboo User")}</strong>
-            <span>${escapeHtml(profile.contactEmail || account.email || profile.email?.username || "鏈粦瀹氶偖绠?")}</span>
-            <small>${escapeHtml(profile.companyName || "涓汉宸ヤ綔绌洪棿")}</small>
+            <span>${escapeHtml(profile.contactEmail || account.email || profile.email?.username || "未绑定邮箱")}</span>
+            <small>${escapeHtml(profile.companyName || "个人工作空间")}</small>
           </div>
         </div>
         <div class="profile-summary-grid">
-          <span><b>${escapeHtml(planId)}</b><small>褰撳墠濂楅</small></span>
-          <span><b>${escapeHtml(subscription.status || "local")}</b><small>璁㈤槄鐘舵€?/small></span>
-          <span><b>${escapeHtml(state.controlPlane?.devices?.length || 1)}</b><small>缁戝畾璁惧</small></span>
+          <span><b>${escapeHtml(planId)}</b><small>当前套餐</small></span>
+          <span><b>${escapeHtml(subscription.status || "local")}</b><small>订阅状态</small></span>
+          <span><b>${escapeHtml(state.controlPlane?.devices?.length || 1)}</b><small>绑定设备</small></span>
         </div>
         <div class="profile-action-row">
-          <button class="btn small" type="button" data-open-profile-section="identity">缂栬緫涓汉璧勬枡</button>
-          <button class="btn small" type="button" data-open-profile-section="documents">绛惧悕涓庢按鍗?/button>
+          <button class="btn small" type="button" data-open-profile-section="identity">编辑个人资料</button>
+          <button class="btn small" type="button" data-open-profile-section="documents">签名与水印</button>
         </div>
       </article>
 
       <article class="enterprise-card personal-profile-card">
         <div class="subcard-head">
           <div>
-            <h3>鏈湴鏁版嵁</h3>
-            <p>鏂囦欢銆佷骇鐗╁拰鐭ヨ瘑搴撻粯璁ょ暀鍦ㄦ湰鏈?Runtime銆?/p>
+            <h3>本地数据</h3>
+            <p>文件、产物和知识库默认留在本机 Runtime。</p>
           </div>
-          ${renderEnterpriseStatus("ready", "鏈湴灏辩华")}
+          ${renderEnterpriseStatus("ready", "本地就绪")}
         </div>
         <div class="profile-summary-grid local-data-grid">
           ${localItems.map((item) => `
@@ -9242,13 +12129,13 @@ function renderPersonalProfileOverview() {
       <article class="enterprise-card personal-profile-card">
         <div class="subcard-head">
           <div>
-            <h3>搴旂敤璁剧疆</h3>
-            <p>鍋忓ソ銆佹ā鍨嬨€佸畨鍏ㄦā寮忓拰浼佷笟澧炲己鑳藉姏鏀惧湪璁剧疆椤电淮鎶ゃ€?/p>
+            <h3>应用设置</h3>
+            <p>偏好、模型、安全模式和企业增强能力放在设置页维护。</p>
           </div>
         </div>
         <div class="profile-action-row">
-          <button class="btn primary" type="button" data-tab-jump="settings">杩涘叆璁剧疆</button>
-          <button class="btn" type="button" data-tab-jump="integrations">杩涘叆闆嗘垚涓績</button>
+          <button class="btn primary" type="button" data-tab-jump="settings">进入设置</button>
+          <button class="btn" type="button" data-tab-jump="integrations">进入集成中心</button>
         </div>
       </article>
     </section>
@@ -9256,50 +12143,428 @@ function renderPersonalProfileOverview() {
 }
 
 function renderSettings() {
+  const sections = getSettingsSections();
+  const current = sections.find((item) => item.id === settingsSection) || sections[0];
+  const isModelSection = current.id === "models";
   return `
     <section class="enterprise-page settings-page">
-      <div class="page-title-row">
-        <div>
-          <h1>璁剧疆</h1>
-          <p>绠＄悊搴旂敤澶栬銆佺紪杈戝櫒鍋忓ソ銆佹潈闄愮瓥鐣ュ拰鑷畾涔夋ā鍨嬨€?/p>
-        </div>
+      <div class="settings-shell">
+        <aside class="settings-nav-panel">
+          <button class="settings-back-button" type="button" data-tab-jump="ceo">← 返回工作台</button>
+          <div class="settings-search-box">搜索设置...</div>
+          <div class="settings-nav-group">
+            <span>个人</span>
+            ${sections.slice(0, 4).map(renderSettingsNavItem).join("")}
+          </div>
+          <div class="settings-nav-group">
+            <span>能力与安全</span>
+            ${sections.slice(4, 8).map(renderSettingsNavItem).join("")}
+          </div>
+        </aside>
+        <main class="settings-detail-panel">
+          <div class="settings-detail-head">
+            <div>
+              <span class="settings-kicker">${escapeHtml(current.kicker)}</span>
+              <h1>${escapeHtml(current.title)}</h1>
+              <p>${escapeHtml(current.description)}</p>
+            </div>
+            ${renderEnterpriseStatus(isModelSection ? (state.hybridRuntime?.enterpriseSecurity?.status || "needs_config") : "ready", isModelSection ? "模型路由" : "可保存")}
+          </div>
+          ${isModelSection ? renderEnterpriseSecuritySettings() : `
+            <form class="settings-detail-form" id="settingsProfileForm">
+              ${renderSettingsSectionContent(current.id)}
+              <div class="settings-save-bar">
+                <span>修改会保存到本地 Runtime，后续 CEO / Worker Agent 会按这些偏好执行。</span>
+                <button class="btn primary" type="submit" ${busy ? "disabled" : ""}>保存设置</button>
+              </div>
+            </form>
+          `}
+        </main>
       </div>
-      <div class="settings-console-grid">
-        <article class="enterprise-card settings-preference-card">
-          <div class="settings-preference-icon settings-preference-theme"></div>
-          <div>
-            <h3>澶栬涓庝富棰?/h3>
-            <p>棰勭暀鍝佺墝鑹层€佹繁娴呰壊妯″紡銆侀〉闈㈠瘑搴﹀拰鍔ㄦ晥鍋忓ソ鐨勯厤缃叆鍙ｃ€?/p>
-          </div>
-          <span>寰呴厤缃?/span>
-        </article>
-        <article class="enterprise-card settings-preference-card">
-          <div class="settings-preference-icon settings-preference-code"></div>
-          <div>
-            <h3>浠ｇ爜涓庨槄璇讳綋楠?/h3>
-            <p>棰勭暀浠ｇ爜瀛椾綋銆佸瓧鍙枫€丮arkdown 棰勮鍜屾枃妗ｅ脊绐楅槄璇绘牱寮忋€?/p>
-          </div>
-          <span>寰呴厤缃?/span>
-        </article>
-        <article class="enterprise-card settings-preference-card">
-          <div class="settings-preference-icon settings-preference-model"></div>
-          <div>
-            <h3>妯″瀷鍋忓ソ</h3>
-            <p>棰勭暀 CEO Brain銆乄orker Agent銆佹枃妗ｈ瑙夋ā鍨嬪拰鎴愭湰绛栫暐閰嶇疆銆?/p>
-          </div>
-          <span>寰呴厤缃?/span>
-        </article>
-        <article class="enterprise-card settings-preference-card">
-          <div class="settings-preference-icon settings-preference-shield"></div>
-          <div>
-            <h3>鏉冮檺涓庡畨鍏?/h3>
-            <p>棰勭暀璁惧缁戝畾銆佹晱鎰熸搷浣滅‘璁ゃ€佹暟鎹暀鏈湴鍜屽璁℃棩蹇楃瓥鐣ャ€?/p>
-          </div>
-          <span>寰呴厤缃?/span>
-        </article>
-      </div>
-      ${renderEnterpriseSecuritySettings()}
     </section>
+  `;
+}
+
+function getSettingsSections() {
+  return [
+    { id: "general", title: "常规", kicker: "General", description: "工作模式、默认行为和输入习惯。" },
+    { id: "industry", title: "行业系统", kicker: "Industry", description: "当前开通的行业系统，由购买、套餐权益或交付配置绑定。" },
+    { id: "profile", title: "个人资料", kicker: "Profile", description: "身份、公司和默认联系信息。" },
+    { id: "appearance", title: "外观", kicker: "Appearance", description: "主题、界面密度、字体和动效偏好。" },
+    { id: "shortcuts", title: "快捷键", kicker: "Shortcuts", description: "发送、上传和常用操作的键盘习惯。" },
+    { id: "permissions", title: "权限", kicker: "Permissions", description: "新能力启用、外发、签名和高风险动作确认。" },
+    { id: "models", title: "模型配置", kicker: "Models", description: "云端额度、BYOK 和企业私有模型网关。" },
+    { id: "documents", title: "文档与交付", kicker: "Documents", description: "电子签名、水印、外发和交付确认策略。" },
+    { id: "notifications", title: "通知与报告", kicker: "Notifications", description: "邮件扫描、报告推送和企业群通知。" },
+  ];
+}
+
+function renderSettingsNavItem(item) {
+  return `
+    <button class="settings-nav-item ${settingsSection === item.id ? "active" : ""}" type="button" data-settings-section="${escapeHtml(item.id)}">
+      <span>${settingsIcon(item.id)}</span>
+      <strong>${escapeHtml(item.title)}</strong>
+      <small>${escapeHtml(item.kicker)}</small>
+    </button>
+  `;
+}
+
+function settingsIcon(id) {
+  const icons = {
+    general: "⚙",
+    industry: "▦",
+    profile: "◎",
+    appearance: "☼",
+    shortcuts: "⌘",
+    permissions: "◈",
+    models: "◇",
+    documents: "▣",
+    notifications: "◌",
+  };
+  return icons[id] || "•";
+}
+
+function getProfilePreferences() {
+  const preferences = getProfile()?.preferences || {};
+  return {
+    workMode: preferences.workMode || "technical",
+    detailLevel: preferences.detailLevel || "balanced",
+    defaultEditor: preferences.defaultEditor || "VS Code",
+    runtimeEnvironment: preferences.runtimeEnvironment || "windows_native",
+    startPage: preferences.startPage || "ceo",
+    theme: preferences.theme || "light",
+    accentColor: preferences.accentColor || "#2563eb",
+    uiDensity: preferences.uiDensity || "compact",
+    motionLevel: preferences.motionLevel || "smooth",
+    uiFont: preferences.uiFont || "Geist / HarmonyOS Sans",
+    codeFont: preferences.codeFont || "JetBrains Mono",
+    enterToSend: preferences.enterToSend !== false,
+    showCeoPet: preferences.showCeoPet !== false,
+    autoOpenDeliverablePreview: Boolean(preferences.autoOpenDeliverablePreview),
+  };
+}
+
+function renderIndustryPackChoice(profile = {}) {
+  const packs = getIndustryPacksForUi();
+  const selectedId = profile.industryPackId || getSelectedIndustryPack()?.id || "commerce";
+  if (!packs.length) {
+    return settingsRow("当前开通行业系统", "后端暂未返回行业蓝图。", `<input class="field" name="industryPackId" value="${escapeHtml(selectedId)}" readonly />`);
+  }
+  return `
+    <div class="settings-row stacked">
+      <div>
+        <strong>当前开通行业系统</strong>
+        <small>由购买、套餐权益或交付配置绑定。客户侧只查看当前版本，不在产品内自行切换行业系统。</small>
+      </div>
+      <input type="hidden" name="industryPackId" value="${escapeHtml(selectedId)}" />
+      <div class="settings-choice-grid industry-pack-grid industry-pack-grid-readonly">
+        ${packs.map((pack) => {
+          const active = selectedId === pack.id;
+          const modules = getIndustryPackModules(pack).slice(0, 4).map(industryLabelFromId);
+          const connectors = getIndustryPackConnectors(pack);
+          const kpis = getIndustryPackKpis(pack);
+          const deliverables = getIndustryPackDeliverables(pack);
+          return `
+            <article class="settings-choice industry-pack-choice ${active ? "selected" : "locked"}">
+              <span class="industry-pack-lock">${active ? "当前开通" : "未开通"}</span>
+              <span>
+                <b>${escapeHtml(getIndustryPackDisplayName(pack))}</b>
+                ${getIndustryPackChineseName(pack) ? `<small class="industry-pack-name">${escapeHtml(getIndustryPackChineseName(pack))}</small>` : ""}
+                <small>${escapeHtml(getIndustryPackPositioning(pack))}</small>
+                ${getIndustryPackBuyer(pack) ? `<small>面向：${escapeHtml(getIndustryPackBuyer(pack))}</small>` : ""}
+                <span class="industry-pack-tags">
+                  ${modules.map((item) => `<i>${escapeHtml(item)}</i>`).join("")}
+                </span>
+                <small class="industry-pack-foot">${connectors.length} 个连接器 · ${kpis.length} 个指标 · ${deliverables.length} 类交付</small>
+              </span>
+              <em></em>
+            </article>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderSettingsSectionContent(section) {
+  const profile = getProfile();
+  const preferences = getProfilePreferences();
+  const approvalPolicy = profile.approvalPolicy || {};
+  const email = profile.email || {};
+  const notifications = profile.notifications || {};
+  const signature = profile.signature || {};
+  const watermark = profile.watermark || {};
+  const scanInterval = getScanIntervalParts(email.scanIntervalMinutes);
+  if (section === "industry") {
+    const selectedPack = getSelectedIndustryPack();
+    const selectedDeliverables = getIndustryPackDeliverables(selectedPack);
+    const selectedModules = getIndustryPackModules(selectedPack).slice(0, 8).map(industryLabelFromId);
+    return `
+      <div class="settings-section-block">
+        <h2>行业系统</h2>
+        <p class="settings-block-desc">同一个 Lamboo 内核，可以包装成不同客户真正愿意购买的行业系统。当前版本来自购买和交付配置；这里不是给客户选行业，而是让 CEO Brain 读取已开通版本的上下文、默认模块、指标和交付边界。</p>
+        ${renderIndustryPackChoice(profile)}
+        ${selectedPack ? `
+          <section class="industry-pack-runtime-summary">
+            <div>
+              <span class="badge ok">${escapeHtml(getIndustryPackDisplayName(selectedPack))}</span>
+              <h3>${escapeHtml(getIndustryPackValuePromise(selectedPack) || getIndustryPackPositioning(selectedPack))}</h3>
+            </div>
+            <div class="industry-pack-runtime-grid">
+              <article>
+                <strong>默认模块</strong>
+                <p>${selectedModules.map(escapeHtml).join(" / ")}</p>
+              </article>
+              <article>
+                <strong>客户可见交付</strong>
+                <p>${selectedDeliverables.map(industryLabelFromId).map(escapeHtml).join(" / ")}</p>
+              </article>
+            </div>
+          </section>
+        ` : ""}
+        ${selectedPack ? settingsRow("CEO 行业上下文", "派发任务时会作为背景提供给 CEO。", `<textarea class="field" readonly rows="5">${escapeHtml(state?.industryCeoContext || selectedPack.ceoContext || "")}</textarea>`) : ""}
+      </div>
+    `;
+  }
+  if (section === "profile") {
+    return `
+      <div class="settings-section-block">
+        <h2>账户信息</h2>
+        ${settingsRow("负责人姓名", "用于默认签名、邮件发件人和交付文档抬头。", `<input class="field" name="ownerName" placeholder="负责人姓名" value="${escapeHtml(profile.ownerName || "")}" />`)}
+        ${settingsRow("公司 / 工作空间", "显示在桌面端、官网下载页和交付说明中。", `<input class="field" name="companyName" placeholder="公司名称" value="${escapeHtml(profile.companyName || "")}" />`)}
+        ${settingsRow("默认联系邮箱", "用于接收报告、测试邮件和交付回执。", `<input class="field" name="contactEmail" placeholder="name@company.com" value="${escapeHtml(profile.contactEmail || "")}" />`)}
+      </div>
+    `;
+  }
+  if (section === "appearance") {
+    return `
+      <div class="settings-section-block">
+        <h2>显示与外观</h2>
+        ${choiceRow("主题", "影响后台、桌面端和弹窗的默认配色。", "preferences.theme", preferences.theme, [
+          ["system", "跟随系统", "自动切换浅色 / 深色"],
+          ["light", "浅色", "干净明亮，适合日常办公"],
+          ["dark", "深色", "低亮度环境使用"],
+        ])}
+        ${settingsRow("强调色", "用于按钮、状态和重点信息。", `<input class="field" name="preferences.accentColor" value="${escapeHtml(preferences.accentColor)}" />`)}
+        ${selectRow("界面密度", "笔记本屏幕建议使用紧凑模式。", "preferences.uiDensity", preferences.uiDensity, [
+          ["comfortable", "舒适"],
+          ["compact", "紧凑"],
+          ["dense", "高密度"],
+        ])}
+        ${selectRow("动效级别", "影响抽屉、浮窗和 Agent 卡片动效。", "preferences.motionLevel", preferences.motionLevel, [
+          ["reduced", "减少动效"],
+          ["smooth", "平滑"],
+          ["cinematic", "增强动效"],
+        ])}
+        ${settingsRow("UI 字体", "用于页面文本和表单。", `<input class="field" name="preferences.uiFont" value="${escapeHtml(preferences.uiFont)}" />`)}
+        ${settingsRow("代码字体", "用于日志、JSON、Markdown 代码块。", `<input class="field" name="preferences.codeFont" value="${escapeHtml(preferences.codeFont)}" />`)}
+      </div>
+    `;
+  }
+  if (section === "shortcuts") {
+    return `
+      <div class="settings-section-block">
+        <h2>快捷操作</h2>
+        ${toggleRow("Enter 发送", "开启后 Enter 直接派发，Shift + Enter 换行。", "preferences.enterToSend", preferences.enterToSend)}
+        ${toggleRow("显示 CEO 桌宠", "开启后 CEO 回复会以浮窗形式展示。", "preferences.showCeoPet", preferences.showCeoPet)}
+        ${toggleRow("交付物自动预览", "任务完成后自动打开页面内预览弹窗。", "preferences.autoOpenDeliverablePreview", preferences.autoOpenDeliverablePreview)}
+        ${selectRow("默认打开目标", "从文件或产物跳转时优先使用的工具。", "preferences.defaultEditor", preferences.defaultEditor, [
+          ["VS Code", "VS Code"],
+          ["系统默认", "系统默认"],
+          ["文件夹", "文件夹"],
+        ])}
+      </div>
+    `;
+  }
+  if (section === "permissions") {
+    return `
+      <div class="settings-section-block">
+        <h2>能力启用策略</h2>
+        ${renderRuntimeApprovalOptions(getSkillRuntimeApprovalMode())}
+        <h2>敏感动作确认</h2>
+        ${toggleRow("外发前确认", "向客户、员工或群机器人发送内容前需要确认。", "approvalPolicy.requireConfirmationForSending", approvalPolicy.requireConfirmationForSending !== false)}
+        ${toggleRow("电子签名前确认", "使用你的电子签名处理文件前需要确认。", "approvalPolicy.requireConfirmationForSignature", approvalPolicy.requireConfirmationForSignature !== false)}
+        ${toggleRow("低风险审批自动通过", "请假、常规证明等低风险文档可由系统自动通过。", "approvalPolicy.autoApproveLeave", approvalPolicy.autoApproveLeave)}
+        ${toggleRow("文档生成后自动发送", "仅建议在稳定的客户流程中开启。", "approvalPolicy.autoSendGeneratedDocs", approvalPolicy.autoSendGeneratedDocs)}
+      </div>
+    `;
+  }
+  if (section === "documents") {
+    return `
+      <div class="settings-section-block">
+        <h2>签名与水印</h2>
+        ${toggleRow("启用电子签名", "允许 Code Agent 在文档末尾放置签名图片。", "signature.enabled", signature.enabled)}
+        ${settingsRow("签名人姓名", "用于审批文件、证明和合同处理。", `<input class="field" name="signature.signerName" placeholder="签名人姓名" value="${escapeHtml(signature.signerName || "")}" />`)}
+        ${settingsRow("签名图片路径", "本机图片路径，建议使用透明 PNG。", `<input class="field" name="signature.imagePath" placeholder="E:\\签名\\signature.png" value="${escapeHtml(signature.imagePath || "")}" />`)}
+        ${toggleRow("启用默认水印", "生成 PDF、报告或图片时使用默认水印。", "watermark.enabled", watermark.enabled)}
+        ${settingsRow("水印文字", "例如公司名称、部门或个人标识。", `<input class="field" name="watermark.text" placeholder="默认水印文字" value="${escapeHtml(watermark.text || "")}" />`)}
+        ${settingsRow("水印透明度", "0 到 1 之间，建议 0.12 - 0.2。", `<input class="field" name="watermark.opacity" placeholder="0.16" value="${escapeHtml(watermark.opacity ?? 0.16)}" />`)}
+      </div>
+    `;
+  }
+  if (section === "notifications") {
+    return `
+      <div class="settings-section-block">
+        <h2>邮箱扫描与发送</h2>
+        ${toggleRow("启用邮箱能力", "允许 Craft Agent 发送交付文件和通知。", "email.enabled", email.enabled)}
+        ${toggleRow("定期扫描邮箱", "用于收集客户反馈、Bug、审批请求和附件。", "email.scanEnabled", email.scanEnabled)}
+        ${settingsRow("扫描频率", "支持按分钟或小时扫描。", `
+          <div class="settings-inline-control">
+            <input class="field" type="number" min="1" step="1" name="email.scanIntervalValue" value="${escapeHtml(scanInterval.value)}" />
+            <select class="field" name="email.scanIntervalUnit">
+              <option value="minutes" ${selectIf(scanInterval.unit, "minutes")}>分钟</option>
+              <option value="hours" ${selectIf(scanInterval.unit, "hours")}>小时</option>
+            </select>
+          </div>
+        `)}
+        ${settingsRow("收信服务", "邮箱收信服务器和端口。", `
+          <div class="settings-inline-control">
+            <input class="field" name="email.imapHost" placeholder="imap.163.com" value="${escapeHtml(email.imapHost || "")}" />
+            <input class="field" name="email.imapPort" placeholder="993" value="${escapeHtml(email.imapPort || "993")}" />
+          </div>
+        `)}
+        ${settingsRow("发信服务", "邮箱发信服务器和端口。", `
+          <div class="settings-inline-control">
+            <input class="field" name="email.smtpHost" placeholder="smtp.163.com" value="${escapeHtml(email.smtpHost || "")}" />
+            <input class="field" name="email.smtpPort" placeholder="465" value="${escapeHtml(email.smtpPort || "465")}" />
+          </div>
+        `)}
+        ${settingsRow("邮箱账号", "用于发件和扫描。", `<input class="field" name="email.username" placeholder="name@company.com" value="${escapeHtml(email.username || "")}" />`)}
+        ${settingsRow("授权码", "邮箱后台生成的应用专用密码。", `<input class="field" type="password" name="email.smtpPassword" placeholder="邮箱授权码 / 应用专用密码" value="${escapeHtml(email.smtpPassword || "")}" />`)}
+        ${settingsRow("发件人名称", "收件人看到的名称。", `<input class="field" name="email.fromName" placeholder="Lamboo AI" value="${escapeHtml(email.fromName || "")}" />`)}
+        <h2>企业通知</h2>
+        ${toggleRow("启用报告推送", "Watch Mission 生成一屏清单后自动推送。", "notifications.enabled", notifications.enabled)}
+        ${toggleRow("自动推送监控报告", "长期监控任务完成后推送到企业群。", "notifications.sendWatchReports", notifications.sendWatchReports !== false)}
+        ${selectRow("通知渠道", "选择企业微信群、飞书、钉钉或通用 Webhook。", "notifications.provider", notifications.provider || "generic", [
+          ["generic", "通用 Webhook"],
+          ["wecom", "企业微信机器人"],
+          ["feishu", "飞书机器人"],
+          ["dingtalk", "钉钉机器人"],
+        ])}
+        ${settingsRow("Webhook 地址", "机器人或自建接收器地址。", `<input class="field" name="notifications.webhookUrl" placeholder="https://..." value="${escapeHtml(notifications.webhookUrl || "")}" />`)}
+        ${settingsRow("默认接收人", "群名、邮箱或负责人备注。", `<input class="field" name="notifications.defaultRecipient" placeholder="运营群 / 负责人" value="${escapeHtml(notifications.defaultRecipient || "")}" />`)}
+        ${settingsRow("签名密钥", "飞书 / 钉钉等渠道可选。", `<input class="field" type="password" name="notifications.secret" placeholder="签名密钥" value="${escapeHtml(notifications.secret || "")}" />`)}
+      </div>
+    `;
+  }
+  return `
+    <div class="settings-section-block">
+      <h2>常规</h2>
+      ${choiceRow("工作模式", "决定 CEO 回复展示多少执行细节。", "preferences.workMode", preferences.workMode, [
+        ["technical", "适用于搭建", "显示计划、Worker、校验和产物细节"],
+        ["daily", "适用于日常", "少展示技术细节，强调结果和下一步"],
+      ])}
+      ${selectRow("细节级别", "影响蓝图、日志和验收信息的默认展开程度。", "preferences.detailLevel", preferences.detailLevel, [
+        ["brief", "简洁"],
+        ["balanced", "均衡"],
+        ["verbose", "详细"],
+      ])}
+      ${selectRow("智能体运行环境", "决定本地工具优先运行的位置。", "preferences.runtimeEnvironment", preferences.runtimeEnvironment, [
+        ["windows_native", "Windows 原生"],
+        ["wsl", "WSL"],
+        ["docker", "Docker Runtime"],
+      ])}
+      ${selectRow("启动后打开", "桌面端启动后默认进入的页面。", "preferences.startPage", preferences.startPage, [
+        ["ceo", "CEO 工作台"],
+        ["customerService", "智能客服"],
+        ["integrations", "集成中心"],
+        ["deliveries", "交付产物"],
+      ])}
+    </div>
+  `;
+}
+
+function settingsRow(title, desc, controlHtml) {
+  return `
+    <div class="settings-row">
+      <div>
+        <strong>${escapeHtml(title)}</strong>
+        <small>${escapeHtml(desc)}</small>
+      </div>
+      <div class="settings-row-control">${controlHtml}</div>
+    </div>
+  `;
+}
+
+function toggleRow(title, desc, name, checked) {
+  return settingsRow(title, desc, `
+    <label class="settings-toggle">
+      <input type="checkbox" name="${escapeHtml(name)}" ${checkedIf(checked)} />
+      <span></span>
+    </label>
+  `);
+}
+
+function selectRow(title, desc, name, value, options = []) {
+  return settingsRow(title, desc, `
+    <select class="field" name="${escapeHtml(name)}">
+      ${options.map(([optionValue, label]) => `<option value="${escapeHtml(optionValue)}" ${selectIf(value, optionValue)}>${escapeHtml(label)}</option>`).join("")}
+    </select>
+  `);
+}
+
+function choiceRow(title, desc, name, value, options = []) {
+  return `
+    <div class="settings-row stacked">
+      <div>
+        <strong>${escapeHtml(title)}</strong>
+        <small>${escapeHtml(desc)}</small>
+      </div>
+      <div class="settings-choice-grid">
+        ${options.map(([optionValue, label, helper]) => `
+          <label class="settings-choice ${value === optionValue ? "selected" : ""}">
+            <input type="radio" name="${escapeHtml(name)}" value="${escapeHtml(optionValue)}" ${value === optionValue ? "checked" : ""} />
+            <span>
+              <b>${escapeHtml(label)}</b>
+              <small>${escapeHtml(helper)}</small>
+            </span>
+            <em></em>
+          </label>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function getSkillRuntimeApprovalMode() {
+  return getProfile()?.approvalPolicy?.skillRuntimeApprovalMode || "request";
+}
+
+function renderRuntimeApprovalOptions(mode) {
+  const option = (value, icon, title, desc) => `
+    <label class="runtime-approval-option settings-runtime-option ${mode === value ? "selected" : ""}">
+      <input type="radio" name="approvalPolicy.skillRuntimeApprovalMode" value="${escapeHtml(value)}" ${mode === value ? "checked" : ""} />
+      <span class="runtime-approval-icon">${icon}</span>
+      <span>
+        <strong>${escapeHtml(title)}</strong>
+        <small>${escapeHtml(desc)}</small>
+      </span>
+      <em>${mode === value ? "✓" : ""}</em>
+    </label>
+  `;
+  return `
+    <div class="runtime-approval-options">
+      ${option("request", "☝", "请求批准", "安装新能力、访问互联网或使用外部工具前，由 CEO 向你确认。")}
+      ${option("auto", "⌁", "替我审批", "低风险能力自动启用；检测到高风险权限时仍会提示。")}
+      ${option("full_access", "⌾", "完全访问权限", "允许系统直接启用能力和联网工具，适合可信本地环境。")}
+      ${option("custom", "⚙", "自定义", "保留给企业策略、config.toml 或私有部署接入。")}
+    </div>
+  `;
+}
+
+function renderSkillRuntimeApprovalSettings() {
+  const mode = getSkillRuntimeApprovalMode();
+  return `
+    <form class="enterprise-card runtime-approval-card" id="skillApprovalPolicyForm">
+      <div class="subcard-head">
+        <div>
+          <h3>能力启用审批</h3>
+          <p>当 CEO 发现缺少新能力时，按这里的策略决定是否需要你确认。</p>
+        </div>
+        <button class="btn small primary" type="submit" ${busy ? "disabled" : ""}>保存策略</button>
+      </div>
+      ${renderRuntimeApprovalOptions(mode)}
+    </form>
   `;
 }
 
@@ -9311,32 +12576,29 @@ function renderEnterpriseSecuritySettings() {
   const deepseek = providers.deepseek || {};
   const openai = providers.openai || {};
   const gemini = providers.gemini || {};
-  const blockerText = (runtime.blockers || []).map((item) => item.message || item.code).filter(Boolean).join("锛?");
+  const blockerText = (runtime.blockers || []).map((item) => item.message || item.code).filter(Boolean).join(" / ");
   return `
-    <form class="enterprise-card settings-enterprise-security" id="enterpriseSecurityForm">
-      <div class="subcard-head">
-        <div>
-          <h3>浼佷笟瀹夊叏妯″紡</h3>
-          <p>閫夋嫨妯″瀷璋冪敤璺緞锛氫娇鐢?lamboo 浜戠棰濆害銆佷紒涓氳嚜宸辩殑 Key锛屾垨浼佷笟绉佹湁妯″瀷缃戝叧銆?/p>
-        </div>
+    <form class="settings-detail-form settings-enterprise-security" id="enterpriseSecurityForm">
+      <div class="settings-section-block">
+        <h2>模型调用路径</h2>
+        <p class="settings-block-desc">选择 lamboo 统一模型网关、企业自己的 API Key，或企业私有模型网关。桌面端不会暴露系统内置模型 Key。</p>
         <div class="inline-tags">
-          ${renderEnterpriseStatus(runtime.status || "needs_config", runtime.status === "ready" ? "鍙敤" : "闇€閰嶇疆")}
-          <span>${escapeHtml(runtime.label || "鏅€氭ā寮?")}</span>
+          ${renderEnterpriseStatus(runtime.status || "needs_config", runtime.status === "ready" ? "可用" : "需配置")}
+          <span>${escapeHtml(runtime.label || "普通模式")}</span>
         </div>
       </div>
       ${blockerText ? `<div class="integration-plain-note danger">${escapeHtml(blockerText)}</div>` : ""}
-      <div class="form-grid">
-        <label class="field-label wide">
-          瀹夊叏妯″紡
+      <div class="settings-section-block">
+        ${settingsRow("安全模式", "决定模型调用通过哪条路径。", `
           <select class="field" name="mode">
-            <option value="standard" ${selectIf(config.mode, "standard")}>鏅€氭ā寮忥細浣跨敤 lamboo 妯″瀷棰濆害</option>
-            <option value="byok" ${selectIf(config.mode, "byok")}>浼佷笟 BYOK锛氫娇鐢ㄤ紒涓氳嚜宸辩殑妯″瀷 Key</option>
-            <option value="private_gateway" ${selectIf(config.mode, "private_gateway")}>绉佹湁妯″瀷缃戝叧锛氳姹傚彂寰€浼佷笟缃戝叧</option>
+            <option value="standard" ${selectIf(config.mode, "standard")}>普通模式：使用 lamboo 模型额度</option>
+            <option value="byok" ${selectIf(config.mode, "byok")}>企业 BYOK：使用企业自己的模型 Key</option>
+            <option value="private_gateway" ${selectIf(config.mode, "private_gateway")}>私有模型网关：请求发往企业网关</option>
           </select>
-        </label>
+        `)}
       </div>
       <div class="settings-section">
-        <h4>BYOK 妯″瀷 Key</h4>
+        <h4>BYOK 模型 Key</h4>
         <div class="form-grid">
           <input class="field" name="byok.providers.deepseek.apiKey" type="password" placeholder="DeepSeek API Key" value="${escapeHtml(deepseek.apiKey || "")}" />
           <input class="field" name="byok.providers.deepseek.baseUrl" placeholder="DeepSeek Base URL" value="${escapeHtml(deepseek.baseUrl || "https://api.deepseek.com")}" />
@@ -9350,17 +12612,17 @@ function renderEnterpriseSecuritySettings() {
         </div>
       </div>
       <div class="settings-section">
-        <h4>绉佹湁妯″瀷缃戝叧</h4>
+        <h4>私有模型网关</h4>
         <div class="form-grid">
-          <input class="field wide" name="privateGateway.endpoint" placeholder="浼佷笟妯″瀷缃戝叧鍦板潃锛屼緥濡?https://llm.company.com/v1/chat/completions" value="${escapeHtml(gateway.endpoint || "")}" />
-          <input class="field" name="privateGateway.apiKey" type="password" placeholder="缃戝叧璁块棶 Token" value="${escapeHtml(gateway.apiKey || "")}" />
-          <input class="field" name="privateGateway.provider" placeholder="鍗忚绫诲瀷锛歰penai / deepseek" value="${escapeHtml(gateway.provider || "openai")}" />
-          <input class="field" name="privateGateway.model" placeholder="榛樿妯″瀷" value="${escapeHtml(gateway.model || "")}" />
+          <input class="field wide" name="privateGateway.endpoint" placeholder="企业模型网关地址，例如 https://llm.company.com/v1/chat/completions" value="${escapeHtml(gateway.endpoint || "")}" />
+          <input class="field" name="privateGateway.apiKey" type="password" placeholder="网关访问 Token" value="${escapeHtml(gateway.apiKey || "")}" />
+          <input class="field" name="privateGateway.provider" placeholder="协议类型：openai / deepseek" value="${escapeHtml(gateway.provider || "openai")}" />
+          <input class="field" name="privateGateway.model" placeholder="默认模型" value="${escapeHtml(gateway.model || "")}" />
         </div>
       </div>
-      <div class="profile-action-row">
-        <button class="btn primary" type="submit" ${busy ? "disabled" : ""}>淇濆瓨瀹夊叏妯″紡</button>
-        <span>${escapeHtml(runtime.routing?.rawFilesStayLocal ? "鍘熷鏂囦欢榛樿鐣欏湪鏈満銆?" : "淇濆瓨鍚庝細閲嶆柊鏍￠獙妯″瀷璋冪敤璺緞銆?")}</span>
+      <div class="settings-save-bar">
+        <span>${escapeHtml(runtime.routing?.rawFilesStayLocal ? "原始文件默认留在本机。" : "保存后会重新校验模型调用路径。")}</span>
+        <button class="btn primary" type="submit" ${busy ? "disabled" : ""}>保存模型配置</button>
       </div>
     </form>
   `;
@@ -9368,6 +12630,7 @@ function renderEnterpriseSecuritySettings() {
 
 function renderProfile() {
   return renderPersonalProfileOverview();
+  /*
   const profile = getProfile();
   const deployment = profile.deployment || {};
   const email = profile.email || {};
@@ -9488,16 +12751,17 @@ function renderProfile() {
       </aside>
     </section>
   `;
+  */
 }
 
 function renderIdentitySettings(profile = {}) {
   return `
     <div class="settings-section profile-config-modal-section">
-      <h4>韬唤淇℃伅</h4>
+      <h4>身份信息</h4>
       <div class="form-grid">
-        <input class="field" name="ownerName" placeholder="鑰佹澘/璐熻矗浜哄鍚?" value="${escapeHtml(profile.ownerName || "")}" />
-        <input class="field" name="companyName" placeholder="鍏徃鍚嶇О" value="${escapeHtml(profile.companyName || "")}" />
-        <input class="field wide" name="contactEmail" placeholder="榛樿鑱旂郴閭" value="${escapeHtml(profile.contactEmail || "")}" />
+        <input class="field" name="ownerName" placeholder="老板 / 负责人姓名" value="${escapeHtml(profile.ownerName || "")}" />
+        <input class="field" name="companyName" placeholder="公司名称" value="${escapeHtml(profile.companyName || "")}" />
+        <input class="field wide" name="contactEmail" placeholder="默认联系邮箱" value="${escapeHtml(profile.contactEmail || "")}" />
       </div>
     </div>
   `;
@@ -9506,15 +12770,15 @@ function renderIdentitySettings(profile = {}) {
 function renderDeploymentSettings(deployment = {}) {
   return `
     <div class="settings-section profile-config-modal-section">
-      <h4>鍏綉閮ㄧ讲</h4>
-      <label class="check-row"><input type="checkbox" name="deployment.enabled" ${checkedIf(deployment.enabled)} /> 鍚敤閮ㄧ讲閰嶇疆</label>
+      <h4>公网发布</h4>
+      <label class="check-row"><input type="checkbox" name="deployment.enabled" ${checkedIf(deployment.enabled)} /> 启用发布配置</label>
       <div class="form-grid">
-        <input class="field" name="deployment.host" placeholder="缃戠珯鍙戝竷鏈嶅姟鍦板潃" value="${escapeHtml(deployment.host || "")}" />
-        <input class="field" name="deployment.port" placeholder="杩炴帴绔彛" value="${escapeHtml(deployment.port || "22")}" />
-        <input class="field" name="deployment.username" placeholder="鍙戝竷璐﹀彿" value="${escapeHtml(deployment.username || "")}" />
-        <input class="field" name="deployment.remotePath" placeholder="鍙戝竷鐩綍" value="${escapeHtml(deployment.remotePath || "/var/www/agent-deliveries")}" />
-        <input class="field wide" name="deployment.domain" placeholder="璁块棶鍩熷悕锛屼緥濡?apps.yourcompany.com" value="${escapeHtml(deployment.domain || "")}" />
-        <input class="field wide" name="deployment.webhookUrl" placeholder="浼佷笟娑堟伅鎺ㄩ€佸湴鍧€锛堝彲閫夛級" value="${escapeHtml(deployment.webhookUrl || "")}" />
+        <input class="field" name="deployment.host" placeholder="服务器地址" value="${escapeHtml(deployment.host || "")}" />
+        <input class="field" name="deployment.port" placeholder="SSH 端口" value="${escapeHtml(deployment.port || "22")}" />
+        <input class="field" name="deployment.username" placeholder="发布账号" value="${escapeHtml(deployment.username || "")}" />
+        <input class="field" name="deployment.remotePath" placeholder="发布目录" value="${escapeHtml(deployment.remotePath || "/var/www/agent-deliveries")}" />
+        <input class="field wide" name="deployment.domain" placeholder="访问域名，例如 apps.yourcompany.com" value="${escapeHtml(deployment.domain || "")}" />
+        <input class="field wide" name="deployment.webhookUrl" placeholder="企业消息推送地址（可选）" value="${escapeHtml(deployment.webhookUrl || "")}" />
       </div>
     </div>
   `;
@@ -9524,46 +12788,90 @@ function renderEmailSettings(email = {}, profile = {}) {
   const scanInterval = getScanIntervalParts(email.scanIntervalMinutes);
   return `
     <div class="settings-section profile-config-modal-section">
-      <h4>閭鎵弿涓庡彂閫?/h4>
+      <h4>邮箱扫描与发送</h4>
       <div class="profile-action-row">
-        <button class="btn small" type="button" data-fill-email-provider="163">濉叆 163 閭榛樿閰嶇疆</button>
-        <span>鎺堟潈鐮佷粛闇€鍦ㄩ偖绠卞悗鍙扮敓鎴愩€?/span>
+        <button class="btn small" type="button" data-fill-email-provider="163">填入 163 邮箱默认配置</button>
+        <span>授权码仍需在邮箱后台生成。</span>
       </div>
-      <label class="check-row"><input type="checkbox" name="email.enabled" ${checkedIf(email.enabled)} /> 鍚敤閭鑳藉姏</label>
-      <label class="check-row"><input type="checkbox" name="email.scanEnabled" ${checkedIf(email.scanEnabled)} /> 鍏佽 CS Agent 瀹氭湡鎵弿閭</label>
+      <label class="check-row"><input type="checkbox" name="email.enabled" ${checkedIf(email.enabled)} /> 启用邮箱能力</label>
+      <label class="check-row"><input type="checkbox" name="email.scanEnabled" ${checkedIf(email.scanEnabled)} /> 允许 Craft Agent 定期扫描邮箱</label>
       <div class="form-grid">
         <div class="scan-interval-control">
-          <input class="field" type="number" min="1" step="1" name="email.scanIntervalValue" placeholder="鎵弿闂撮殧" value="${escapeHtml(scanInterval.value)}" />
+          <input class="field" type="number" min="1" step="1" name="email.scanIntervalValue" placeholder="扫描间隔" value="${escapeHtml(scanInterval.value)}" />
           <select class="field" name="email.scanIntervalUnit">
-            <option value="minutes" ${selectIf(scanInterval.unit, "minutes")}>鍒嗛挓</option>
-            <option value="hours" ${selectIf(scanInterval.unit, "hours")}>灏忔椂</option>
+            <option value="minutes" ${selectIf(scanInterval.unit, "minutes")}>分钟</option>
+            <option value="hours" ${selectIf(scanInterval.unit, "hours")}>小时</option>
           </select>
         </div>
-        <input class="field" name="email.imapHost" placeholder="鏀朵欢鏈嶅姟鍦板潃" value="${escapeHtml(email.imapHost || "")}" />
-        <input class="field" name="email.imapPort" placeholder="鏀朵欢绔彛" value="${escapeHtml(email.imapPort || "993")}" />
-        <input class="field" name="email.smtpHost" placeholder="鍙戜欢鏈嶅姟鍦板潃" value="${escapeHtml(email.smtpHost || "")}" />
-        <input class="field" name="email.smtpPort" placeholder="鍙戜欢绔彛" value="${escapeHtml(email.smtpPort || "465")}" />
-        <input class="field" name="email.username" placeholder="閭璐﹀彿" value="${escapeHtml(email.username || profile.contactEmail || "")}" />
+        <input class="field" name="email.imapHost" placeholder="收信服务地址" value="${escapeHtml(email.imapHost || "")}" />
+        <input class="field" name="email.imapPort" placeholder="收信端口" value="${escapeHtml(email.imapPort || "993")}" />
+        <input class="field" name="email.smtpHost" placeholder="发信服务地址" value="${escapeHtml(email.smtpHost || "")}" />
+        <input class="field" name="email.smtpPort" placeholder="发信端口" value="${escapeHtml(email.smtpPort || "465")}" />
+        <input class="field" name="email.username" placeholder="邮箱账号" value="${escapeHtml(email.username || profile.contactEmail || "")}" />
         <div class="field-with-action">
-          <input class="field" type="password" name="email.smtpPassword" placeholder="閭鎺堟潈鐮?/ 搴旂敤涓撶敤瀵嗙爜" value="${escapeHtml(email.smtpPassword || "")}" />
-          <a class="btn small" href="https://mail.163.com/" target="_blank" rel="noreferrer">鍘昏幏鍙?/a>
+          <input class="field" type="password" name="email.smtpPassword" placeholder="邮箱授权码 / 应用专用密码" value="${escapeHtml(email.smtpPassword || "")}" />
+          <a class="btn small" href="https://mail.163.com/" target="_blank" rel="noreferrer">去获取</a>
         </div>
-        <input class="field" name="email.fromName" placeholder="鍙戜欢浜哄悕绉?" value="${escapeHtml(email.fromName || profile.companyName || profile.ownerName || "")}" />
+        <input class="field" name="email.fromName" placeholder="发件人名称" value="${escapeHtml(email.fromName || profile.companyName || profile.ownerName || "")}" />
       </div>
     </div>
   `;
 }
 
 function renderNotificationSettings(notifications = {}) {
-  return renderNotificationCenter(notifications);
+  return `
+    <div class="settings-section profile-config-modal-section">
+      <h4>企业通知</h4>
+      <label class="check-row"><input type="checkbox" name="notifications.enabled" ${checkedIf(notifications.enabled)} /> 启用报告推送</label>
+      <label class="check-row"><input type="checkbox" name="notifications.sendWatchReports" ${checkedIf(notifications.sendWatchReports !== false)} /> 自动推送监控报告</label>
+      <div class="form-grid">
+        <select class="field" name="notifications.provider">
+          <option value="generic" ${selectIf(notifications.provider || "generic", "generic")}>通用 Webhook</option>
+          <option value="wecom" ${selectIf(notifications.provider, "wecom")}>企业微信机器人</option>
+          <option value="feishu" ${selectIf(notifications.provider, "feishu")}>飞书机器人</option>
+          <option value="dingtalk" ${selectIf(notifications.provider, "dingtalk")}>钉钉机器人</option>
+        </select>
+        <input class="field wide" name="notifications.webhookUrl" placeholder="Webhook 地址" value="${escapeHtml(notifications.webhookUrl || "")}" />
+        <input class="field" name="notifications.defaultRecipient" placeholder="默认接收人 / 群名" value="${escapeHtml(notifications.defaultRecipient || "")}" />
+        <input class="field" type="password" name="notifications.secret" placeholder="签名密钥（可选）" value="${escapeHtml(notifications.secret || "")}" />
+      </div>
+    </div>
+  `;
 }
 
 function renderDataSourceSettings(dataSources = []) {
-  return renderDataSourceCenter(dataSources);
+  return `
+    <div class="settings-section profile-config-modal-section">
+      <h4>数据源</h4>
+      <p class="settings-block-desc">数据源授权、测试连接和启停统一在集成中心处理，避免在多个页面重复配置。</p>
+      <div class="profile-summary-grid">
+        <span><b>${escapeHtml(dataSources.length)}</b><small>已登记数据源</small></span>
+        <span><b>${escapeHtml(dataSources.filter((item) => item.status === "connected").length)}</b><small>已连接</small></span>
+      </div>
+      <div class="profile-action-row">
+        <button class="btn primary" type="button" data-tab-jump="integrations">打开集成中心</button>
+      </div>
+    </div>
+  `;
 }
 
 function renderDouyinMessagingSettings(config = {}) {
-  return renderDouyinMessagingConfig(config);
+  return `
+    <div class="settings-section profile-config-modal-section">
+      <h4>抖音私信回复助手</h4>
+      <label class="check-row"><input type="checkbox" name="douyinMessaging.enabled" ${checkedIf(config.enabled)} /> 启用半自动回复建议</label>
+      <label class="check-row"><input type="checkbox" name="douyinMessaging.requireHumanConfirm" ${checkedIf(config.requireHumanConfirm !== false)} /> 发送前需要人工确认</label>
+      <div class="form-grid">
+        <input class="field" name="douyinMessaging.accountName" placeholder="抖音账号 / 店铺名称" value="${escapeHtml(config.accountName || "")}" />
+        <select class="field" name="douyinMessaging.mode">
+          <option value="draft" ${selectIf(config.mode || "draft", "draft")}>只生成回复草稿</option>
+          <option value="semi_auto" ${selectIf(config.mode, "semi_auto")}>低风险自动建议</option>
+          <option value="off" ${selectIf(config.mode, "off")}>关闭</option>
+        </select>
+        <textarea class="field wide" name="douyinMessaging.defaultTone" placeholder="默认语气和回复边界">${escapeHtml(config.defaultTone || "礼貌、克制，不承诺赔付金额；高风险投诉转人工。")}</textarea>
+      </div>
+    </div>
+  `;
 }
 
 function renderDocumentSettings(profile = {}) {
@@ -9572,20 +12880,20 @@ function renderDocumentSettings(profile = {}) {
   const approvalPolicy = profile.approvalPolicy || {};
   return `
     <div class="settings-section profile-config-modal-section">
-      <h4>绛惧悕銆佹按鍗板拰瀹℃壒绛栫暐</h4>
+      <h4>签名、水印和审批策略</h4>
       <div class="form-grid">
-        <input class="field" name="signature.signerName" placeholder="绛惧悕浜哄鍚?" value="${escapeHtml(signature.signerName || "")}" />
-        <input class="field" name="signature.imagePath" placeholder="鐢靛瓙绛惧悕鍥剧墖璺緞" value="${escapeHtml(signature.imagePath || "")}" />
-        <input class="field" name="watermark.text" placeholder="榛樿姘村嵃鏂囧瓧" value="${escapeHtml(watermark.text || "")}" />
-        <input class="field" name="watermark.opacity" placeholder="姘村嵃閫忔槑搴?0-1" value="${escapeHtml(watermark.opacity ?? 0.16)}" />
+        <input class="field" name="signature.signerName" placeholder="签名人姓名" value="${escapeHtml(signature.signerName || "")}" />
+        <input class="field" name="signature.imagePath" placeholder="电子签名图片路径" value="${escapeHtml(signature.imagePath || "")}" />
+        <input class="field" name="watermark.text" placeholder="默认水印文字" value="${escapeHtml(watermark.text || "")}" />
+        <input class="field" name="watermark.opacity" placeholder="水印透明度 0-1" value="${escapeHtml(watermark.opacity ?? 0.16)}" />
       </div>
       <div class="settings-checks">
-        <label class="check-row"><input type="checkbox" name="signature.enabled" ${checkedIf(signature.enabled)} /> 鍚敤鐢靛瓙绛惧悕</label>
-        <label class="check-row"><input type="checkbox" name="watermark.enabled" ${checkedIf(watermark.enabled)} /> 鍚敤榛樿姘村嵃</label>
-        <label class="check-row"><input type="checkbox" name="approvalPolicy.requireConfirmationForSending" ${checkedIf(approvalPolicy.requireConfirmationForSending !== false)} /> 瀵瑰鍙戦€佸墠闇€瑕佺‘璁?/label>
-        <label class="check-row"><input type="checkbox" name="approvalPolicy.requireConfirmationForSignature" ${checkedIf(approvalPolicy.requireConfirmationForSignature !== false)} /> 浣跨敤鐢靛瓙绛惧悕鍓嶉渶瑕佺‘璁?/label>
-        <label class="check-row"><input type="checkbox" name="approvalPolicy.autoApproveLeave" ${checkedIf(approvalPolicy.autoApproveLeave)} /> 浣庨闄╄鍋囧彲鑷姩閫氳繃</label>
-        <label class="check-row"><input type="checkbox" name="approvalPolicy.autoSendGeneratedDocs" ${checkedIf(approvalPolicy.autoSendGeneratedDocs)} /> 鑷姩鍙戦€佺敓鎴愭枃妗?/label>
+        <label class="check-row"><input type="checkbox" name="signature.enabled" ${checkedIf(signature.enabled)} /> 启用电子签名</label>
+        <label class="check-row"><input type="checkbox" name="watermark.enabled" ${checkedIf(watermark.enabled)} /> 启用默认水印</label>
+        <label class="check-row"><input type="checkbox" name="approvalPolicy.requireConfirmationForSending" ${checkedIf(approvalPolicy.requireConfirmationForSending !== false)} /> 对外发送前需要确认</label>
+        <label class="check-row"><input type="checkbox" name="approvalPolicy.requireConfirmationForSignature" ${checkedIf(approvalPolicy.requireConfirmationForSignature !== false)} /> 使用电子签名前需要确认</label>
+        <label class="check-row"><input type="checkbox" name="approvalPolicy.autoApproveLeave" ${checkedIf(approvalPolicy.autoApproveLeave)} /> 低风险审批自动通过</label>
+        <label class="check-row"><input type="checkbox" name="approvalPolicy.autoSendGeneratedDocs" ${checkedIf(approvalPolicy.autoSendGeneratedDocs)} /> 自动发送生成文档</label>
       </div>
     </div>
   `;
@@ -9593,15 +12901,15 @@ function renderDocumentSettings(profile = {}) {
 
 function profileSectionTitle(section) {
   return {
-    overview: "闆嗘垚涓績",
-    identity: "韬唤閰嶇疆",
-    deployment: "鏈嶅姟鍣ㄩ厤缃?",
-    email: "閭閰嶇疆",
-    notifications: "鎶ュ憡鎺ㄩ€侀厤缃?",
-    datasources: "鏁版嵁婧愰厤缃?",
-    douyin_messages: "鎶栭煶绉佷俊鍥炲鍔╂墜",
-    documents: "绛惧悕 / 姘村嵃 / 瀹℃壒閰嶇疆",
-  }[section] || "闆嗘垚涓績";
+    overview: "配置总览",
+    identity: "身份配置",
+    deployment: "服务器配置",
+    email: "邮箱配置",
+    notifications: "报告推送配置",
+    datasources: "数据源配置",
+    douyin_messages: "抖音私信回复助手",
+    documents: "签名 / 水印 / 审批配置",
+  }[section] || "配置总览";
 }
 
 function iconImg(src, alt, fallbackSvg) {
@@ -9750,38 +13058,38 @@ function renderProfileConfigHub(profile = {}, dataSources = []) {
   const cards = [
     {
       id: "identity",
-      title: "韬唤閰嶇疆",
-      desc: profile.companyName || profile.ownerName || "閰嶇疆鑰佹澘銆佸叕鍙稿拰榛樿鑱旂郴閭",
+      title: "身份配置",
+      desc: profile.companyName || profile.ownerName || "配置负责人、公司和默认联系邮箱",
       ready: Boolean(profile.ownerName || profile.companyName || profile.contactEmail),
     },
     {
       id: "deployment",
-      title: "鏈嶅姟鍣ㄩ厤缃?",
-      desc: deployment.host && deployment.domain ? `${deployment.domain}` : "杩炴帴鍏綉鍙戝竷璐﹀彿",
+      title: "服务器配置",
+      desc: deployment.host && deployment.domain ? `${deployment.domain}` : "连接公网发布账号",
       ready: Boolean(deployment.host && deployment.username && deployment.remotePath && deployment.domain),
     },
     {
       id: "email",
-      title: "閭閰嶇疆",
-      desc: email.username || "杩炴帴閭鏀跺彂銆佹壂鎻忛鐜囧拰鎺堟潈鐮?",
+      title: "邮箱配置",
+      desc: email.username || "连接邮箱收发、扫描频率和授权码",
       ready: Boolean(email.enabled && email.smtpHost && email.username && email.smtpPassword),
     },
     {
       id: "datasources",
-      title: "鎶栭煶 / 鏁版嵁婧愰厤缃?",
-      desc: hasDouyin ? "Douyin connected" : hasTable || hasWebhook ? "Business data source connected" : "Connect Douyin, order tables, or business events",
+      title: "抖音 / 数据源配置",
+      desc: hasDouyin ? "抖音数据源已连接" : hasTable || hasWebhook ? "业务数据源已连接" : "连接抖音、订单表或业务事件",
       ready: Boolean(hasDouyin || hasTable || hasWebhook),
     },
     {
       id: "notifications",
-      title: "浼佷笟寰俊 / 椋炰功 / 閽夐拤",
-      desc: notifications.webhookUrl ? `${notifications.provider || "webhook"} configured` : "Configure a report notification bot",
+      title: "企业微信 / 飞书 / 钉钉",
+      desc: notifications.webhookUrl ? `${notifications.provider || "webhook"} 已配置` : "配置报告通知机器人",
       ready: Boolean(notifications.enabled && notifications.webhookUrl),
     },
     {
       id: "documents",
-      title: "绛惧悕 / 姘村嵃 / 瀹℃壒",
-      desc: watermark.text || signature.signerName || "閰嶇疆榛樿姘村嵃銆佺數瀛愮鍚嶅拰瀹℃壒绛栫暐",
+      title: "签名 / 水印 / 审批",
+      desc: watermark.text || signature.signerName || "配置默认水印、电子签名和审批策略",
       ready: Boolean((watermark.enabled && watermark.text) || (signature.enabled && signature.imagePath)),
     },
   ];
@@ -9805,25 +13113,25 @@ function renderNotificationCenter(notifications = {}) {
     <div class="settings-section notification-center">
       <div class="data-source-head">
         <div>
-          <h4>鎶ュ憡鎺ㄩ€佹笭閬?/h4>
-          <p>Watch Mission 鐢熸垚涓€灞忔竻鍗曞悗锛孋raft Agent 鍙互鑷姩鎺ㄩ€佸埌浼佷笟寰俊銆侀涔︺€侀拤閽夋垨浠绘剰 Webhook銆?/p>
+          <h4>报告推送渠道</h4>
+          <p>Watch Mission 生成一屏清单后，Craft Agent 可以自动推送到企业微信、飞书、钉钉或任意 Webhook。</p>
         </div>
         <span class="badge ${notifications.enabled && notifications.webhookUrl ? "ok" : "warn"}">${notifications.enabled && notifications.webhookUrl ? "ready" : "needs_config"}</span>
       </div>
-      <label class="check-row"><input type="checkbox" name="notifications.enabled" ${checkedIf(notifications.enabled)} /> 鍚敤鎶ュ憡鎺ㄩ€?/label>
-      <label class="check-row"><input type="checkbox" name="notifications.sendWatchReports" ${checkedIf(notifications.sendWatchReports !== false)} /> Watch Report 瀹屾垚鍚庤嚜鍔ㄦ帹閫?/label>
+      <label class="check-row"><input type="checkbox" name="notifications.enabled" ${checkedIf(notifications.enabled)} /> 启用报告推送</label>
+      <label class="check-row"><input type="checkbox" name="notifications.sendWatchReports" ${checkedIf(notifications.sendWatchReports !== false)} /> Watch Report 完成后自动推送</label>
       <div class="form-grid">
         <select class="field" name="notifications.provider">
-          <option value="generic" ${selectIf(provider, "generic")}>閫氱敤 Webhook</option>
-          <option value="wecom" ${selectIf(provider, "wecom")}>浼佷笟寰俊鏈哄櫒浜?/option>
-          <option value="feishu" ${selectIf(provider, "feishu")}>椋炰功鏈哄櫒浜?/option>
-          <option value="dingtalk" ${selectIf(provider, "dingtalk")}>閽夐拤鏈哄櫒浜?/option>
+          <option value="generic" ${selectIf(provider, "generic")}>通用 Webhook</option>
+          <option value="wecom" ${selectIf(provider, "wecom")}>企业微信机器人</option>
+          <option value="feishu" ${selectIf(provider, "feishu")}>飞书机器人</option>
+          <option value="dingtalk" ${selectIf(provider, "dingtalk")}>钉钉机器人</option>
         </select>
-        <input class="field wide" name="notifications.webhookUrl" placeholder="鏈哄櫒浜?Webhook 鍦板潃" value="${escapeHtml(notifications.webhookUrl || "")}" />
-        <input class="field" name="notifications.defaultRecipient" placeholder="榛樿鎺ユ敹浜?缇ゅ悕澶囨敞" value="${escapeHtml(notifications.defaultRecipient || "")}" />
+        <input class="field wide" name="notifications.webhookUrl" placeholder="机器人 Webhook 地址" value="${escapeHtml(notifications.webhookUrl || "")}" />
+        <input class="field" name="notifications.defaultRecipient" placeholder="默认接收人 / 群名备注" value="${escapeHtml(notifications.defaultRecipient || "")}" />
         <div class="field-with-action">
-          <input class="field" type="password" name="notifications.secret" placeholder="绛惧悕瀵嗛挜锛堥涔?閽夐拤鍙€夛級" value="${escapeHtml(notifications.secret || "")}" />
-          <button class="btn small" type="button" data-test-notification ${busy ? "disabled" : ""}>娴嬭瘯鎺ㄩ€?/button>
+          <input class="field" type="password" name="notifications.secret" placeholder="签名密钥（飞书 / 钉钉可选）" value="${escapeHtml(notifications.secret || "")}" />
+          <button class="btn small" type="button" data-test-notification ${busy ? "disabled" : ""}>测试推送</button>
         </div>
       </div>
     </div>
@@ -9838,34 +13146,34 @@ function renderDouyinMessagingConfig(config = {}) {
     <div class="settings-section douyin-message-center">
       <div class="data-source-head">
         <div>
-          <h4>鎶栭煶绉佷俊鍥炲鍔╂墜</h4>
-          <p>涓汉鍙峰厛璧板崐鑷姩锛氱矘璐村鎴风淇★紝Craft Agent 鐢熸垚鍥炲寤鸿锛涗綘纭鍚庡啀鍥炲埌鎶栭煶鍙戦€併€?/p>
+          <h4>抖音私信回复助手</h4>
+          <p>个人号先走半自动：粘贴客户私信，Craft Agent 生成回复建议；你确认后再回到抖音发送。</p>
         </div>
         <span class="badge ${enabled ? "ok" : "warn"}">${enabled ? "semi-auto ready" : "disabled"}</span>
       </div>
       <div class="integration-plain-note">
-        褰撳墠涓嶄細鑷姩璇诲彇鎴栧彂閫佷釜浜哄彿绉佷俊銆傜瓑瀹㈡埛鏈変紒涓氬彿 / 寮€鏀惧钩鍙版潈闄愬悗锛屽啀鍗囩骇涓虹湡姝ｈ嚜鍔ㄦ敹鍙戙€?
+        当前不会自动读取或发送个人号私信。等客户有企业号 / 开放平台权限后，再升级为真正自动收发。
       </div>
-      <label class="check-row"><input type="checkbox" name="douyinMessaging.enabled" ${checkedIf(enabled)} /> 鍚敤绉佷俊鍥炲寤鸿</label>
-      <label class="check-row"><input type="checkbox" name="douyinMessaging.requireHumanConfirm" ${checkedIf(requireHumanConfirm)} /> 鍙戦€佸墠蹇呴』浜哄伐纭</label>
+      <label class="check-row"><input type="checkbox" name="douyinMessaging.enabled" ${checkedIf(enabled)} /> 启用私信回复建议</label>
+      <label class="check-row"><input type="checkbox" name="douyinMessaging.requireHumanConfirm" ${checkedIf(requireHumanConfirm)} /> 发送前必须人工确认</label>
       <input type="hidden" name="douyinMessaging.mode" value="personal_semi_auto" />
       <input type="hidden" name="douyinMessaging.autoSend" value="false" />
       <div class="douyin-suggestion-box">
-        <textarea class="field" data-douyin-message-input placeholder="绮樿创涓€鏉″鎴风淇★紝渚嬪锛氳繖涓绋嬪灏戦挶锛?"></textarea>
+        <textarea class="field" data-douyin-message-input placeholder="粘贴一条客户私信，例如：这个课程多少钱？"></textarea>
         <div class="profile-action-row">
-          <button class="btn primary" type="button" data-douyin-message-suggest ${busy ? "disabled" : ""}>鐢熸垚鍥炲寤鸿</button>
-          <span>浣庣疆淇″害浼氭彁绀鸿浆浜哄伐锛屼笉浼氬啋鍏呭凡鍙戦€併€?/span>
+          <button class="btn primary" type="button" data-douyin-message-suggest ${busy ? "disabled" : ""}>生成回复建议</button>
+          <span>低置信度会提示转人工，不会冒充已发送。</span>
         </div>
       </div>
       ${draft ? `
         <article class="douyin-reply-card">
           <div class="subcard-head">
-            <h3>鍥炲寤鸿</h3>
-            ${renderEnterpriseStatus(draft.route === "handoff" ? "waiting" : "ready", draft.route === "handoff" ? "寤鸿浜哄伐纭" : "鍙鍒跺彂閫?")}
+            <h3>回复建议</h3>
+            ${renderEnterpriseStatus(draft.route === "handoff" ? "waiting" : "ready", draft.route === "handoff" ? "建议人工确认" : "可复制发送")}
           </div>
           <p>${escapeHtml(draft.reply || "")}</p>
           <div class="inline-tags">
-            <span>缃俊搴?"${escapeHtml(Math.round((draft.confidence || 0) * 100))}%</span>
+            <span>置信度 ${escapeHtml(Math.round((draft.confidence || 0) * 100))}%</span>
             <span>${escapeHtml(draft.intent || "general")}</span>
             <span>${escapeHtml(draft.mode || "personal_semi_auto")}</span>
           </div>
@@ -9885,13 +13193,69 @@ function renderDataSourceWizard(card) {
   const source = card.source;
   return `
     <div class="monitorable-list">
-      <strong>${source ? "鍙洿鎺ョ洃鎺?" : "鎺ュ叆鍚庡彲鐩戞帶"}</strong>
+      <strong>${source ? "可直接监控" : "接入后可监控"}</strong>
       ${(card.monitorable || []).map((item) => `<span>${escapeHtml(item)}</span>`).join("")}
     </div>
   `;
 }
 
 function renderDataSourceCenter(dataSources = []) {
+  const cards = [
+    {
+      type: "douyin",
+      title: "抖音商户后台",
+      description: "订单、退款、差评、线索和私信响应信号。",
+      scopes: ["订单异常", "退款率", "新增差评", "线索未跟进", "成交下降"],
+    },
+    {
+      type: "table",
+      title: "Excel / CSV 业务表",
+      description: "订单、报价、库存、客户跟进和审批表。",
+      scopes: ["订单金额", "报价毛利", "库存安全线", "客户未跟进", "审批状态"],
+    },
+    {
+      type: "webhook",
+      title: "业务事件接收器",
+      description: "CRM、表单、订单系统或自建后台推送事件。",
+      scopes: ["CRM 事件", "表单提交", "订单告警", "退款告警", "客服超时"],
+    },
+  ].map((card) => {
+    const source = dataSources.find((item) => item.type === card.type);
+    const ready = source && isOperationalDataSource(source);
+    return { ...card, source, ready };
+  });
+  const connectedCount = cards.filter((card) => card.ready).length;
+  return `
+    <div class="settings-section data-source-center">
+      <div class="data-source-head">
+        <div>
+          <h4>数据源授权</h4>
+          <p>连接业务账号或导入业务表后，CEO、Code、Craft 才能创建真实监控任务。</p>
+        </div>
+        <span class="badge ${connectedCount ? "ok" : "warn"}">${connectedCount}/${cards.length} connected</span>
+      </div>
+      ${cards.map((card) => `
+        <article class="data-source-card ${card.ready ? "connected" : "blocked"}">
+          <span class="data-source-platform-icon">${renderDataSourceIcon(card.type)}</span>
+          <div class="data-source-main">
+            <strong>${escapeHtml(card.title)}</strong>
+            <p>${escapeHtml(card.description)}</p>
+            <div class="data-source-meta">
+              <span>${card.ready ? "已连接" : card.source ? "需补充配置" : "未连接"}</span>
+              <span>信号 ${escapeHtml(card.source?.signals?.length || 0)} 条</span>
+              <span>最近同步：${escapeHtml(card.source?.lastSyncAt ? formatTime(card.source.lastSyncAt) : "未同步")}</span>
+            </div>
+            ${renderDataSourceWizard({ source: card.source, monitorable: card.scopes })}
+          </div>
+          <div class="data-source-actions">
+            <button class="btn primary" type="button" data-tab-jump="integrations">去集成中心</button>
+            ${card.source ? `<button class="btn small" type="button" data-source-status="${escapeHtml(card.source.id)}" data-status="${card.source.status === "paused" ? "connected" : "paused"}" ${busy ? "disabled" : ""}>${card.source.status === "paused" ? "启用" : "暂停"}</button>` : ""}
+          </div>
+        </article>
+      `).join("")}
+    </div>
+  `;
+  /*
   const douyin = dataSources.find((source) => source.type === "douyin") || null;
   const table = dataSources.find((source) => source.type === "table") || null;
   const webhook = dataSources.find((source) => source.type === "webhook") || null;
@@ -9994,6 +13358,7 @@ function renderDataSourceCenter(dataSources = []) {
       ${cards.map(renderCard).join("")}
     </div>
   `;
+  */
 }
 
 function renderCapabilityStatus(profile) {
@@ -10069,8 +13434,23 @@ function bindCommonEvents() {
   document.querySelectorAll("[data-tab-jump]").forEach((button) => {
     button.addEventListener("click", async () => {
       accountMenuOpen = false;
+      if (button.dataset.settingsSectionJump) {
+        settingsSection = button.dataset.settingsSectionJump;
+        localStorage.setItem("settingsSection", settingsSection);
+      }
       activeTab = normalizeAppTab(button.dataset.tabJump);
       render();
+    });
+  });
+  document.querySelectorAll("[data-open-ceo-deliverables]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const missionId = button.dataset.openCeoDeliverables || "";
+      if (missionId) selectedMissionId = missionId;
+      ceoPlanPreviewMission = null;
+      activeTab = "ceo";
+      requestCeoOpsDrawer("deliverables", { automatic: false, renderNow: true });
     });
   });
   document.querySelector("[data-account-menu-toggle]")?.addEventListener("click", (event) => {
@@ -10086,19 +13466,34 @@ function bindCommonEvents() {
       render();
     });
   });
-  document.querySelector("[data-account-logout]")?.addEventListener("click", async () => {
-    accountMenuOpen = false;
-    try {
-      const result = await api("/api/account/logout", { method: "POST", body: JSON.stringify({}) });
-      mergeControlPlanePayload(result);
-    } catch (error) {
-      authModal = {
-        step: "email",
-        email: state.profile?.email?.username || "",
-        notice: error.message || "閫€鍑虹櫥褰曞け璐ャ€?",
-      };
-    }
-    render();
+  document.querySelectorAll("[data-skill-approval-decision]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (busy) return;
+      const approvalId = button.dataset.skillApprovalDecision || "";
+      const status = button.dataset.status || "approved";
+      busy = true;
+      setCeoAssistantMessage(status === "approved" ? "收到，我会启用这个能力，完成后继续执行刚才的任务。" : "收到，我不会启用这个能力。本次任务会保持阻塞，直到你重新确认或改用其他方案。");
+      render();
+      try {
+        updateFromPayload(
+          await api("/api/skills/install-approval/approve", {
+            method: "POST",
+            body: JSON.stringify({
+              approvalId,
+              status,
+              approvedBy: "founder_from_ceo_floating_card",
+            }),
+          }),
+        );
+      } catch (error) {
+        alert(error.message);
+      } finally {
+        busy = false;
+        render();
+      }
+    });
   });
   document.querySelectorAll("[data-open-pricing]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -10131,7 +13526,7 @@ function bindCommonEvents() {
       if (planId === currentPlanId) {
         pricingModal = {
           selectedPlan: planId,
-          notice: `You are currently using ${plan.name}.`,
+          notice: `你当前正在使用 ${plan.name}。`,
         };
         render();
         return;
@@ -10139,7 +13534,7 @@ function bindCommonEvents() {
       if (planId === "enterprise") {
         pricingModal = {
           selectedPlan: planId,
-          notice: "Enterprise requires dedicated deployment and commercial confirmation. Contact sales to activate it.",
+          notice: "Enterprise 需要专属部署和商务确认，请联系销售开通。",
         };
         render();
         return;
@@ -10147,7 +13542,7 @@ function bindCommonEvents() {
       pricingModal = {
         selectedPlan: planId,
         selectedProvider: pricingModal?.selectedProvider || state.billingGateway?.mainlandPayments?.preferred || "alipay",
-        notice: `Creating ${plan.name} payment order...`,
+        notice: `正在创建 ${plan.name} 支付订单...`,
       };
       render();
       try {
@@ -10166,15 +13561,15 @@ function bindCommonEvents() {
           selectedPlan: planId,
           selectedProvider: pricingModal?.selectedProvider || state.billingGateway?.mainlandPayments?.preferred || "alipay",
           orderId,
-          notice: checkoutUrl ? "Payment order created. Opening the payment page; the plan will refresh automatically after payment succeeds." : "Payment order created. Continue payment in the gateway.",
+          notice: checkoutUrl ? "支付订单已创建，正在打开支付页面；支付成功后套餐会自动刷新。" : "支付订单已创建，请在支付网关继续完成付款。",
         };
         startPricingOrderPolling(orderId, plan.name);
         if (checkoutUrl) window.open(checkoutUrl, "_blank", "noopener");
       } catch (error) {
-        const missing = error.details?.missing?.length ? ` Missing: ${error.details.missing.join(", ")}` : "";
+        const missing = error.details?.missing?.length ? ` 缺少：${error.details.missing.join(", ")}` : "";
         pricingModal = {
           selectedPlan: currentPlanId,
-          notice: `${error.message || "Payment order creation failed."}${missing}`,
+          notice: `${error.message || "支付订单创建失败。"}${missing}`,
         };
       }
       render();
@@ -10201,7 +13596,7 @@ function bindCommonEvents() {
       } catch (error) {
         pricingModal = {
           selectedPlan: getCurrentPlanId(),
-          notice: error.message || "璐﹀彿鎺у埗闈㈡搷浣滃け璐ャ€?",
+          notice: formatAccountControlError(error),
         };
       }
       render();
@@ -10232,25 +13627,7 @@ function bindCommonEvents() {
         closeCeoOpsDrawer(next);
         return;
       }
-      const shouldMoveStage = ceoOpsDrawers.length === 0;
-      const previousRects = shouldMoveStage ? captureCeoMotionRects() : null;
-      if (ceoOpsMotionTimer) {
-        window.clearTimeout(ceoOpsMotionTimer);
-        ceoOpsMotionTimer = null;
-      }
-      ceoOpsMotion = shouldMoveStage ? "opening" : "";
-      ceoOpsMotionStartedAt = shouldMoveStage ? Date.now() : 0;
-      ceoOpsEnteringDrawer = next;
-      ceoOpsDrawers = [...ceoOpsDrawers, next];
-      ceoOpsDrawer = ceoOpsDrawers.at(-1) || "";
-      missionHistoryDrawerOpen = false;
-      persistCeoOpsState();
-      localStorage.setItem("missionHistoryDrawerOpen", "false");
-      render();
-      if (shouldMoveStage) {
-        playCeoStageFlip(previousRects, { duration: 760 });
-      }
-      settleCeoOpsMotion(shouldMoveStage ? 820 : 620);
+      requestCeoOpsDrawer(next, { automatic: false, renderNow: true });
     });
   });
   document.querySelectorAll("[data-close-ceo-ops-drawer]").forEach((button) => {
@@ -10292,7 +13669,7 @@ function bindCommonEvents() {
       if (busy) return;
       const skillId = button.dataset.configSkill;
       if (!skillId) return;
-      skillConfigModal = { skillId, statusText: "濉啓閰嶇疆鍚庝繚瀛橈紝绯荤粺浼氳嚜鍔ㄦ鏌ヨ繛鎺ャ€?", statusTone: "warn" };
+      skillConfigModal = { skillId, statusText: "填写配置后保存，系统会自动检查连接。", statusTone: "warn" };
       accountMenuOpen = false;
       render();
     });
@@ -10348,11 +13725,16 @@ function bindCommonEvents() {
       void openManifestModal(button.dataset.manifestMission, button.dataset.manifestPath);
     });
   });
+  document.querySelectorAll("[data-open-capability-report]").forEach((button) => {
+    button.addEventListener("click", () => {
+      void openCapabilityReportModal(button.dataset.toolRunId || "", button.dataset.reportPath || "");
+    });
+  });
   document.querySelectorAll("[data-approve-send]").forEach((button) => {
     button.addEventListener("click", async () => {
       const missionId = button.dataset.approveSend;
       if (!missionId || busy) return;
-      if (!confirm("纭浣跨敤闆嗘垚涓績閭鍙戦€佽繖浠戒氦浠樻枃浠讹紵")) return;
+      if (!confirm("确认使用集成中心邮箱发送这份交付文件？")) return;
       busy = true;
       render();
       try {
@@ -10369,11 +13751,11 @@ function bindCommonEvents() {
     button.addEventListener("click", async () => {
       const email = document.getElementById("authEmail")?.value?.trim() || "";
       if (!email) {
-        authModal = { ...(authModal || {}), step: "email", notice: "璇峰厛濉啓閭鍦板潃銆?" };
+        authModal = { ...(authModal || {}), step: "email", notice: "请先填写邮箱地址。" };
         render();
         return;
       }
-      authModal = { ...(authModal || {}), step: "email", email, busy: true, notice: "姝ｅ湪鍙戦€侀獙璇佺爜..." };
+      authModal = { ...(authModal || {}), step: "email", email, busy: true, notice: "正在发送验证码..." };
       render();
       try {
         const result = await api("/api/auth/request-code", {
@@ -10386,11 +13768,11 @@ function bindCommonEvents() {
           email,
           challengeId: result.challenge?.id || "",
           emailMasked: result.challenge?.emailMasked || email,
-          notice: "楠岃瘉鐮佸凡鍙戦€侊紝璇锋鏌ラ偖绠便€?",
+          notice: "验证码已发送，请检查邮箱。",
         };
       } catch (error) {
-        const missing = error.details?.missing?.length ? ` 缂哄皯锛?{error.details.missing.join(", ")}` : "";
-        authModal = { step: "email", email, notice: `${error.message || "楠岃瘉鐮佸彂閫佸け璐ャ€?"}${missing}` };
+        const missing = error.details?.missing?.length ? ` 缺少：${error.details.missing.join(", ")}` : "";
+        authModal = { step: "email", email, notice: `${error.message || "验证码发送失败。"}${missing}` };
       }
       render();
     });
@@ -10399,39 +13781,46 @@ function bindCommonEvents() {
     button.addEventListener("click", async () => {
       const code = document.getElementById("authCode")?.value?.trim() || "";
       if (!code) {
-        authModal = { ...(authModal || {}), notice: "璇疯緭鍏ラ獙璇佺爜銆?" };
+        authModal = { ...(authModal || {}), notice: "请输入验证码。" };
         render();
         return;
       }
-      authModal = { ...(authModal || {}), busy: true, notice: "姝ｅ湪楠岃瘉鐧诲綍..." };
+      authModal = { ...(authModal || {}), busy: true, notice: "正在验证登录..." };
       render();
       try {
         const result = await api("/api/auth/verify-code", {
           method: "POST",
-          body: JSON.stringify({ challengeId: authModal?.challengeId || "", code }),
+          body: JSON.stringify({ challengeId: authModal?.challengeId || "", code, device: buildClientDevicePayload() }),
         });
+        clearAccountLogoutOverride();
         mergeControlPlanePayload(result);
         try {
-          await bindCurrentAccountDevice();
+          if (result.accountControl?.device?.status !== "bound") {
+            await bindCurrentAccountDevice();
+          }
           authModal = null;
+          await loadState();
         } catch (bindError) {
           authModal = null;
           pricingModal = {
             selectedPlan: getCurrentPlanId(),
             selectedProvider: state?.billingGateway?.mainlandPayments?.preferred || "alipay",
-            notice: bindError.message || "鐧诲綍鎴愬姛锛屼絾褰撳墠璁惧缁戝畾澶辫触锛岃绋嶅悗鍦ㄨ处鍙疯彍鍗曢噷閲嶆柊缁戝畾銆?",
+            notice: formatAccountControlError(bindError, "登录成功，但当前设备绑定失败，请稍后在账号菜单里重新绑定。"),
           };
+          await loadState();
         }
       } catch (error) {
-        authModal = { ...(authModal || {}), busy: false, notice: error.message || "楠岃瘉鐮侀獙璇佸け璐ャ€?" };
+        authModal = { ...(authModal || {}), busy: false, notice: formatAccountControlError(error, "验证码验证失败。") };
       }
       render();
     });
   });
   document.querySelector(".modal-backdrop")?.addEventListener("click", (event) => {
     if (event.target !== event.currentTarget) return;
+    if (event.currentTarget.classList.contains("pricing-backdrop")) return;
     readmeModal = null;
     manifestModal = null;
+    capabilityReportModal = null;
     videoModal = null;
     skillConfigModal = null;
     profileConfigModal = null;
@@ -10465,6 +13854,8 @@ function bindCommonEvents() {
   document.querySelectorAll("[data-close-auth]").forEach((button) => {
     button.addEventListener("click", (event) => {
       if (button.classList.contains("pricing-backdrop") && event.target !== event.currentTarget) return;
+      startupAuthPromptDismissed = true;
+      sessionStorage.setItem("startupAuthPromptDismissed", "true");
       authModal = null;
       render();
     });
@@ -10509,6 +13900,9 @@ function bindCommonEvents() {
     event.preventDefault();
     void saveCustomerServiceChannelConfig(event.currentTarget);
   });
+  document.querySelector("[data-cs-wecom-sync]")?.addEventListener("click", (event) => {
+    void syncCustomerServiceWecomMessages(event.currentTarget.dataset.csWecomSync || "wechat");
+  });
   document.querySelector("[data-cs-store-form]")?.addEventListener("submit", (event) => {
     event.preventDefault();
     void saveCustomerServiceStore(event.currentTarget);
@@ -10532,6 +13926,10 @@ function bindCommonEvents() {
   });
   document.querySelector(".readme-modal [data-close-manifest]")?.addEventListener("click", () => {
     manifestModal = null;
+    render();
+  });
+  document.querySelector(".readme-modal [data-close-capability-report]")?.addEventListener("click", () => {
+    capabilityReportModal = null;
     render();
   });
   document.querySelector(".readme-modal [data-close-guide]")?.addEventListener("click", () => {
@@ -10638,6 +14036,7 @@ function buildProfilePayload(form) {
   const signature = existing.signature || {};
   const watermark = existing.watermark || {};
   const approvalPolicy = existing.approvalPolicy || {};
+  const preferences = existing.preferences || {};
   const has = (name) => Boolean(form.querySelector(`[name="${name}"]`));
   const value = (name, fallback = "") => (has(name) ? readFormValue(form, name) : fallback);
   const checked = (name, fallback = false) => (has(name) ? readFormChecked(form, name) : Boolean(fallback));
@@ -10646,6 +14045,7 @@ function buildProfilePayload(form) {
     ownerName: value("ownerName", existing.ownerName || ""),
     companyName: value("companyName", existing.companyName || ""),
     contactEmail: value("contactEmail", existing.contactEmail || ""),
+    industryPackId: value("industryPackId", existing.industryPackId || getSelectedIndustryPack()?.id || "commerce"),
     deployment: {
       ...deployment,
       enabled: checked("deployment.enabled", deployment.enabled),
@@ -10708,6 +14108,24 @@ function buildProfilePayload(form) {
       requireConfirmationForSignature: checked("approvalPolicy.requireConfirmationForSignature", approvalPolicy.requireConfirmationForSignature !== false),
       autoApproveLeave: checked("approvalPolicy.autoApproveLeave", approvalPolicy.autoApproveLeave),
       autoSendGeneratedDocs: checked("approvalPolicy.autoSendGeneratedDocs", approvalPolicy.autoSendGeneratedDocs),
+      skillRuntimeApprovalMode: value("approvalPolicy.skillRuntimeApprovalMode", approvalPolicy.skillRuntimeApprovalMode || "request"),
+    },
+    preferences: {
+      ...preferences,
+      workMode: value("preferences.workMode", preferences.workMode || "technical"),
+      detailLevel: value("preferences.detailLevel", preferences.detailLevel || "balanced"),
+      defaultEditor: value("preferences.defaultEditor", preferences.defaultEditor || "VS Code"),
+      runtimeEnvironment: value("preferences.runtimeEnvironment", preferences.runtimeEnvironment || "windows_native"),
+      startPage: value("preferences.startPage", preferences.startPage || "ceo"),
+      theme: value("preferences.theme", preferences.theme || "light"),
+      accentColor: value("preferences.accentColor", preferences.accentColor || "#2563eb"),
+      uiDensity: value("preferences.uiDensity", preferences.uiDensity || "compact"),
+      motionLevel: value("preferences.motionLevel", preferences.motionLevel || "smooth"),
+      uiFont: value("preferences.uiFont", preferences.uiFont || "Geist / HarmonyOS Sans"),
+      codeFont: value("preferences.codeFont", preferences.codeFont || "JetBrains Mono"),
+      enterToSend: checked("preferences.enterToSend", preferences.enterToSend !== false),
+      showCeoPet: checked("preferences.showCeoPet", preferences.showCeoPet !== false),
+      autoOpenDeliverablePreview: checked("preferences.autoOpenDeliverablePreview", preferences.autoOpenDeliverablePreview),
     },
   };
 }
@@ -10805,19 +14223,19 @@ async function openDocumentMarkdownModal(missionId, markdownPath = "") {
   readmeModal = {
     missionId,
     badge: "Markdown",
-    ariaLabel: "Markdown 鏂囨。",
-    title: document.documentTitle || mission?.title || "Markdown 鏂囨。",
+    ariaLabel: "Markdown 文档",
+    title: document.documentTitle || mission?.title || "Markdown 文档",
     path,
-    loadingText: "姝ｅ湪璇诲彇 Markdown...",
+    loadingText: "正在读取 Markdown...",
     loading: true,
     content: "",
     error: "",
   };
   render();
   try {
-    if (!path) throw new Error("娌℃湁鎵惧埌 Markdown 鏂囦欢璺緞");
+    if (!path) throw new Error("没有找到 Markdown 文件路径");
     const response = await fetch(path, { cache: "no-store" });
-    if (!response.ok) throw new Error(`Markdown 璇诲彇澶辫触 ${response.status}`);
+    if (!response.ok) throw new Error(`Markdown 读取失败（HTTP ${response.status}）`);
     const content = await response.text();
     readmeModal = {
       ...readmeModal,
@@ -10830,7 +14248,7 @@ async function openDocumentMarkdownModal(missionId, markdownPath = "") {
       ...readmeModal,
       loading: false,
       content: "",
-      error: error.message || "Markdown 璇诲彇澶辫触",
+      error: error.message || "Markdown 读取失败",
     };
   }
   render();
@@ -10866,6 +14284,40 @@ async function openManifestModal(missionId, manifestPath = "") {
       loading: false,
       content: "",
       error: error.message || "浜や粯娓呭崟璇诲彇澶辫触",
+    };
+  }
+  render();
+}
+
+async function openCapabilityReportModal(toolRunId = "", reportPath = "") {
+  capabilityReportModal = {
+    toolRunId,
+    title: "Capability resolution report",
+    path: reportPath,
+    loading: true,
+    content: null,
+    error: "",
+  };
+  render();
+  try {
+    if (!toolRunId && !reportPath) throw new Error("No capability report reference was found.");
+    const payload = await api("/api/skills/resolution-report", {
+      method: "POST",
+      body: JSON.stringify({ toolRunId, reportPath }),
+    });
+    capabilityReportModal = {
+      ...capabilityReportModal,
+      path: payload.reportPath || reportPath,
+      loading: false,
+      content: payload.report,
+      error: "",
+    };
+  } catch (error) {
+    capabilityReportModal = {
+      ...capabilityReportModal,
+      loading: false,
+      content: null,
+      error: error.message || "Capability resolution report read failed.",
     };
   }
   render();
@@ -10916,6 +14368,8 @@ async function submitMissionForm(formElement) {
         currentMissionId: contextMission?.id || "",
         autoRun: false,
         attachments: submittedAttachments,
+        industryPackId: getSelectedIndustryPack()?.id || "commerce",
+        industryCeoContext: state?.industryCeoContext || "",
       }),
     });
     pendingCeoCommand = null;
@@ -11351,6 +14805,24 @@ function bindWatchEvents() {
     });
   });
 
+  document.querySelectorAll("[data-use-watch-template]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const template = getIndustryWatchTemplates().find((item) => item.id === button.dataset.useWatchTemplate);
+      if (!template) return;
+      pendingCeoCommand = {
+        prompt: buildIndustryWatchTemplatePrompt(template),
+        attachments: [],
+        startedAt: new Date().toISOString(),
+      };
+      activeTab = "ceo";
+      ceoCanvasMode = true;
+      localStorage.setItem("ceoCanvasMode", "true");
+      ceoAssistantMessage = `我已把「${template.title}」整理成 CEO 可执行的自然语言需求。`;
+      localStorage.setItem("ceoAssistantMessage", ceoAssistantMessage);
+      render();
+    });
+  });
+
   document.querySelectorAll("[data-copy-watch]").forEach((button) => {
     button.addEventListener("click", async () => {
       const watch = (state.watchMissions || []).find((item) => item.id === button.dataset.copyWatch);
@@ -11600,8 +15072,322 @@ function bindIntegrationWorkbenchEvents() {
   });
 }
 
+function bindSkillMarketplaceEvents() {
+  document.querySelectorAll("[data-open-skill-marketplace]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      skillMarketplaceOpen = true;
+      render();
+    });
+  });
+  document.querySelectorAll("[data-close-skill-marketplace]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      if (button.classList.contains("marketplace-backdrop") && event.target !== button) return;
+      event.preventDefault();
+      skillMarketplaceOpen = false;
+      render();
+    });
+  });
+  document.querySelectorAll("[data-skill-market-filter]").forEach((button) => {
+    button.addEventListener("click", () => {
+      skillMarketplaceFilter = button.dataset.skillMarketFilter || "all";
+      localStorage.setItem("skillMarketplaceFilter", skillMarketplaceFilter);
+      render();
+    });
+  });
+  document.querySelectorAll("[data-skill-market-select]").forEach((button) => {
+    button.addEventListener("click", () => {
+      skillMarketplaceSelectedId = button.dataset.skillMarketSelect || "";
+      localStorage.setItem("skillMarketplaceSelectedId", skillMarketplaceSelectedId);
+      render();
+    });
+  });
+  document.querySelectorAll("[data-marketplace-config]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      const skillId = button.dataset.marketplaceConfig || "";
+      if (!skillId) return;
+      skillConfigModal = { skillId, statusText: "填写授权信息后保存，系统会自动检查是否可用。", statusTone: "warn" };
+      render();
+    });
+  });
+  document.querySelectorAll("[data-marketplace-approval]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      const entry = getSkillMarketplaceEntry(button.dataset.marketplaceApproval || "");
+      if (!entry?.installCandidate) return;
+      busy = true;
+      render();
+      try {
+        const payload = await api("/api/skills/install-approval", {
+          method: "POST",
+          body: JSON.stringify({
+            capability: entry.capabilities?.[0] || entry.id,
+            candidate: entry.installCandidate,
+            requestedBy: "Skill Marketplace",
+            missionPlan: {
+              id: "manual_skill_marketplace",
+              missionTitle: `Install ${entry.name}`,
+              requestedCapability: entry.capabilities?.[0] || entry.id,
+            },
+          }),
+        });
+        updateFromPayload(payload);
+        const approval = payload.approval || marketplaceApprovalForEntry(entry);
+        const approved = String(approval?.status || "").toLowerCase() === "approved";
+        setSkillMarketplaceNotice(
+          approved ? "ok" : "warn",
+          approved ? "审批已通过" : "安装审批已创建",
+          approved
+            ? "当前策略允许自动批准。现在可以生成隔离安装计划。"
+            : "CEO 浮窗会向老板请求确认，批准后才能进入隔离安装。",
+        );
+        ceoAssistantMessage = approved
+          ? `「${entry.name}」能力已通过安装审批，可以进入隔离安装计划。`
+          : `需要启用「${entry.name}」能力。我已经准备好安装审批：${marketplaceSourceText(entry)}。`;
+        localStorage.setItem("ceoAssistantMessage", ceoAssistantMessage);
+      } catch (error) {
+        setSkillMarketplaceNotice("blocked", "创建安装审批失败", error.message || "请检查版本锁、权限和候选来源。");
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+  });
+  document.querySelectorAll("[data-marketplace-real-approval]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      const entry = getSkillMarketplaceEntry(button.dataset.marketplaceRealApproval || "");
+      if (!entry?.installCandidate) return;
+      const approval = marketplaceApprovalForEntry(entry, "approved");
+      if (!approval) {
+        setSkillMarketplaceNotice("warn", "需要先完成审批", "真实安装前必须先有已批准的安装审批。");
+        render();
+        return;
+      }
+      busy = true;
+      render();
+      try {
+        const payload = await api("/api/skills/install-approval/approve", {
+          method: "POST",
+          body: JSON.stringify({
+            approvalId: approval.id,
+            status: "approved",
+            approvedBy: "founder_real_install_approval",
+            realInstallApproved: true,
+          }),
+        });
+        updateFromPayload(payload);
+        setSkillMarketplaceNotice(
+          "ok",
+          "真实安装已允许",
+          "现在可以在隔离 Runtime 中执行真实 npm/GitHub 安装；执行结果会生成 lock、install record、smoke 和回滚记录。",
+        );
+        ceoAssistantMessage = `「${entry.name}」真实安装权限已确认。我会让 Code Agent 在隔离 Runtime 中执行，并由 QA 检查 lock、smoke 与回滚记录。`;
+        localStorage.setItem("ceoAssistantMessage", ceoAssistantMessage);
+      } catch (error) {
+        setSkillMarketplaceNotice("blocked", "真实安装授权失败", error.message || "请重新创建安装审批。");
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+  });
+  document.querySelectorAll("[data-marketplace-install-plan]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      const entry = getSkillMarketplaceEntry(button.dataset.marketplaceInstallPlan || "");
+      if (!entry?.installCandidate) return;
+      const approval = marketplaceApprovalForEntry(entry, "approved");
+      if (!approval) {
+        setSkillMarketplaceNotice("warn", "需要先完成审批", "外部 Runtime 安装必须先由 CEO 浮窗批准，或在设置里启用代审策略。");
+        render();
+        return;
+      }
+      busy = true;
+      render();
+      try {
+        const payload = await api("/api/skills/install-isolated", {
+          method: "POST",
+          body: JSON.stringify({
+            capability: entry.capabilities?.[0] || entry.id,
+            candidate: entry.installCandidate,
+            manifest: {
+              id: entry.id,
+              name: entry.name,
+              capabilities: entry.capabilities || [],
+              adapterModes: entry.adapterModes || ["mock", "real"],
+              permissions: entry.permissions || [],
+              source: entry.source || {},
+            },
+            approval,
+            executeRealInstall: false,
+          }),
+        });
+        updateFromPayload(payload);
+        const result = payload.isolatedInstall || {};
+        setSkillMarketplaceNotice(
+          result.status === "blocked" || result.status === "failed" ? "blocked" : "ok",
+          result.status === "planned" ? "隔离安装计划已生成" : `隔离安装状态：${marketplaceStatusText(result.status)}`,
+          result.message || result.code || result.plan?.workspaceDir || "计划已写入隔离 Runtime，等待真实安装或 QA 审查。",
+        );
+      } catch (error) {
+        setSkillMarketplaceNotice("blocked", "隔离安装计划生成失败", error.message || "请检查审批、版本锁和候选来源。");
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+  });
+  document.querySelectorAll("[data-marketplace-real-install]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      const entry = getSkillMarketplaceEntry(button.dataset.marketplaceRealInstall || "");
+      if (!entry?.installCandidate) return;
+      const approval = marketplaceApprovalForEntry(entry, "approved");
+      if (!approval?.realInstallApproved) {
+        setSkillMarketplaceNotice("warn", "需要允许真实安装", "隔离安装计划审批不等于真实执行许可。请先允许真实安装。");
+        render();
+        return;
+      }
+      busy = true;
+      render();
+      try {
+        const payload = await api("/api/skills/install-isolated", {
+          method: "POST",
+          body: JSON.stringify({
+            capability: entry.capabilities?.[0] || entry.id,
+            candidate: entry.installCandidate,
+            manifest: {
+              id: entry.id,
+              name: entry.name,
+              capabilities: entry.capabilities || [],
+              adapterModes: entry.adapterModes || ["mock", "real"],
+              permissions: entry.permissions || [],
+              source: entry.source || {},
+            },
+            approval,
+            executeRealInstall: true,
+          }),
+        });
+        updateFromPayload(payload);
+        const result = payload.isolatedInstall || {};
+        const ok = ["installed", "already_installed"].includes(result.status);
+        setSkillMarketplaceNotice(
+          ok ? "ok" : "blocked",
+          ok ? "真实安装完成" : `真实安装${marketplaceStatusText(result.status)}`,
+          result.message || result.code || result.installLog?.code || result.installResult?.recordPath || "安装执行记录已写入 Runtime。",
+        );
+      } catch (error) {
+        setSkillMarketplaceNotice("blocked", "真实安装失败", error.message || "请检查网络、版本锁、权限审批和 smoke test。");
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+  });
+  document.querySelectorAll("[data-marketplace-rollback]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      const entry = getSkillMarketplaceEntry(button.dataset.marketplaceRollback || "");
+      if (!entry) return;
+      busy = true;
+      render();
+      try {
+        const payload = await api("/api/skills/rollback", {
+          method: "POST",
+          body: JSON.stringify({
+            skillId: entry.id,
+            rollbackId: button.dataset.marketplaceRollbackId || "",
+          }),
+        });
+        updateFromPayload(payload);
+        const result = payload.rollback || {};
+        const ok = result.status === "rolled_back";
+        setSkillMarketplaceNotice(
+          ok ? "ok" : "warn",
+          ok ? "回滚已完成" : "没有可回滚快照",
+          result.reason || result.code || result.rollbackId || "只有真实安装并生成 rollback snapshot 后才能回滚。",
+        );
+      } catch (error) {
+        setSkillMarketplaceNotice("blocked", "回滚失败", error.message || "请检查 install record / rollback snapshot。");
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+  });
+}
+
+function syncSettingsChoiceGroup(input) {
+  if (!input?.name) return;
+  const scope = input.closest("form") || document;
+  scope.querySelectorAll(".settings-choice, .settings-runtime-option").forEach((choice) => {
+    const peer = choice.querySelector("input[type='radio']");
+    if (!peer || peer.name !== input.name) return;
+    peer.checked = peer === input;
+    choice.classList.toggle("selected", peer.checked);
+    const marker = choice.querySelector("em");
+    if (marker && choice.classList.contains("settings-runtime-option")) {
+      marker.textContent = peer.checked ? "✓" : "";
+    }
+  });
+}
+
+function bindSettingsChoiceCards() {
+  document.querySelectorAll(".settings-choice, .settings-runtime-option").forEach((choice) => {
+    const input = choice.querySelector("input[type='radio']");
+    if (!input || input.disabled) return;
+    choice.addEventListener("click", (event) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest("button, a")) return;
+      input.checked = true;
+      syncSettingsChoiceGroup(input);
+    });
+    input.addEventListener("change", () => syncSettingsChoiceGroup(input));
+  });
+}
+
 function bindProfileEvents() {
   if (activeTab === "integrations") bindIntegrationWorkbenchEvents();
+  bindSkillMarketplaceEvents();
+  bindSettingsChoiceCards();
+  document.querySelectorAll("[data-settings-section]").forEach((button) => {
+    button.addEventListener("click", () => {
+      settingsSection = button.dataset.settingsSection || "general";
+      localStorage.setItem("settingsSection", settingsSection);
+      render();
+    });
+  });
+
+  document.getElementById("settingsProfileForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const payload = buildProfilePayload(event.currentTarget);
+    busy = true;
+    render();
+    try {
+      updateFromPayload(
+        await api("/api/profile", {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        }),
+      );
+      activeTab = "settings";
+      render();
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      busy = false;
+      render();
+    }
+  });
+
   document.querySelectorAll("[data-profile-section]").forEach((button) => {
     button.addEventListener("click", () => {
       profileSection = button.dataset.profileSection || "overview";
@@ -11999,6 +15785,29 @@ function bindProfileEvents() {
       render();
     }
   });
+
+  document.getElementById("skillApprovalPolicyForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const payload = buildProfilePayload(event.currentTarget);
+    busy = true;
+    render();
+    try {
+      updateFromPayload(
+        await api("/api/profile", {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        }),
+      );
+      activeTab = "settings";
+      render();
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      busy = false;
+      render();
+    }
+  });
 }
 
 document.addEventListener("submit", (event) => {
@@ -12008,6 +15817,31 @@ document.addEventListener("submit", (event) => {
 });
 
 document.addEventListener("click", (event) => {
+  const logoutButton = event.target?.closest?.("[data-account-logout]");
+  if (logoutButton) {
+    event.preventDefault();
+    event.stopPropagation();
+    openLogoutConfirmModal();
+    return;
+  }
+
+  const confirmLogoutButton = event.target?.closest?.("[data-confirm-account-logout]");
+  if (confirmLogoutButton) {
+    event.preventDefault();
+    event.stopPropagation();
+    void logoutAccountFromUi();
+    return;
+  }
+
+  const closeLogoutTarget = event.target?.closest?.("[data-close-logout-confirm]");
+  if (closeLogoutTarget) {
+    if (closeLogoutTarget.classList.contains("pricing-backdrop") && event.target !== closeLogoutTarget) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeLogoutConfirmModal();
+    return;
+  }
+
   const submitButton = event.target.closest("[data-submit-mission]");
   if (!submitButton) return;
   event.preventDefault();

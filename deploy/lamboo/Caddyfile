@@ -1,0 +1,54 @@
+{
+	email admin@lamboo.work
+}
+
+(lamboo_proxy_headers) {
+	header_up Host {host}
+	header_up X-Real-IP {remote_host}
+	header_up X-Forwarded-For {remote_host}
+	header_up X-Forwarded-Proto {scheme}
+}
+
+lamboo.work, www.lamboo.work, 8-210-91-128.sslip.io {
+	encode zstd gzip
+
+	@siteRoot path /
+	rewrite @siteRoot /site.html
+
+	@workspace path /app /app/
+	rewrite @workspace /index.html
+
+	reverse_proxy app:4179 {
+		import lamboo_proxy_headers
+	}
+}
+
+app.lamboo.work {
+	encode zstd gzip
+
+	@root path /
+	rewrite @root /index.html
+
+	reverse_proxy app:4179 {
+		import lamboo_proxy_headers
+	}
+}
+
+admin.lamboo.work {
+	encode zstd gzip
+
+	@root path /
+	rewrite @root /admin.html
+
+	reverse_proxy app:4179 {
+		import lamboo_proxy_headers
+	}
+}
+
+api.lamboo.work {
+	encode zstd gzip
+
+	reverse_proxy app:4179 {
+		import lamboo_proxy_headers
+	}
+}

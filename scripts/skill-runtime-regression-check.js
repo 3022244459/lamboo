@@ -1,10 +1,15 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const crypto = require("node:crypto");
+const { pathToFileURL } = require("node:url");
 
 const {
   buildCatalogFromManifests,
   buildCapabilityGapReport: buildRawCapabilityGapReport,
+  buildSkillMarketplaceIndex,
+  buildSkillSecurityReview,
+  auditInstalledSkillProductionReadiness,
   buildWebResearchPlan,
   createCapabilityAcquisitionPlan: createRawCapabilityAcquisitionPlan,
   createSkillInstallApprovalRequest,
@@ -15,13 +20,18 @@ const {
   rollbackSkillInstall,
   resolveCapabilitySources: resolveRawCapabilitySources,
   runSkillManifestSmokeTest,
+  validateSkillMarketplaceEntry,
   validateSkillInstallApproval,
+  validateRealInstallExecutionApproval,
+  validateSkillRuntimePolicy,
 } = require("../packages/skill-runtime");
 
 const {
   buildCeoContextMemory,
   buildCapabilityGapReport,
   buildSkillCapabilityRegistry,
+  buildSkillCapabilitiesForClient,
+  buildSkillCapabilitiesForModel,
   createSkillInstallApproval,
   approveSkillInstall,
   executeCapabilityAcquisitionLifecycle,
@@ -64,6 +74,71 @@ function makeData() {
 
 async function main() {
   const projectRoot = path.join(__dirname, "..");
+  const serverSource = fs.readFileSync(path.join(projectRoot, "server.js"), "utf8");
+  const searchEnvKeys = ["BRAVE_SEARCH_API_KEY", "BING_SEARCH_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY", "WEB_RESEARCH_PROVIDER"];
+  const savedSearchEnv = Object.fromEntries(searchEnvKeys.map((key) => [key, process.env[key]]));
+  for (const key of searchEnvKeys) delete process.env[key];
+  assert.ok(
+    serverSource.includes("https://api.search.brave.com/res/v1/web/search?${params.toString()}"),
+    "Brave web_research adapter should build a valid query URL",
+  );
+  assert.ok(
+    !serverSource.includes("web/search?\"${params.toString()}"),
+    "Brave web_research adapter must not include a stray quote before query params",
+  );
+  assert.ok(
+    serverSource.includes("https://api.bing.microsoft.com/v7.0/search?${params.toString()}"),
+    "Bing web_research adapter should build a valid query URL",
+  );
+  assert.ok(
+    !serverSource.includes("v7.0/search?\"${params.toString()}"),
+    "Bing web_research adapter must not include a stray quote before query params",
+  );
+  assert.ok(
+    serverSource.includes("match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i)"),
+    "URL fetch title extraction should parse normal HTML title tags",
+  );
+  assert.ok(
+    !serverSource.includes("([\\s\\S]*?\")<\\/title>"),
+    "URL fetch title extraction must not require a stray quote before </title>",
+  );
+  assert.ok(
+    serverSource.includes("function bufferHasPngSignature"),
+    "image_generation real adapter should verify PNG magic bytes before delivery",
+  );
+  assert.ok(
+    serverSource.includes("REAL_ADAPTER_INVALID_OUTPUT"),
+    "image_generation real adapter should block non-image or invalid image provider output",
+  );
+  assert.ok(
+    serverSource.includes("function buildImageGenerationUsageAudit"),
+    "image_generation real adapter should produce auditable provider usage and cost fields",
+  );
+  assert.ok(
+    serverSource.includes("function buildImageGenerationProviderHealth"),
+    "image_generation real adapter should expose provider health and SLA caveats",
+  );
+  assert.ok(
+    serverSource.includes("Free public provider, no commercial SLA"),
+    "free image providers must not be represented as commercial SLA",
+  );
+  assert.ok(
+    serverSource.includes("function webResearchProviderConfigState"),
+    "web_research should have a dedicated provider configuration state helper",
+  );
+  assert.ok(
+    serverSource.includes("provider_smoke_test"),
+    "web_research real test should contact the configured search provider instead of only doing local preflight",
+  );
+  assert.ok(
+    serverSource.includes("function buildWebResearchUsageAudit"),
+    "web_research real adapter should produce auditable provider usage and cost fields",
+  );
+  assert.ok(
+    serverSource.includes("providerHealth"),
+    "web_research real adapter should expose provider health in execution output",
+  );
+
   const manifestCatalog = buildCatalogFromManifests({ rootDir: path.join(projectRoot, "skills") });
   assert.ok(manifestCatalog.some((item) => item.id === "image_generation"), "skill runtime should load image_generation manifest");
   assert.ok(manifestCatalog.some((item) => item.id === "web_research"), "skill runtime should load web_research manifest");
@@ -122,8 +197,18 @@ async function main() {
 
   const webCapability = registry.find((item) => item.id === "web_research");
   assert.ok(webCapability, "server registry should expose manifest skill web_research");
-  assert.equal(webCapability.status, "ready", "URL-fetch-capable web_research should be ready even without a search API key");
+  assert.equal(webCapability.status, "needs_config", "web_research search should require a configured legal provider");
+  assert.equal(webCapability.urlFetchAvailable, true, "web_research should still declare direct public URL fetch availability");
+  assert.equal(webCapability.searchProviderConfigured, false, "web_research should expose missing search provider state");
   assert.ok(webCapability.capabilities.includes("web search"), "web_research manifest should preserve web search capability");
+  assert.ok(
+    buildSkillCapabilitiesForModel(data).some((item) => item.id === "web_research"),
+    "CEO model context should see server-owned web_research capability",
+  );
+  assert.ok(
+    !buildSkillCapabilitiesForClient(data).some((item) => item.id === "web_research"),
+    "client integration center should hide server-owned web_research capability",
+  );
   const webPlan = normalizeMissionPlan(
     {
       missionTitle: "Research current SaaS pricing pages",
@@ -151,8 +236,8 @@ async function main() {
   assert.ok(webSkillIds.includes("web_research"), "web research deliverables should infer web_research capability");
   const webVerification = verifyMissionPlan(webPlan, buildCeoContextMemory("", null, data), data);
   assert.ok(
-    !webVerification.issues.some((issue) => issue.code === "UNKNOWN_SKILL_CAPABILITY" || issue.target === "web_research"),
-    "registered web_research skill should not be treated as unknown or blocked",
+    !webVerification.issues.some((issue) => issue.code === "UNKNOWN_SKILL_CAPABILITY"),
+    "registered web_research skill should not be treated as unknown",
   );
   const webMockExecute = await executeSkillCapability(data, "web_research", {
     query: "AI-native delivery workbench",
@@ -169,9 +254,10 @@ async function main() {
   });
   assert.equal(directResearchPlan.safety.blockLocalhost, true, "web research plan should block localhost targets");
   assert.equal(directResearchPlan.providerPolicy.searchRequiresConfiguredProvider, true, "web search should require a configured legal provider");
-  const searchEnvKeys = ["BRAVE_SEARCH_API_KEY", "BING_SEARCH_API_KEY", "TAVILY_API_KEY", "SERPER_API_KEY"];
-  const savedSearchEnv = Object.fromEntries(searchEnvKeys.map((key) => [key, process.env[key]]));
   for (const key of searchEnvKeys) delete process.env[key];
+  const realSearchTestWithoutConfig = await testSkillCapability(data, "web_research", { mode: "real" });
+  assert.equal(realSearchTestWithoutConfig.toolRun.status, "blocked", "web_research real connection test must block without a search provider");
+  assert.equal(realSearchTestWithoutConfig.toolRun.output.code, "REAL_ADAPTER_CONFIG_REQUIRED", "web_research test should expose missing provider configuration");
   const realSearchWithoutConfig = await executeSkillCapability(data, "web_research", {
     query: "AI-native delivery workbench",
   }, { mode: "real" });
@@ -182,10 +268,93 @@ async function main() {
   }, { mode: "real" });
   assert.equal(unsafeUrlFetch.toolRun.status, "blocked", "web_research URL fetch must block localhost/private-network targets");
   assert.equal(unsafeUrlFetch.toolRun.output.code, "REAL_ADAPTER_UNSAFE_URL", "unsafe URL fetch should return explicit safety code");
+  const dataWithConfiguredSearch = makeData();
+  dataWithConfiguredSearch.profile = {
+    integrations: {
+      web_research: {
+        enabled: true,
+        mode: "real",
+        provider: "brave",
+        apiKey: "test_key_not_called_by_registry",
+      },
+    },
+  };
+  const configuredWebCapability = buildSkillCapabilityRegistry(dataWithConfiguredSearch).find((item) => item.id === "web_research");
+  assert.equal(configuredWebCapability.status, "ready", "profile-configured web_research provider should make search capability ready");
+  assert.equal(configuredWebCapability.searchProvider, "brave", "profile-configured web_research should preserve selected provider");
   for (const key of searchEnvKeys) {
     if (savedSearchEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedSearchEnv[key];
   }
+
+  const researchChainedPlan = normalizeMissionPlan(
+    {
+      missionTitle: "Research first visual asset mission",
+      missionType: "visual_asset_generation",
+      understanding: "Search sources for current visual references before generating a reusable graphic.",
+      ceoReply: "I will research sources first, then generate the asset.",
+      requiredCapabilities: ["image_generation", "web_research"],
+      tasks: [
+        {
+          stageKey: "code",
+          worker: "Code Agent",
+          goal: "Research references, then generate the image through registered capabilities.",
+          requiredCapabilities: ["web_research", "image_generation"],
+        },
+        {
+          stageKey: "qa",
+          worker: "QA Agent",
+          goal: "Verify citations and generated artifact manifest.",
+        },
+      ],
+      deliverables: [
+        {
+          type: "research_brief",
+          title: "Visual references",
+          outputFormat: "citation_report",
+          requiredCapabilities: ["web_research"],
+        },
+        {
+          type: "image",
+          title: "Referenced visual asset",
+          outputFormat: "png",
+          requiredCapabilities: ["image_generation"],
+        },
+      ],
+    },
+    "Search current visual references and generate a simple image.",
+    {},
+  );
+  const researchChainedData = makeData();
+  const researchChainedMission = {
+    id: `mission_research_chain_${Date.now()}`,
+    title: "Research-first skill execution",
+    founderInput: "Search current visual references and generate a simple image.",
+  };
+  const researchChainedRuns = await executeMissionPlanCapabilityAdapters(
+    researchChainedData,
+    researchChainedMission,
+    researchChainedPlan,
+    { mode: "mock" },
+  );
+  assert.equal(
+    researchChainedRuns[0]?.tool,
+    "skill:web_research:execute",
+    "Mission executor should run web_research before downstream skills",
+  );
+  const imageRunAfterResearch = researchChainedRuns.find((run) => run.tool === "skill:image_generation:execute");
+  assert.ok(
+    imageRunAfterResearch?.input?.payload?.researchContext?.citations?.length >= 1,
+    "Downstream skill payload should receive web research citations",
+  );
+  assert.ok(
+    researchChainedMission.researchArtifact?.citations?.length >= 1,
+    "Mission should retain web research artifact for CEO/QA/UI",
+  );
+  assert.ok(
+    (researchChainedMission.missionPlan?.deliverables || []).some((item) => item.type === "research_brief" && item.status === "completed"),
+    "Research deliverable should be marked completed after web_research run",
+  );
 
   const unknownPlan = normalizeMissionPlan(
     {
@@ -276,6 +445,23 @@ async function main() {
     serverSourceResolution.resolutions[0].candidates.length > 1,
     "server source resolver should include web-research-backed candidates",
   );
+  const envBeforeBlockedSourceResolution = Object.fromEntries(searchEnvKeys.map((key) => [key, process.env[key]]));
+  for (const key of searchEnvKeys) delete process.env[key];
+  const blockedSourceResolution = await resolveCapabilitySourcesForMission(makeData(), {
+    missionPlan: unknownPlan,
+    missingCapabilities: ["three_d_model_generation"],
+  });
+  assert.equal(blockedSourceResolution.toolRun.status, "blocked", "source resolver should block by default when no real web provider is configured");
+  assert.equal(blockedSourceResolution.toolRun.input.researchMode, "blocked", "source resolver should not silently downgrade to mock mode");
+  assert.equal(
+    blockedSourceResolution.toolRun.output.code,
+    "WEB_RESEARCH_PROVIDER_REQUIRED_FOR_SOURCE_DISCOVERY",
+    "blocked source discovery should identify the missing real search provider",
+  );
+  for (const key of searchEnvKeys) {
+    if (envBeforeBlockedSourceResolution[key] === undefined) delete process.env[key];
+    else process.env[key] = envBeforeBlockedSourceResolution[key];
+  }
 
   const installRoot = path.join(projectRoot, "tmp", `skill-runtime-${Date.now()}`);
   assert.ok(
@@ -283,6 +469,124 @@ async function main() {
     "regression cleanup root must stay inside project tmp directory",
   );
   fs.mkdirSync(installRoot, { recursive: true });
+
+  const marketplaceReady = validateSkillMarketplaceEntry({
+    id: "visual_asset_generation",
+    name: "Visual Asset Generation",
+    provider: "first-party",
+    category: "media",
+    capabilities: ["visual_asset_generation", "image_generation"],
+    adapterModes: ["mock", "real"],
+    actions: { testConnection: "skill:test", execute: "skill:execute", validate: "skill:validate" },
+    outputSchema: { manifest: "deliverable_manifest", files: ["png", "svg"] },
+    source: { type: "api_provider", docsUrl: "https://example.com/docs" },
+  });
+  assert.equal(marketplaceReady.status, "ready", "valid marketplace entry should pass protocol validation");
+  const marketplaceBlocked = validateSkillMarketplaceEntry({
+    id: "birthday_pdf_handler",
+    name: "Birthday PDF Handler",
+    capabilities: ["birthday_pdf_handler"],
+    adapterModes: ["real"],
+    actions: { execute: "skill:execute" },
+    source: { type: "npm_package", packageName: "@example/birthday", version: "latest" },
+  });
+  assert.equal(marketplaceBlocked.status, "blocked", "business-specific and unpinned marketplace entries should be blocked");
+  assert.ok(
+    marketplaceBlocked.issues.some((issue) => issue.code === "BUSINESS_SPECIFIC_HANDLER_FORBIDDEN"),
+    "marketplace should reject request-specific handlers",
+  );
+  assert.ok(
+    marketplaceBlocked.issues.some((issue) => issue.code === "MARKETPLACE_NPM_VERSION_PIN_REQUIRED"),
+    "marketplace should require exact npm version pinning",
+  );
+  const marketplaceIndex = buildSkillMarketplaceIndex({
+    entries: [marketplaceReady.entry, marketplaceBlocked.entry],
+    registry,
+  });
+  assert.equal(marketplaceIndex.summary.total, 2, "marketplace index should summarize registered entries");
+  assert.equal(marketplaceIndex.summary.blocked, 1, "marketplace index should preserve blocked entries for operator review");
+  const packageManifest = {
+    id: "visual_asset_generation_package",
+    name: "Visual Asset Generation Package",
+    provider: "lamboo-labs",
+    category: "media",
+    owner: "Code Agent",
+    ownedBy: ["Code Agent", "QA Agent"],
+    capabilities: ["visual_asset_generation"],
+    adapterModes: ["mock"],
+    actions: { testConnection: "skill:test", execute: "skill:execute", validate: "skill:validate" },
+    outputSchema: { manifest: "deliverable_manifest", files: ["png"] },
+    deliverableTypes: ["image"],
+    riskLevel: "requires_approval",
+  };
+  const packageBundlePath = path.join(installRoot, "_fixtures", "visual-asset-generation.skill-package.json");
+  fs.mkdirSync(path.dirname(packageBundlePath), { recursive: true });
+  fs.writeFileSync(packageBundlePath, `${JSON.stringify({ manifest: packageManifest }, null, 2)}\n`, "utf8");
+  const packageBundleSha256 = crypto.createHash("sha256").update(fs.readFileSync(packageBundlePath)).digest("hex");
+  const validPackageSource = {
+    type: "skill_package",
+    packageUrl: pathToFileURL(packageBundlePath).href,
+    sha256: packageBundleSha256,
+    signature: "sigstore:test-signature",
+    signatureProvider: "sigstore",
+    publisher: "lamboo-labs",
+    packageFormat: "skill-bundle-json",
+  };
+  const packageMarketplaceReady = validateSkillMarketplaceEntry({
+    id: "visual_asset_package",
+    name: "Visual Asset Package",
+    provider: "lamboo-labs",
+    category: "media",
+    capabilities: ["visual_asset_generation"],
+    adapterModes: ["mock", "real"],
+    actions: { testConnection: "skill:test", execute: "skill:execute", validate: "skill:validate" },
+    outputSchema: { manifest: "deliverable_manifest", files: ["png"] },
+    source: validPackageSource,
+  });
+  assert.equal(packageMarketplaceReady.status, "ready", "signed skill_package entries should pass marketplace validation");
+  const packageMarketplaceUnsupportedFormat = validateSkillMarketplaceEntry({
+    id: "unsupported_visual_asset_package",
+    name: "Unsupported Visual Asset Package",
+    provider: "lamboo-labs",
+    category: "media",
+    capabilities: ["visual_asset_generation"],
+    adapterModes: ["mock", "real"],
+    actions: { testConnection: "skill:test", execute: "skill:execute", validate: "skill:validate" },
+    outputSchema: { manifest: "deliverable_manifest", files: ["png"] },
+    source: {
+      ...validPackageSource,
+      packageFormat: "skill-tarball",
+    },
+  });
+  assert.equal(packageMarketplaceUnsupportedFormat.status, "blocked", "unsupported skill_package formats should be blocked");
+  assert.ok(
+    packageMarketplaceUnsupportedFormat.issues.some((issue) => issue.code === "MARKETPLACE_SKILL_PACKAGE_FORMAT_UNSUPPORTED"),
+    "skill_package marketplace validation should reject unsupported package formats",
+  );
+  const packageMarketplaceBlocked = validateSkillMarketplaceEntry({
+    id: "unsigned_visual_asset_package",
+    name: "Unsigned Visual Asset Package",
+    provider: "unknown",
+    category: "media",
+    capabilities: ["visual_asset_generation"],
+    adapterModes: ["mock", "real"],
+    actions: { testConnection: "skill:test", execute: "skill:execute", validate: "skill:validate" },
+    outputSchema: { manifest: "deliverable_manifest", files: ["png"] },
+    source: {
+      type: "skill_package",
+      packageUrl: "https://skills.example.com/unsigned.skill.tgz",
+    },
+  });
+  assert.equal(packageMarketplaceBlocked.status, "blocked", "unsigned skill_package entries should be blocked");
+  assert.ok(
+    packageMarketplaceBlocked.issues.some((issue) => issue.code === "MARKETPLACE_SKILL_PACKAGE_DIGEST_REQUIRED"),
+    "skill_package marketplace validation should require a digest",
+  );
+  assert.ok(
+    packageMarketplaceBlocked.issues.some((issue) => issue.code === "MARKETPLACE_SKILL_PACKAGE_SIGNATURE_REQUIRED"),
+    "skill_package marketplace validation should require a signature",
+  );
+
   const executedAcquisition = executeRawCapabilityAcquisition({
     rootDir: installRoot,
     missionPlan: unknownPlan,
@@ -338,9 +642,38 @@ async function main() {
   assert.equal(lifecycleResult.sourceResolution.toolRun.status, "completed", "lifecycle should resolve candidate sources before installing");
   assert.equal(lifecycleResult.acquisition.status, "completed", "lifecycle should install the missing capability locally");
   assert.equal(lifecycleResult.postGap.status, "ready", "lifecycle should re-check the original mission against the installed capability");
+  assert.equal(
+    lifecycleResult.lifecycle.originalMissionResume?.status,
+    "ready_to_resume",
+    "lifecycle should expose an explicit original mission resume state",
+  );
+  assert.equal(
+    lifecycleResult.lifecycle.originalMissionResume?.shouldResumeOriginalMission,
+    true,
+    "lifecycle should mark the original mission as resumable only after the post-acquisition gap is ready",
+  );
   assert.ok(
     lifecycleResult.lifecycle.policy.noBusinessSpecificHandlers,
     "lifecycle must preserve the no business-specific handler policy",
+  );
+  assert.ok(lifecycleResult.lifecycle.resolutionReportPath, "lifecycle should expose a persisted resolution report path");
+  assert.ok(fs.existsSync(lifecycleResult.lifecycle.resolutionReportPath), "resolution report should be written to disk");
+  const resolutionReport = JSON.parse(fs.readFileSync(lifecycleResult.lifecycle.resolutionReportPath, "utf8"));
+  assert.equal(resolutionReport.policy.noBusinessSpecificHandlers, true, "resolution report must preserve the no business-specific handler policy");
+  assert.equal(resolutionReport.policy.retryOriginalMissionWhenReady, true, "resolution report should say the original mission can retry after postGap is ready");
+  assert.equal(resolutionReport.postGap.status, "ready", "resolution report should include the ready post-acquisition gap");
+  assert.equal(
+    resolutionReport.originalMissionResume?.nextAction,
+    "executor_continue_original_mission",
+    "resolution report should declare the executor continuation action for the original mission",
+  );
+  assert.ok(
+    resolutionReport.sourceResolution.resolutions[0]?.candidates?.length > 0,
+    "resolution report should include candidate sources used by the acquisition",
+  );
+  assert.ok(
+    resolutionReport.acquisition.installed[0]?.smoke?.status === "passed",
+    "resolution report should include QA smoke-test proof for the installed skill",
   );
   assert.ok(
     lifecycleData.toolRuns.some((run) => run.tool === "skill_runtime:capability_acquisition_lifecycle"),
@@ -375,7 +708,7 @@ async function main() {
   const dynamicData = makeData();
   const dynamicMission = { id: `mission_${dynamicCapability}`, title: "Dynamic capability acquisition regression" };
   try {
-    const dynamicRuns = await executeMissionPlanCapabilityAdapters(dynamicData, dynamicMission, dynamicPlan, { mode: "mock" });
+    const dynamicRuns = await executeMissionPlanCapabilityAdapters(dynamicData, dynamicMission, dynamicPlan, { mode: "mock", researchMode: "mock" });
     assert.ok(
       dynamicRuns.some((run) => run.tool === "skill_runtime:capability_acquisition_lifecycle" && run.status === "completed"),
       "Mission executor should acquire missing capabilities before executing the original plan",
@@ -385,6 +718,20 @@ async function main() {
       "Mission executor should continue to execute the newly registered capability",
     );
     assert.equal(dynamicMission.capabilityAcquisition?.status, "completed", "mission should retain capability acquisition status");
+    assert.equal(
+      dynamicMission.capabilityAcquisition?.continuedOriginalMission,
+      true,
+      "mission should record that the original task continued after capability acquisition",
+    );
+    assert.equal(
+      dynamicMission.capabilityAcquisition?.originalMissionResume?.status,
+      "resumed",
+      "mission should update the resume audit after executing the original plan",
+    );
+    assert.ok(
+      dynamicMission.capabilityAcquisition?.originalMissionResume?.continuedToolRunIds?.length > 0,
+      "mission should record the tool runs that continued the original plan",
+    );
     assert.ok(fs.existsSync(path.join(dynamicInstallDir, "skill-manifest.json")), "dynamic capability manifest should be installed in the runtime registry");
   } finally {
     fs.rmSync(dynamicInstallDir, { recursive: true, force: true });
@@ -443,6 +790,28 @@ async function main() {
     deliverableTypes: ["browser_automation"],
     riskLevel: "requires_approval",
   };
+  const dangerousManifest = {
+    ...externalManifestV1,
+    id: "browser_rpa_dangerous_control",
+    capabilities: ["browser_rpa_dangerous_control"],
+    runtime: { permissions: ["browser_automation", "secret_read"] },
+  };
+  const dangerousReview = buildSkillSecurityReview({
+    manifest: dangerousManifest,
+    candidate: { capability: "browser_rpa_dangerous_control", sourceType: "api_provider" },
+    approval: {},
+  });
+  assert.equal(dangerousReview.status, "blocked", "dangerous runtime permissions should require approval");
+  assert.ok(
+    dangerousReview.issues.some((issue) => issue.code === "DANGEROUS_PERMISSION_APPROVAL_REQUIRED"),
+    "security review should identify dangerous permissions",
+  );
+  const dangerousPolicy = validateSkillRuntimePolicy({
+    manifest: dangerousManifest,
+    candidate: { capability: "browser_rpa_dangerous_control", sourceType: "api_provider" },
+    approval: { status: "approved" },
+  });
+  assert.equal(dangerousPolicy.status, "ready", "approved dangerous permission manifest should still pass schema and smoke policy");
   const directInstallBlocked = installExternalSkillManifest({
     rootDir: installRoot,
     capability: "browser_rpa_desktop_control",
@@ -464,6 +833,100 @@ async function main() {
   const directLock = JSON.parse(fs.readFileSync(directInstall.lockPath, "utf8"));
   assert.equal(directLock.version, "1.2.3", "skill lock should record exact npm version");
   assert.equal(directLock.approvalId, approvedPinnedApproval.id, "skill lock should record approval id");
+  const directReadiness = auditInstalledSkillProductionReadiness({
+    rootDir: installRoot,
+    skillId: directInstall.manifest.id,
+  });
+  assert.equal(directReadiness.status, "ready", "approved pinned external install should pass production readiness audit");
+
+  const packageCandidate = {
+    capability: "visual_asset_generation",
+    sourceType: "skill_package",
+    title: "Visual Asset Generation Skill Package",
+    packageUrl: validPackageSource.packageUrl,
+    sha256: validPackageSource.sha256,
+    signature: validPackageSource.signature,
+    signatureProvider: validPackageSource.signatureProvider,
+    publisher: validPackageSource.publisher,
+    packageFormat: validPackageSource.packageFormat,
+  };
+  const packageApprovalRequest = createSkillInstallApprovalRequest({
+    capability: "visual_asset_generation",
+    candidate: packageCandidate,
+    missionPlan: unknownPlan,
+  });
+  assert.deepEqual(packageApprovalRequest.missing, [], "signed skill_package source should not have protocol gaps");
+  const unsupportedPackageCandidate = {
+    ...packageCandidate,
+    packageFormat: "skill-tarball",
+  };
+  const unsupportedPackageApprovalRequest = createSkillInstallApprovalRequest({
+    capability: "visual_asset_generation",
+    candidate: unsupportedPackageCandidate,
+    missionPlan: unknownPlan,
+  });
+  assert.ok(
+    unsupportedPackageApprovalRequest.missing.includes("SKILL_PACKAGE_FORMAT_UNSUPPORTED"),
+    "unsupported package formats should be visible in approval protocol gaps",
+  );
+  const approvedPackageApproval = {
+    ...packageApprovalRequest,
+    status: "approved",
+    approvedAt: new Date().toISOString(),
+    approvedBy: "operator",
+    realInstallApproved: true,
+    realInstallApprovedAt: new Date().toISOString(),
+    realInstallApprovedBy: "operator",
+  };
+  const unsupportedPackageInstall = executeIsolatedSkillInstall({
+    rootDir: installRoot,
+    capability: "visual_asset_generation",
+    candidate: unsupportedPackageCandidate,
+    approval: {
+      ...unsupportedPackageApprovalRequest,
+      status: "approved",
+      approvedAt: new Date().toISOString(),
+      approvedBy: "operator",
+      realInstallApproved: true,
+      realInstallApprovedAt: new Date().toISOString(),
+      realInstallApprovedBy: "operator",
+    },
+    executeRealInstall: true,
+  });
+  assert.equal(unsupportedPackageInstall.status, "blocked", "unsupported skill_package formats should not build an install plan");
+  assert.equal(unsupportedPackageInstall.code, "SKILL_INSTALL_APPROVAL_BLOCKED", "unsupported package format should block before install execution");
+  assert.ok(
+    unsupportedPackageInstall.issues.some((issue) => issue.code === "SKILL_PACKAGE_FORMAT_UNSUPPORTED"),
+    "blocked isolated install should report the unsupported package format",
+  );
+  const packageInstallWithoutArtifact = installExternalSkillManifest({
+    rootDir: installRoot,
+    capability: "visual_asset_generation",
+    candidate: packageCandidate,
+    approval: approvedPackageApproval,
+    manifest: packageManifest,
+  });
+  assert.equal(packageInstallWithoutArtifact.status, "blocked", "skill_package promotion should block without a verified package artifact");
+  assert.equal(packageInstallWithoutArtifact.code, "SKILL_PACKAGE_ARTIFACT_MISSING", "skill_package promotion should require a package artifact");
+  const packageInstall = executeIsolatedSkillInstall({
+    rootDir: installRoot,
+    capability: "visual_asset_generation",
+    candidate: packageCandidate,
+    approval: approvedPackageApproval,
+    executeRealInstall: true,
+  });
+  assert.equal(packageInstall.status, "installed", "approved signed skill_package isolated install should complete");
+  assert.equal(packageInstall.installLog.packageVerification.status, "verified", "skill_package install should verify artifact digest before promotion");
+  const packageLock = JSON.parse(fs.readFileSync(packageInstall.installResult.lockPath, "utf8"));
+  assert.equal(packageLock.sourceType, "skill_package", "skill lock should record skill_package source type");
+  assert.equal(packageLock.packageProtocol.sha256, validPackageSource.sha256, "skill lock should record package digest");
+  assert.equal(packageLock.packageProtocol.signature, validPackageSource.signature, "skill lock should record package signature");
+  assert.equal(packageLock.packageVerification.actualSha256, validPackageSource.sha256, "skill lock should record verified package digest");
+  const packageReadiness = auditInstalledSkillProductionReadiness({
+    rootDir: installRoot,
+    skillId: packageInstall.installResult.manifest.id,
+  });
+  assert.equal(packageReadiness.status, "ready", "verified signed skill_package install should pass production readiness audit");
 
   const externalManifestV2 = {
     ...externalManifestV1,
@@ -490,6 +953,152 @@ async function main() {
   assert.equal(rollback.status, "rolled_back", "rollback should restore previous manifest files");
   const manifestAfterRollback = JSON.parse(fs.readFileSync(directOverwrite.manifestPath, "utf8"));
   assert.equal(manifestAfterRollback.name, "Browser RPA Control Skill", "rollback should restore previous manifest");
+
+  const brokenSkillDir = path.join(installRoot, "manifest_only_broken_skill");
+  fs.mkdirSync(brokenSkillDir, { recursive: true });
+  fs.writeFileSync(path.join(brokenSkillDir, "skill-manifest.json"), JSON.stringify({
+    id: "manifest_only_broken_skill",
+    name: "Manifest Only Broken Skill",
+    provider: "test",
+    category: "test",
+    owner: "Code Agent",
+    capabilities: ["manifest_only_broken_skill"],
+    adapterModes: ["mock"],
+    actions: { execute: "skill:execute", validate: "skill:validate" },
+    outputSchema: { manifest: "deliverable_manifest" },
+  }, null, 2), "utf8");
+  const brokenReadiness = auditInstalledSkillProductionReadiness({
+    rootDir: installRoot,
+    skillId: "manifest_only_broken_skill",
+  });
+  assert.equal(brokenReadiness.status, "blocked", "manifest-only skills must not be production-ready");
+  assert.ok(
+    brokenReadiness.skills[0].issues.some((issue) => issue.code === "SKILL_LOCK_MISSING"),
+    "production audit should require a lock file",
+  );
+  assert.ok(
+    brokenReadiness.skills[0].issues.some((issue) => issue.code === "SKILL_INSTALL_RECORD_MISSING"),
+    "production audit should require an install record",
+  );
+
+  const unpinnedSkillDir = path.join(installRoot, "unpinned_external_skill");
+  const unpinnedManifest = {
+    id: "unpinned_external_skill",
+    name: "Unpinned External Skill",
+    provider: "test/npm",
+    category: "test",
+    owner: "Code Agent",
+    capabilities: ["unpinned_external_skill"],
+    adapterModes: ["mock"],
+    actions: { execute: "skill:execute", validate: "skill:validate" },
+    outputSchema: { manifest: "deliverable_manifest" },
+  };
+  fs.mkdirSync(unpinnedSkillDir, { recursive: true });
+  fs.writeFileSync(path.join(unpinnedSkillDir, "skill-manifest.json"), JSON.stringify(unpinnedManifest, null, 2), "utf8");
+  fs.writeFileSync(path.join(unpinnedSkillDir, "skill-lock.json"), JSON.stringify({
+    skillId: "unpinned_external_skill",
+    capability: "unpinned_external_skill",
+    sourceType: "npm_package",
+    packageName: "@example/unpinned",
+    version: "latest",
+    approvalId: "approval_unpinned",
+    rollbackId: "",
+    securityReview: { status: "passed", issues: [] },
+  }, null, 2), "utf8");
+  fs.writeFileSync(path.join(unpinnedSkillDir, "skill-install-record.json"), JSON.stringify({
+    installId: "skill_install_unpinned",
+    status: "installed",
+    approval: { id: "approval_unpinned" },
+    candidate: {
+      capability: "unpinned_external_skill",
+      sourceType: "npm_package",
+      packageName: "@example/unpinned",
+      version: "latest",
+    },
+    securityReview: { status: "passed", issues: [] },
+    rollback: null,
+  }, null, 2), "utf8");
+  const unpinnedReadiness = auditInstalledSkillProductionReadiness({
+    rootDir: installRoot,
+    skillId: "unpinned_external_skill",
+  });
+  assert.equal(unpinnedReadiness.status, "blocked", "unpinned external skills must not pass production readiness");
+  assert.ok(
+    unpinnedReadiness.skills[0].issues.some((issue) => issue.code === "SKILL_EXTERNAL_NPM_EXACT_VERSION_REQUIRED"),
+    "production audit should require pinned npm versions",
+  );
+
+  const mismatchSkillDir = path.join(installRoot, "mismatched_package_skill");
+  const mismatchManifest = {
+    id: "mismatched_package_skill",
+    name: "Mismatched Package Skill",
+    provider: "test/package",
+    category: "test",
+    owner: "Code Agent",
+    capabilities: ["mismatched_package_skill"],
+    adapterModes: ["mock"],
+    actions: { execute: "skill:execute", validate: "skill:validate" },
+    outputSchema: { manifest: "deliverable_manifest" },
+  };
+  fs.mkdirSync(mismatchSkillDir, { recursive: true });
+  fs.writeFileSync(path.join(mismatchSkillDir, "skill-manifest.json"), JSON.stringify(mismatchManifest, null, 2), "utf8");
+  fs.writeFileSync(path.join(mismatchSkillDir, "skill-lock.json"), JSON.stringify({
+    skillId: "mismatched_package_skill",
+    capability: "mismatched_package_skill",
+    sourceType: "skill_package",
+    approvalId: "approval_package_mismatch",
+    rollbackId: "",
+    packageProtocol: {
+      packageUrl: "file:///tmp/mismatch.skill.zip",
+      sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      signature: "sig-test",
+      publisher: "test-publisher",
+      packageFormat: "zip",
+    },
+    packageVerification: {
+      status: "verified",
+      expectedSha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      actualSha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    },
+    securityReview: { status: "passed", issues: [] },
+  }, null, 2), "utf8");
+  fs.writeFileSync(path.join(mismatchSkillDir, "skill-install-record.json"), JSON.stringify({
+    installId: "skill_install_package_mismatch",
+    status: "installed",
+    approval: { id: "approval_package_mismatch" },
+    candidate: {
+      capability: "mismatched_package_skill",
+      sourceType: "skill_package",
+      packageUrl: "file:///tmp/mismatch.skill.zip",
+      sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      signature: "sig-test",
+      publisher: "test-publisher",
+      packageFormat: "zip",
+    },
+    packageProtocol: {
+      packageUrl: "file:///tmp/mismatch.skill.zip",
+      sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      signature: "sig-test",
+      publisher: "test-publisher",
+      packageFormat: "zip",
+    },
+    packageVerification: {
+      status: "verified",
+      expectedSha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      actualSha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    },
+    securityReview: { status: "passed", issues: [] },
+    rollback: null,
+  }, null, 2), "utf8");
+  const mismatchReadiness = auditInstalledSkillProductionReadiness({
+    rootDir: installRoot,
+    skillId: "mismatched_package_skill",
+  });
+  assert.equal(mismatchReadiness.status, "blocked", "digest-mismatched skill_package installs must not pass production readiness");
+  assert.ok(
+    mismatchReadiness.skills[0].issues.some((issue) => issue.code === "SKILL_PACKAGE_VERIFICATION_MISMATCH"),
+    "production audit should reject mismatched package verification records",
+  );
 
   const externalAcquireCandidate = {
     capability: "spreadsheet_ai",
@@ -579,6 +1188,65 @@ async function main() {
   );
   assert.equal(isolatedPlan.installLog.commandResults[0].status, "dry_run", "isolated install should not execute commands unless requested");
 
+  const realInstallWithoutPermission = executeIsolatedSkillInstall({
+    rootDir: installRoot,
+    capability: "browser_extension_control",
+    candidate: isolatedCandidate,
+    approval: isolatedApproval,
+    executeRealInstall: true,
+  });
+  assert.equal(realInstallWithoutPermission.status, "blocked", "real isolated install should require explicit real-install approval");
+  assert.equal(realInstallWithoutPermission.code, "SKILL_REAL_INSTALL_APPROVAL_BLOCKED", "real install block should use the real approval code");
+  assert.equal(
+    validateRealInstallExecutionApproval({
+      approval: isolatedApproval,
+      candidate: isolatedCandidate,
+      capability: "browser_extension_control",
+    }).status,
+    "blocked",
+    "real install approval validator should block plain approval records",
+  );
+
+  const localInstallCandidate = {
+    capability: "safe_local_formatter",
+    sourceType: "local_scaffold",
+  };
+  const localRealInstallApproval = {
+    ...createSkillInstallApprovalRequest({
+      capability: "safe_local_formatter",
+      candidate: localInstallCandidate,
+      missionPlan: unknownPlan,
+    }),
+    status: "approved",
+    approvedAt: new Date().toISOString(),
+    approvedBy: "operator",
+    realInstallApproved: true,
+    realInstallApprovedAt: new Date().toISOString(),
+    realInstallApprovedBy: "operator",
+  };
+  const localRealInstall = executeIsolatedSkillInstall({
+    rootDir: installRoot,
+    capability: "safe_local_formatter",
+    candidate: localInstallCandidate,
+    approval: localRealInstallApproval,
+    executeRealInstall: true,
+    manifest: {
+      id: "safe_local_formatter",
+      name: "Safe Local Formatter Skill",
+      provider: "test/local",
+      category: "document",
+      owner: "Code Agent",
+      ownedBy: ["Code Agent", "QA Agent"],
+      capabilities: ["safe_local_formatter"],
+      adapterModes: ["mock"],
+      actions: { testConnection: "skill:test", execute: "skill:execute", validate: "skill:validate" },
+      outputSchema: { manifest: "deliverable_manifest", status: "completed | blocked" },
+    },
+  });
+  assert.equal(localRealInstall.status, "installed", "real approved local scaffold install should promote a manifest");
+  assert.ok(localRealInstall.installResult.lockPath && fs.existsSync(localRealInstall.installResult.lockPath), "real approved install should write a lock file");
+  assert.ok(localRealInstall.installResult.recordPath && fs.existsSync(localRealInstall.installResult.recordPath), "real approved install should write an install record");
+
   const serverIsolatedPlan = executeIsolatedSkillRuntimeInstall(data, {
     capability: "browser_extension_control",
     candidate: isolatedCandidate,
@@ -604,6 +1272,12 @@ async function main() {
     approvedBy: "operator",
   });
   assert.equal(serverApproved.approval.status, "approved", "server approval should be approvable");
+  const serverRealApproved = approveSkillInstall(data, {
+    approvalId: serverApproval.approval.id,
+    approvedBy: "operator",
+    realInstallApproved: true,
+  });
+  assert.equal(serverRealApproved.approval.realInstallApproved, true, "server approval should separately record real-install permission");
   fs.rmSync(installRoot, { recursive: true, force: true });
 
   const unknownVerification = verifyMissionPlan(unknownPlan, buildCeoContextMemory("", null, data), data);
@@ -612,7 +1286,7 @@ async function main() {
     "Plan Verifier should route unknown capabilities to acquisition instead of business handler branching",
   );
 
-  console.log("Skill runtime regression passed: manifest loading, image/web research, source resolution, local acquisition install, approval-gated external acquisition, isolated install planning, lock files, and rollback are covered.");
+  console.log("Skill runtime regression passed: manifest loading, image/web research, source resolution, marketplace validation, runtime security review, local acquisition install, approval-gated external acquisition, isolated install planning, production readiness audit, lock files, and rollback are covered.");
 }
 
 main().catch((error) => {

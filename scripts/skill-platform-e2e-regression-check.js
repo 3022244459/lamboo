@@ -15,6 +15,10 @@ const {
   verifyMissionPlan,
 } = require("../server");
 
+const projectRoot = path.resolve(__dirname, "..");
+const serverSource = fs.readFileSync(path.join(projectRoot, "server.js"), "utf8");
+const appSource = fs.readFileSync(path.join(projectRoot, "public", "app.js"), "utf8");
+
 function makeData(overrides = {}) {
   return {
     profile: {},
@@ -92,6 +96,27 @@ function assertBlocked(planObject, data, expectedCode) {
 }
 
 async function main() {
+  assert.ok(
+    serverSource.includes('pathname === "/api/skills/resolution-report"'),
+    "Skill acquisition audit reports should be readable through a dedicated API route",
+  );
+  assert.ok(
+    serverSource.includes("isAllowedCapabilityResolutionReportPath"),
+    "Capability report API must enforce a path whitelist",
+  );
+  assert.ok(
+    appSource.includes("data-open-capability-report") && appSource.includes("openCapabilityReportModal"),
+    "Capability acquisition panel should open the persisted audit JSON in an in-page modal",
+  );
+  assert.ok(
+    appSource.includes("capability-report-summary") && appSource.includes("capability-report-readable"),
+    "Capability report modal should show an owner-readable summary before the raw JSON",
+  );
+  assert.ok(
+    appSource.includes("/api/skills/resolution-report"),
+    "Capability report modal should read the persisted report from the backend API",
+  );
+
   const fastReply = buildCeoFastReplyResult(makeData(), {
     prompt: "你好，你能做什么",
     attachments: [],
@@ -186,7 +211,7 @@ async function main() {
         attachments: [],
         autoRun: true,
       }),
-      /DeepSeek CEO Mission Planner is not configured/,
+      /CEO 模型尚未配置/,
       "concrete commands must not fall back to legacy keyword dispatch when CEO Brain is unavailable",
     );
     assert.equal(concreteCommandWithoutBrain.missions.length, 0, "missing CEO Brain must not create a fake mission");
@@ -251,6 +276,35 @@ async function main() {
     "监控某网页价格变化",
   );
   assertBlocked(webWatchPlan, makeData(), "SKILL_CAPABILITY_NOT_READY");
+
+  const githubPublicPlan = plan(
+    {
+      missionTitle: "GitHub daily popular Agent Skills",
+      missionType: "web_research",
+      understanding: "Research GitHub and return today's top ten public Agent Skill repositories.",
+      ceoReply: "I will search public GitHub repositories and return a cited top-ten list.",
+      requiredCapabilities: ["web_research", "firecrawl_web_access"],
+      tasks: [task("Code Agent", "code", "Search public GitHub repositories")],
+      deliverables: [{
+        type: "source_list",
+        sourceType: "github",
+        ownerVisibleResult: "A cited list of ten public GitHub Agent Skill repositories.",
+        outputLimit: 10,
+      }],
+    },
+    "GitHub今日前十热门Skill清单",
+  );
+  const githubSkillIds = skillIdsFromMissionPlan(githubPublicPlan);
+  assert.ok(githubSkillIds.includes("web_research"), "GitHub public research should retain web_research");
+  assert.ok(!githubSkillIds.includes("firecrawl_web_access"), "GitHub public research should not require Firecrawl");
+  const githubVerification = verifyMissionPlan(githubPublicPlan, {
+    founderCommand: "GitHub今日前十热门Skill清单",
+    profile: { email: { enabled: false }, deployment: { ready: false } },
+  }, makeData());
+  assert.ok(
+    !githubVerification.issues.some((issue) => issue.code === "SKILL_CAPABILITY_NOT_READY" && issue.target === "web_research"),
+    "GitHub public research should accept the read-only GitHub API fallback when Tavily is unavailable",
+  );
 
   const emailDocumentPlan = plan(
     {

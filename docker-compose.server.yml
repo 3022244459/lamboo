@@ -1,0 +1,66 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: lamboo_customer_service
+      POSTGRES_USER: lamboo_cs
+      POSTGRES_PASSWORD: ${CUSTOMER_SERVICE_POSTGRES_PASSWORD}
+    volumes:
+      - lamboo_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lamboo_cs -d lamboo_customer_service"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lamboo
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ${LAMBOO_ENV_FILE:-.env.server}
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 4179
+      CUSTOMER_SERVICE_STORAGE: postgres
+      CUSTOMER_SERVICE_DATABASE_URL: postgres://lamboo_cs:${CUSTOMER_SERVICE_POSTGRES_PASSWORD}@postgres:5432/lamboo_customer_service
+    volumes:
+      - ./data:/app/data
+      - ./outputs:/app/outputs
+      - ./uploads:/app/uploads
+      - ./agent-output:/app/agent-output
+      - ./dist-desktop:/app/dist-desktop:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - lamboo
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/lamboo/Caddyfile:/etc/caddy/Caddyfile:ro
+      - lamboo_caddy_data:/data
+      - lamboo_caddy_config:/config
+    depends_on:
+      - app
+    networks:
+      - lamboo
+
+volumes:
+  lamboo_postgres_data:
+  lamboo_caddy_data:
+  lamboo_caddy_config:
+
+networks:
+  lamboo:
+    driver: bridge

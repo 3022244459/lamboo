@@ -45,6 +45,7 @@ const {
 } = require("./packages/admin-control");
 const {
   buildSecretAudit,
+  isSecretRef,
   protectSecrets,
   redactSecrets,
   resolveSecrets,
@@ -66,8 +67,19 @@ const {
   createCustomerServicePersistence,
 } = require("./packages/customer-service-core");
 const {
+  createWorkflowPostgresMirror,
+} = require("./packages/workflow-postgres");
+const {
+  buildIndustryCeoContext,
+  buildIndustryProductBlueprint,
+  getIndustryPack,
+  getIndustryPacks,
+  resolveIndustryPackFromText,
+} = require("./packages/industry-packs");
+const {
   buildCatalogFromManifests,
   buildCapabilityGapReport,
+  buildCapabilityResolutionReport,
   buildWebResearchPlan: buildRuntimeWebResearchPlan,
   createSkillInstallApprovalRequest: createRuntimeSkillInstallApprovalRequest,
   createCapabilityAcquisitionPlan,
@@ -75,6 +87,9 @@ const {
   executeIsolatedSkillInstall: executeRuntimeIsolatedSkillInstall,
   rollbackSkillInstall: rollbackRuntimeSkillInstall,
   resolveCapabilitySources: resolveRuntimeCapabilitySources,
+  auditInstalledSkillProductionReadiness,
+  SKILL_RESOLUTION_REPORT_DIR,
+  writeCapabilityResolutionReport,
 } = require("./packages/skill-runtime");
 
 let pdfParseModule = null;
@@ -118,8 +133,10 @@ loadEnvFile(path.join(__dirname, ".env"));
 
 const IS_SELFTEST = process.argv.includes("--selftest");
 const PORT = Number(process.env.PORT || 4179);
+const HOST = process.env.HOST || "127.0.0.1";
 const DATA_DIR = path.join(__dirname, "data");
 const DATA_FILE = path.join(DATA_DIR, "workflow-data.json");
+const TMP_DIR = path.join(__dirname, "tmp");
 const SKILL_MANIFESTS_DIR = path.join(__dirname, "skills");
 const INSTALLED_SKILLS_DIR = path.join(DATA_DIR, "skill-runtime", "installed");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -127,6 +144,7 @@ const AI_PROVIDER = String(process.env.AI_PROVIDER || "mock").toLowerCase();
 const DESIGN_PROVIDER = String(process.env.DESIGN_PROVIDER || "").toLowerCase();
 const CEO_DISPATCH_PROVIDER = String(process.env.CEO_DISPATCH_PROVIDER || "deepseek").toLowerCase();
 const CRAFT_PROVIDER = String(process.env.CRAFT_PROVIDER || process.env.CS_PROVIDER || CEO_DISPATCH_PROVIDER).toLowerCase();
+const APP_TIME_ZONE = String(process.env.APP_TIME_ZONE || "Asia/Shanghai").trim() || "Asia/Shanghai";
 const OPENAI_BASE_URL = process.env.OPENAI_BASE_URL || "https://api.openai.com/v1";
 const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-5.5";
 const AI_TIMEOUT_MS = Number(process.env.AI_TIMEOUT_MS || 60000);
@@ -453,16 +471,794 @@ function ensureDataFile() {
 function loadData() {
   ensureDataFile();
   const raw = fs.readFileSync(DATA_FILE, "utf8").replace(/^\uFEFF/, "");
-  return normalizeRuntimeData(resolveSecrets(JSON.parse(raw), { baseDir: DATA_DIR }));
+  const normalized = normalizeRuntimeData(resolveSecrets(JSON.parse(raw), { baseDir: DATA_DIR }));
+  ensureLegacyRootOwnerAccountRecord(normalized);
+  repairInheritedEmailUserUsageRecords(normalized);
+  rememberCustomerServiceSecrets(normalized);
+  try {
+    refreshWecomCallbackRuntimeCache(normalized);
+  } catch {
+    // Callback cache is an optimization; regular API loading should not fail because of it.
+  }
+  return normalized;
+}
+
+const customerServiceRuntimeSecretCache = new Map();
+
+function customerServiceSecretCacheIdentity(channel = {}) {
+  return String(channel?.platform || channel?.id || "").trim().toLowerCase();
+}
+
+function customerServiceSecretCacheKey(channel = {}, key = "") {
+  return `${customerServiceSecretCacheIdentity(channel)}:${String(key || "").trim()}`;
+}
+
+function rememberCustomerServiceSecrets(data) {
+  const channels = data?.customerService?.channels;
+  if (!Array.isArray(channels)) return data;
+  for (const channel of channels) {
+    const config = channel?.config && typeof channel.config === "object" ? channel.config : {};
+    for (const key of customerServiceSecretFieldKeys) {
+      const value = config[key];
+      if (isUsableCustomerServiceSecretValue(value)) {
+        customerServiceRuntimeSecretCache.set(customerServiceSecretCacheKey(channel, key), coerceCustomerServiceConfigValue(value));
+      }
+    }
+  }
+  return data;
+}
+
+function applyCustomerServiceSecretCache(data) {
+  const channels = data?.customerService?.channels;
+  if (!Array.isArray(channels)) return data;
+  for (const channel of channels) {
+    const config = channel?.config && typeof channel.config === "object" ? channel.config : {};
+    channel.config = config;
+    for (const key of customerServiceSecretFieldKeys) {
+      const incoming = config[key];
+      if (isUsableCustomerServiceSecretValue(incoming)) continue;
+      const cached = customerServiceRuntimeSecretCache.get(customerServiceSecretCacheKey(channel, key));
+      if (isUsableCustomerServiceSecretValue(cached)) {
+        config[key] = cached;
+      }
+    }
+  }
+  return data;
+}
+
+function customerServiceSecretSnapshotFromData(parsed) {
+  const channels = Array.isArray(parsed?.customerService?.channels)
+    ? parsed.customerService.channels.map((channel) => {
+      const rawConfig = channel?.config && typeof channel.config === "object" ? channel.config : {};
+      let config = rawConfig;
+      try {
+        config = resolveSecrets(config, { baseDir: DATA_DIR });
+      } catch {
+        // Preserve what we can. A broken unrelated secret must not wipe channel credentials.
+      }
+      return { ...channel, config, rawConfig };
+    })
+    : [];
+  return { customerService: { channels } };
+}
+
+function readPersistedDataForSecretPreservation(sourceData = null) {
+  try {
+    if (sourceData && typeof sourceData === "object") {
+      return customerServiceSecretSnapshotFromData(sourceData);
+    }
+    ensureDataFile();
+    const raw = fs.readFileSync(DATA_FILE, "utf8").replace(/^\uFEFF/, "");
+    if (!raw.trim()) return null;
+    return customerServiceSecretSnapshotFromData(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+function isUsableCustomerServiceSecretValue(value) {
+  const raw = coerceCustomerServiceConfigValue(value);
+  return Boolean(raw)
+    && !isCustomerServiceMaskedSecretValue(raw)
+    && !isCustomerServiceCorruptedConfigString(raw);
+}
+
+function preservePersistedCustomerServiceSecrets(nextData, previousData) {
+  const nextChannels = nextData?.customerService?.channels;
+  const previousChannels = previousData?.customerService?.channels;
+  if (!Array.isArray(nextChannels) || !Array.isArray(previousChannels)) return nextData;
+
+  const previousById = new Map(previousChannels.map((channel) => [
+    String(channel?.id || channel?.platform || ""),
+    channel,
+  ]));
+
+  for (const channel of nextChannels) {
+    const channelId = String(channel?.id || channel?.platform || "");
+    const previous = previousById.get(channelId);
+    if (!previous) continue;
+
+    const nextConfig = channel.config && typeof channel.config === "object" ? channel.config : {};
+    const previousConfig = previous.config && typeof previous.config === "object" ? previous.config : {};
+    const previousRawConfig = previous.rawConfig && typeof previous.rawConfig === "object" ? previous.rawConfig : {};
+    channel.config = nextConfig;
+
+    for (const key of customerServiceSecretFieldKeys) {
+      const incoming = nextConfig[key];
+      const persisted = previousConfig[key];
+      const persistedRaw = previousRawConfig[key];
+      if (!isUsableCustomerServiceSecretValue(incoming)) {
+        if (isSecretRef(persistedRaw)) {
+          nextConfig[key] = persistedRaw;
+        } else if (isUsableCustomerServiceSecretValue(persisted)) {
+          nextConfig[key] = persisted;
+        }
+      }
+    }
+  }
+
+  return nextData;
+}
+
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value || {}));
+}
+
+const WORKSPACE_ROOT_SYMBOL = Symbol.for("lamboo.workspaceRootData");
+const WORKSPACE_ACCOUNT_SYMBOL = Symbol.for("lamboo.workspaceAccountId");
+
+function attachWorkspaceMetadata(data, rootData, accountId) {
+  if (!data || typeof data !== "object" || !rootData || !accountId) return data;
+  Object.defineProperty(data, WORKSPACE_ROOT_SYMBOL, {
+    value: rootData,
+    enumerable: false,
+    configurable: true,
+  });
+  Object.defineProperty(data, WORKSPACE_ACCOUNT_SYMBOL, {
+    value: String(accountId || ""),
+    enumerable: false,
+    configurable: true,
+  });
+  return data;
+}
+
+function workspaceRootData(data = {}) {
+  return data?.[WORKSPACE_ROOT_SYMBOL] || null;
+}
+
+function workspaceAccountId(data = {}) {
+  return String(data?.[WORKSPACE_ACCOUNT_SYMBOL] || "").trim();
+}
+
+function normalizeDataForPersistence(nextData, previousData = null) {
+  const persistedData = readPersistedDataForSecretPreservation(previousData);
+  rememberCustomerServiceSecrets(persistedData);
+  const normalizedData = applyCustomerServiceSecretCache(preservePersistedCustomerServiceSecrets(
+    normalizeRuntimeData(resolveSecrets(nextData, { baseDir: DATA_DIR })),
+    persistedData,
+  ));
+  rememberCustomerServiceSecrets(normalizedData);
+  return normalizedData;
+}
+
+function writeRuntimeData(normalizedData, reason = "saveData") {
+  const protectedData = protectSecrets(normalizedData, { baseDir: DATA_DIR, scope: "runtime-data" });
+  fs.writeFileSync(DATA_FILE, JSON.stringify(protectedData, null, 2), "utf8");
+  try {
+    refreshWecomCallbackRuntimeCache(normalizedData);
+  } catch {
+    // Persisting data must not depend on the callback cache.
+  }
+  workflowPostgresMirror.schedule(protectedData, { reason });
+}
+
+function persistedWorkspacePayload(data = {}) {
+  const payload = cloneJson(data);
+  delete payload.accountWorkspaces;
+  delete payload.adminControl;
+  delete payload.billingOrders;
+  return payload;
 }
 
 function saveData(data) {
-  const protectedData = protectSecrets(normalizeRuntimeData(data), { baseDir: DATA_DIR, scope: "runtime-data" });
-  fs.writeFileSync(DATA_FILE, JSON.stringify(protectedData, null, 2), "utf8");
+  const rootData = workspaceRootData(data);
+  const accountId = workspaceAccountId(data);
+  if (rootData && accountId) {
+    rootData.accountWorkspaces = rootData.accountWorkspaces && typeof rootData.accountWorkspaces === "object"
+      ? rootData.accountWorkspaces
+      : {};
+    const previousWorkspace = rootData.accountWorkspaces[accountId] || null;
+    const normalizedWorkspace = normalizeDataForPersistence(persistedWorkspacePayload(data), previousWorkspace);
+    rootData.accountWorkspaces[accountId] = persistedWorkspacePayload(normalizedWorkspace);
+    writeRuntimeData(normalizeDataForPersistence(rootData), "saveData:account-workspace");
+    return;
+  }
+
+  writeRuntimeData(normalizeDataForPersistence(data), "saveData");
+}
+
+function runtimeStableHash(value = "") {
+  return crypto.createHash("sha256").update(String(value || "")).digest("hex");
+}
+
+function normalizeAccountEmail(value = "") {
+  return String(value || "").trim().toLowerCase();
+}
+
+function accountIdForEmail(email = "") {
+  return `acct_${runtimeStableHash(normalizeAccountEmail(email)).slice(0, 12)}`;
+}
+
+function parseCookieHeader(header = "") {
+  return Object.fromEntries(String(header || "")
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const index = part.indexOf("=");
+      if (index < 0) return [part, ""];
+      return [part.slice(0, index), decodeURIComponent(part.slice(index + 1) || "")];
+    }));
+}
+
+function localSessionHashFromRequest(req = {}, env = process.env) {
+  const cookies = parseCookieHeader(req.headers?.cookie || "");
+  const token = String(cookies.lamboo_session || req.headers?.["x-session-token"] || "").trim();
+  if (!token) return "";
+  const secret = env.APP_AUTH_SECRET || env.DEEPSEEK_API_KEY || env.GEMINI_API_KEY || "lamboo-local-auth-secret";
+  return crypto.createHmac("sha256", secret).update(token).digest("hex");
+}
+
+function activeAccountSessionsFromUser(user = {}) {
+  const direct = Array.isArray(user.sessions) ? user.sessions : [];
+  const stored = Array.isArray(user.data?.accountControl?.sessions) ? user.data.accountControl.sessions : [];
+  return [...direct, ...stored].filter((session) => session && session.status !== "revoked");
+}
+
+function findEmailLoginUserBySession(data = {}, sessionHash = "") {
+  const hash = String(sessionHash || "").trim();
+  if (!hash) return null;
+  const admin = ensureAdminControlCollections(data);
+  const index = admin.users.findIndex((user) => (
+    activeAccountSessionsFromUser(user).some((session) => String(session.tokenHash || "") === hash)
+  ));
+  if (index >= 0) return { user: admin.users[index], index, source: "adminControl" };
+  const currentAccount = data.accountControl?.account || {};
+  const currentSessions = Array.isArray(data.accountControl?.sessions) ? data.accountControl.sessions : [];
+  if (currentAccount.accountId && currentSessions.some((session) => session.status !== "revoked" && String(session.tokenHash || "") === hash)) {
+    return findEmailLoginUser(data, currentAccount.email) || {
+      user: {
+        accountId: currentAccount.accountId,
+        email: currentAccount.email,
+        displayName: currentAccount.displayName,
+        workspaceName: currentAccount.workspaceName,
+        plan: data.accountControl?.subscription?.plan,
+        planLabel: data.accountControl?.subscription?.label,
+        subscriptionStatus: data.accountControl?.subscription?.status,
+        monthlyTokens: data.accountControl?.subscription?.monthlyTokens,
+        seats: data.accountControl?.subscription?.seats,
+        devices: Array.isArray(data.accountControl?.devices) ? data.accountControl.devices : [],
+        sessions: currentSessions,
+      },
+      index: -1,
+      source: "accountControl",
+    };
+  }
+  return null;
+}
+
+function inheritedLegacyIdentityValues(rootData = {}) {
+  const profile = normalizeProfile(rootData.profile || {});
+  return [
+    profile.ownerName,
+    profile.companyName,
+    rootData.tenant?.name,
+  ]
+    .map((value) => String(value || "").trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function emailUserIdentityLooksInheritedFromLegacyRoot(rootData = {}, user = {}, email = "") {
+  const normalizedEmail = normalizeAccountEmail(email || user.email || "");
+  const profile = normalizeProfile(rootData.profile || {});
+  const legacyEmail = normalizeAccountEmail(profile.contactEmail || profile.email?.username || "");
+  if (!normalizedEmail || !legacyEmail || normalizedEmail === legacyEmail) return false;
+  const inheritedValues = inheritedLegacyIdentityValues(rootData);
+  const displayName = String(user.displayName || "").trim().toLowerCase();
+  const workspaceName = String(user.workspaceName || "").trim().toLowerCase();
+  return inheritedValues.includes(displayName) || inheritedValues.includes(workspaceName);
+}
+
+function emailAccountIdentity(rootData = {}, user = {}, email = "") {
+  const normalizedEmail = String(email || user.email || "").trim();
+  const fallbackName = normalizedEmail.split("@")[0] || "用户";
+  if (emailUserIdentityLooksInheritedFromLegacyRoot(rootData, user, normalizedEmail)) {
+    return {
+      displayName: fallbackName,
+      workspaceName: `${fallbackName} 的工作空间`,
+    };
+  }
+  const displayName = String(user.displayName || fallbackName).trim();
+  return {
+    displayName,
+    workspaceName: String(user.workspaceName || `${displayName} 的工作空间`).trim(),
+  };
+}
+
+function accountControlFromUserRecord(rootData = {}, user = {}) {
+  const accountId = String(user.accountId || accountIdForEmail(user.email || "")).trim();
+  const email = String(user.email || "").trim();
+  const identity = emailAccountIdentity(rootData, user, email);
+  const displayName = identity.displayName;
+  const workspaceName = identity.workspaceName;
+  const subscriptionPlan = authPlanDefinition(user.plan || user.data?.accountControl?.subscription?.plan || "free");
+  const monthlyTokens = positiveNumberOrFallback([
+    user.monthlyTokens,
+    user.data?.accountControl?.subscription?.monthlyTokens,
+  ], subscriptionPlan.monthlyTokens);
+  const seats = positiveNumberOrFallback([
+    user.seats,
+    user.data?.accountControl?.subscription?.seats,
+  ], subscriptionPlan.seats || 1);
+  return {
+    account: {
+      status: "authenticated",
+      accountId,
+      email,
+      displayName,
+      workspaceId: user.workspaceId || `wk_${runtimeStableHash(workspaceName || accountId).slice(0, 12)}`,
+      workspaceName,
+      loginMethod: "email_otp",
+      lastLoginAt: user.lastLoginAt || "",
+    },
+    subscription: {
+      ...(user.data?.accountControl?.subscription || {}),
+      plan: subscriptionPlan.id,
+      label: user.planLabel || user.data?.accountControl?.subscription?.label || subscriptionPlan.label,
+      status: user.subscriptionStatus || user.data?.accountControl?.subscription?.status || "active",
+      monthlyTokens,
+      seats,
+    },
+    usage: {
+      ...(user.data?.accountControl?.usage || {}),
+      monthlyTokensUsed: Number(user.usedTokens ?? user.data?.accountControl?.usage?.monthlyTokensUsed ?? 0),
+    },
+    devices: Array.isArray(user.devices) ? user.devices : (user.data?.accountControl?.devices || []),
+    sessions: activeAccountSessionsFromUser(user),
+    authChallenges: Array.isArray(rootData.accountControl?.authChallenges) ? rootData.accountControl.authChallenges : [],
+  };
+}
+
+function usageLooksInheritedFromLegacyAccount(rootData = {}, user = {}) {
+  const accountId = String(user.accountId || "").trim();
+  const ownerAccountId = legacyWorkspaceOwnerAccountId(rootData);
+  const usage = user.data?.accountControl?.usage || {};
+  const events = Array.isArray(usage.events) ? usage.events : [];
+  const declaredUsedTokens = Math.max(0, Number(user.usedTokens ?? usage.monthlyTokensUsed ?? 0));
+  const createdAt = Date.parse(user.createdAt || "");
+  if (!accountId || accountId === ownerAccountId || declaredUsedTokens <= 0 || !events.length || !Number.isFinite(createdAt)) {
+    return false;
+  }
+  return events.every((event) => {
+    const eventAccountId = String(event?.accountId || "").trim();
+    if (eventAccountId === accountId) return false;
+    if (eventAccountId && eventAccountId !== accountId) return true;
+    const eventAt = Date.parse(event?.createdAt || "");
+    return Number.isFinite(eventAt) && eventAt < createdAt;
+  });
+}
+
+function repairInheritedEmailUserUsageRecords(rootData = {}) {
+  const admin = ensureAdminControlCollections(rootData);
+  let repaired = 0;
+  for (const user of admin.users) {
+    if (!usageLooksInheritedFromLegacyAccount(rootData, user)) continue;
+    const accountId = String(user.accountId || "").trim();
+    user.usedTokens = 0;
+    user.data = user.data && typeof user.data === "object" ? user.data : {};
+    user.data.accountControl = user.data.accountControl && typeof user.data.accountControl === "object"
+      ? user.data.accountControl
+      : {};
+    user.data.accountControl.usage = {
+      ...(user.data.accountControl.usage || {}),
+      monthlyTokensUsed: 0,
+      events: [],
+    };
+
+    const workspace = rootData.accountWorkspaces?.[accountId];
+    if (workspace?.accountControl) {
+      workspace.accountControl.usage = {
+        ...(workspace.accountControl.usage || {}),
+        monthlyTokensUsed: 0,
+        events: [],
+      };
+      workspace.hybrid = workspace.hybrid || {};
+      workspace.hybrid.usage = {
+        ...(workspace.hybrid.usage || {}),
+        monthlyTokensUsed: 0,
+      };
+    }
+
+    if (String(rootData.accountControl?.account?.accountId || "") === accountId) {
+      rootData.accountControl.usage = {
+        ...(rootData.accountControl.usage || {}),
+        monthlyTokensUsed: 0,
+        events: [],
+      };
+      rootData.hybrid = rootData.hybrid || {};
+      rootData.hybrid.usage = {
+        ...(rootData.hybrid.usage || {}),
+        monthlyTokensUsed: 0,
+      };
+    }
+    repaired += 1;
+  }
+  return repaired;
+}
+
+function hasLegacyWorkspaceContent(data = {}) {
+  return Boolean(
+    data.profile?.ownerName ||
+    data.profile?.companyName ||
+    data.profile?.contactEmail ||
+    data.profile?.email?.username ||
+    (Array.isArray(data.missions) && data.missions.length) ||
+    (Array.isArray(data.knowledgeDocuments) && data.knowledgeDocuments.length) ||
+    (Array.isArray(data.customerService?.stores) && data.customerService.stores.length) ||
+    (Array.isArray(data.customerService?.channels) && data.customerService.channels.length),
+  );
+}
+
+function hasAccountWorkspaceBusinessContent(data = {}) {
+  const customerService = data.customerService || {};
+  return Boolean(
+    (Array.isArray(data.missions) && data.missions.length) ||
+    (Array.isArray(data.knowledgeDocuments) && data.knowledgeDocuments.length) ||
+    (Array.isArray(data.deployments) && data.deployments.length) ||
+    (Array.isArray(data.dataSources) && data.dataSources.length) ||
+    (Array.isArray(data.documentSources) && data.documentSources.length) ||
+    (Array.isArray(data.attachments) && data.attachments.length) ||
+    (Array.isArray(data.watchMissions) && data.watchMissions.length) ||
+    (Array.isArray(customerService.stores) && customerService.stores.length) ||
+    (Array.isArray(customerService.channels) && customerService.channels.length) ||
+    (Array.isArray(customerService.conversations) && customerService.conversations.length) ||
+    (Array.isArray(customerService.messages) && customerService.messages.length) ||
+    (Array.isArray(customerService.knowledgeArticles) && customerService.knowledgeArticles.length)
+  );
+}
+
+function workspaceIdentityLooksInheritedFromAnotherAccount(rootData = {}, workspace = {}, accountControl = {}, user = {}) {
+  const account = accountControl.account || {};
+  const accountEmail = normalizeAccountEmail(user.email || account.email || "");
+  if (!accountEmail) return false;
+  const workspaceProfile = normalizeProfile(workspace.profile || {});
+  const workspaceEmail = normalizeAccountEmail(workspaceProfile.contactEmail || workspaceProfile.email?.username || "");
+  if (workspaceEmail && workspaceEmail !== accountEmail) return true;
+  return emailUserIdentityLooksInheritedFromLegacyRoot(rootData, {
+    email: accountEmail,
+    displayName: workspaceProfile.ownerName || "",
+    workspaceName: workspaceProfile.companyName || workspace.tenant?.name || "",
+  }, accountEmail);
+}
+
+function legacyWorkspaceOwnerAccountId(rootData = {}) {
+  const profile = normalizeProfile(rootData.profile || {});
+  const email = normalizeAccountEmail(profile.contactEmail || profile.email?.username || "");
+  if (email) return accountIdForEmail(email);
+  const account = rootData.accountControl?.account || {};
+  if (account.accountId && normalizeAccountEmail(account.email)) return String(account.accountId);
+  const admin = ensureAdminControlCollections(rootData);
+  if (admin.users.length === 1 && admin.users[0]?.accountId) return String(admin.users[0].accountId);
+  return "";
+}
+
+function ensureLegacyRootOwnerAccountRecord(rootData = {}) {
+  if (!hasLegacyWorkspaceContent(rootData)) return { created: false, accountId: "", user: null };
+  const profile = normalizeProfile(rootData.profile || {});
+  const email = normalizeAccountEmail(profile.contactEmail || profile.email?.username || "");
+  if (!email) return { created: false, accountId: "", user: null };
+
+  const admin = ensureAdminControlCollections(rootData);
+  const accountId = accountIdForEmail(email);
+  const existingUser = admin.users.find((user) => (
+    user.accountId === accountId || normalizeAccountEmail(user.email) === email
+  ));
+  const rootAccount = rootData.accountControl?.account || {};
+  const rootBelongsToLegacyOwner = normalizeAccountEmail(rootAccount.email) === email;
+  const sourceAccountControl = rootBelongsToLegacyOwner ? (rootData.accountControl || {}) : {};
+  const plan = authPlanDefinition(sourceAccountControl.subscription?.plan || "free");
+  const displayName = String(profile.ownerName || email.split("@")[0] || "Owner").trim();
+  const workspaceName = String(profile.companyName || rootData.tenant?.name || `${displayName} 的工作空间`).trim();
+  const nowDate = new Date();
+  const cycleStart = sourceAccountControl.subscription?.cycleStart
+    || new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), 1)).toISOString();
+  const cycleEnd = sourceAccountControl.subscription?.cycleEnd
+    || new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth() + 1, 1) - 1).toISOString();
+  const accountControl = {
+    account: {
+      status: "authenticated",
+      accountId,
+      email,
+      displayName,
+      workspaceId: `wk_${runtimeStableHash(workspaceName || accountId).slice(0, 12)}`,
+      workspaceName,
+      loginMethod: "legacy_root_migration",
+      lastLoginAt: sourceAccountControl.account?.lastLoginAt || "",
+    },
+    subscription: {
+      ...(sourceAccountControl.subscription || {}),
+      plan: plan.id,
+      label: sourceAccountControl.subscription?.label || plan.label,
+      status: sourceAccountControl.subscription?.status || "active",
+      monthlyTokens: positiveNumberOrFallback([
+        sourceAccountControl.subscription?.monthlyTokens,
+      ], plan.monthlyTokens),
+      seats: positiveNumberOrFallback([sourceAccountControl.subscription?.seats], plan.seats || 1),
+      cycleStart,
+      cycleEnd,
+    },
+    usage: {
+      monthlyTokensUsed: Math.max(0, Number(sourceAccountControl.usage?.monthlyTokensUsed || 0)),
+      events: Array.isArray(sourceAccountControl.usage?.events) ? sourceAccountControl.usage.events : [],
+    },
+    devices: Array.isArray(sourceAccountControl.devices) ? sourceAccountControl.devices : [],
+    sessions: [],
+  };
+
+  let user = existingUser;
+  let created = false;
+  if (!user) {
+    const timestamp = now();
+    user = {
+      accountId,
+      email,
+      displayName,
+      workspaceName,
+      status: "active",
+      plan: accountControl.subscription.plan,
+      planLabel: accountControl.subscription.label,
+      subscriptionStatus: accountControl.subscription.status,
+      monthlyTokens: accountControl.subscription.monthlyTokens,
+      usedTokens: accountControl.usage.monthlyTokensUsed,
+      seats: accountControl.subscription.seats,
+      devices: accountControl.devices,
+      sessions: [],
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      data: { accountControl },
+    };
+    admin.users.push(user);
+    created = true;
+  }
+
+  rootData.accountWorkspaces = rootData.accountWorkspaces && typeof rootData.accountWorkspaces === "object"
+    ? rootData.accountWorkspaces
+    : {};
+  if (!rootData.accountWorkspaces[accountId]) {
+    rootData.accountWorkspaces[accountId] = legacyWorkspacePayloadForAccount(rootData, accountControl);
+    created = true;
+  }
+
+  if (!admin.subscriptions.some((item) => item.accountId === accountId)) {
+    admin.subscriptions.push({
+      id: `sub_${accountId}`,
+      accountId,
+      plan: accountControl.subscription.plan,
+      planLabel: accountControl.subscription.label,
+      status: accountControl.subscription.status,
+      monthlyTokens: accountControl.subscription.monthlyTokens,
+      seats: accountControl.subscription.seats,
+      cycleStart,
+      cycleEnd,
+      source: "legacy_root_migration",
+      createdAt: user.createdAt || now(),
+      updatedAt: now(),
+      data: { account: accountControl.account, subscription: accountControl.subscription },
+    });
+    created = true;
+  }
+  return { created, accountId, user };
+}
+
+function createBlankAccountWorkspaceData(accountControl = {}, user = {}) {
+  const account = accountControl.account || {};
+  const email = String(user.email || account.email || "").trim();
+  const displayName = String(user.displayName || account.displayName || email.split("@")[0] || "用户").trim();
+  const workspaceName = String(user.workspaceName || account.workspaceName || `${displayName} 的工作空间`).trim();
+  return {
+    tenant: {
+      name: workspaceName,
+      industry: "",
+      scenario: "",
+    },
+    profile: {
+      ...defaultProfile(),
+      ownerName: displayName,
+      companyName: workspaceName,
+      contactEmail: email,
+    },
+    knowledgeDocuments: [],
+    missions: [],
+    agentRuns: [],
+    deployments: [],
+    toolRuns: [],
+    inboxItems: [],
+    watchMissions: [],
+    watchRuns: [],
+    dataSources: [],
+    attachments: [],
+    documentSources: [],
+    evaluations: [],
+    customerService: {
+      emptyWorkspace: true,
+      stores: [],
+      conversations: [],
+      messages: [],
+      channels: [],
+      storeCredentials: [],
+      customers: [],
+      knowledgeArticles: [],
+      knowledgeChunks: [],
+      knowledgeCategories: [],
+      orders: [],
+      logistics: [],
+      tickets: [],
+    },
+    accountControl,
+    billing: { orders: [] },
+    modelGateway: { calls: [] },
+  };
+}
+
+function createGuestWorkspaceData(rootData = {}) {
+  const workspace = createBlankAccountWorkspaceData(cloudGuestAccountControl(process.env), {});
+  workspace.tenant.name = "lamboo Workspace";
+  workspace.profile.ownerName = "";
+  workspace.profile.companyName = "";
+  workspace.profile.contactEmail = "";
+  workspace.accountControl = publicAccountControlState({
+    tenant: { name: "lamboo Workspace" },
+    accountControl: {
+      account: { status: "guest", workspaceName: "" },
+      subscription: { plan: "free", status: "active" },
+      usage: { monthlyTokensUsed: 0 },
+      devices: [],
+      sessions: [],
+    },
+  }, { env: process.env });
+  workspace.adminControl = rootData.adminControl;
+  return normalizeRuntimeData(workspace);
+}
+
+function legacyWorkspacePayloadForAccount(rootData = {}, accountControl = {}) {
+  const payload = persistedWorkspacePayload(rootData);
+  payload.accountControl = accountControl;
+  return payload;
+}
+
+function ensureAccountWorkspaceData(rootData = {}, accountId = "", accountControl = {}, user = {}) {
+  const normalizedAccountId = String(accountId || accountControl.account?.accountId || user.accountId || "").trim();
+  if (!normalizedAccountId) return { data: null, created: false };
+  const account = accountControl.account || {};
+  const workspaceUser = {
+    ...user,
+    email: user.email || account.email || "",
+    displayName: account.displayName || user.displayName || "",
+    workspaceName: account.workspaceName || user.workspaceName || "",
+  };
+  rootData.accountWorkspaces = rootData.accountWorkspaces && typeof rootData.accountWorkspaces === "object"
+    ? rootData.accountWorkspaces
+    : {};
+  let created = false;
+  if (!rootData.accountWorkspaces[normalizedAccountId]) {
+    const ownerAccountId = legacyWorkspaceOwnerAccountId(rootData);
+    rootData.accountWorkspaces[normalizedAccountId] = ownerAccountId === normalizedAccountId && hasLegacyWorkspaceContent(rootData)
+      ? legacyWorkspacePayloadForAccount(rootData, accountControl)
+      : createBlankAccountWorkspaceData(accountControl, workspaceUser);
+    created = true;
+  } else if (
+    workspaceIdentityLooksInheritedFromAnotherAccount(rootData, rootData.accountWorkspaces[normalizedAccountId], accountControl, workspaceUser) &&
+    !hasAccountWorkspaceBusinessContent(rootData.accountWorkspaces[normalizedAccountId])
+  ) {
+    rootData.accountWorkspaces[normalizedAccountId] = createBlankAccountWorkspaceData(accountControl, workspaceUser);
+    created = true;
+  }
+  const workspace = normalizeRuntimeData({
+    ...rootData.accountWorkspaces[normalizedAccountId],
+    accountControl,
+  });
+  attachWorkspaceMetadata(workspace, rootData, normalizedAccountId);
+  return { data: workspace, created };
+}
+
+function resolveLocalRequestAccount(rootData = {}, req = {}, env = process.env) {
+  const sessionHash = localSessionHashFromRequest(req, env);
+  const sessionUser = findEmailLoginUserBySession(rootData, sessionHash);
+  if (sessionUser?.user?.accountId) {
+    return {
+      accountId: sessionUser.user.accountId,
+      accountControl: accountControlFromUserRecord(rootData, sessionUser.user),
+      user: sessionUser.user,
+      source: sessionUser.source,
+    };
+  }
+  return null;
+}
+
+function revokeLocalSessionForRequest(rootData = {}, req = {}, env = process.env) {
+  const sessionHash = localSessionHashFromRequest(req, env);
+  if (!sessionHash) return false;
+  let revoked = false;
+  const revokeSessionList = (sessions = []) => sessions.map((session) => {
+    if (String(session?.tokenHash || "") !== sessionHash) return session;
+    revoked = true;
+    return { ...session, status: "revoked", revokedAt: now() };
+  });
+  const admin = ensureAdminControlCollections(rootData);
+  for (const user of admin.users) {
+    if (Array.isArray(user.sessions)) user.sessions = revokeSessionList(user.sessions);
+    if (Array.isArray(user.data?.accountControl?.sessions)) {
+      user.data.accountControl.sessions = revokeSessionList(user.data.accountControl.sessions);
+    }
+  }
+  if (Array.isArray(rootData.accountControl?.sessions)) {
+    rootData.accountControl.sessions = revokeSessionList(rootData.accountControl.sessions);
+  }
+  return revoked;
+}
+
+async function resolveRequestWorkspaceData(rootData = {}, req = {}, options = {}) {
+  const env = options.env || process.env;
+  const allowGuest = options.allowGuest === true;
+  if (cloudControlPlaneBaseUrl(env)) {
+    try {
+      const accountPayload = await fetchCloudControlPlaneJson("/api/account/status", req, {
+        env,
+        fetchImpl: options.fetchImpl,
+      });
+      const accountControl = accountPayload.accountControl || {};
+      const accountId = String(accountPayload.user?.accountId || accountControl.account?.accountId || "").trim();
+      if (accountId) {
+        const result = ensureAccountWorkspaceData(rootData, accountId, accountControl, accountPayload.user || {});
+        if (result.created) saveData(rootData);
+        result.data.cloudUser = accountPayload.user;
+        return result.data;
+      }
+    } catch (error) {
+      if (!allowGuest) throw error;
+    }
+  } else {
+    const localAccount = resolveLocalRequestAccount(rootData, req, env);
+    if (localAccount?.accountId) {
+      const result = ensureAccountWorkspaceData(rootData, localAccount.accountId, localAccount.accountControl, localAccount.user || {});
+      if (result.created) saveData(rootData);
+      return result.data;
+    }
+  }
+  if (allowGuest) return createGuestWorkspaceData(rootData);
+  const error = new Error("Account login is required");
+  error.statusCode = 401;
+  error.code = "ACCOUNT_LOGIN_REQUIRED";
+  throw error;
+}
+
+function isRootScopedApiPath(pathname = "") {
+  return [
+    "/api/auth/",
+    "/api/account/",
+    "/api/billing/",
+    "/api/admin/",
+    "/api/model-gateway/",
+    "/api/control-plane/",
+    "/api/public/",
+  ].some((prefix) => pathname.startsWith(prefix))
+    || pathname === "/api/industry-packs"
+    || pathname.startsWith("/api/industry-packs/");
 }
 
 const customerServicePersistence = createCustomerServicePersistence({ env: process.env });
 let customerServicePersistenceReady = false;
+const workflowPostgresMirror = createWorkflowPostgresMirror({ env: process.env });
 
 async function persistCustomerServiceProduction(data, reason) {
   if (!customerServicePersistence.enabled) {
@@ -504,8 +1300,8 @@ function defaultCustomerServiceStores() {
     {
       id: "douyin_orchid",
       platform: "douyin",
-      platformName: "鎶栭煶灏忓簵",
-      name: "鍏板崥鏃楄埌搴?",
+      platformName: "抖音小店",
+      name: "兰博旗舰店",
       online: true,
       aiOn: true,
       aiMode: "auto",
@@ -516,8 +1312,8 @@ function defaultCustomerServiceStores() {
     {
       id: "taobao_lanbo",
       platform: "taobao",
-      platformName: "娣樺疂搴楅摵",
-      name: "鍏板崥鏁扮爜",
+      platformName: "淘宝店铺",
+      name: "兰博数码",
       online: true,
       aiOn: true,
       aiMode: "auto",
@@ -528,8 +1324,8 @@ function defaultCustomerServiceStores() {
     {
       id: "jd_official",
       platform: "jd",
-      platformName: "浜笢搴楅摵",
-      name: "鍏板崥瀹樻柟搴?",
+      platformName: "京东店铺",
+      name: "兰博官方店",
       online: true,
       aiOn: true,
       aiMode: "auto",
@@ -540,8 +1336,8 @@ function defaultCustomerServiceStores() {
     {
       id: "wechat_life",
       platform: "wechat",
-      platformName: "寰俊灏忓簵",
-      name: "Lamboo 鐢熸椿棣?",
+      platformName: "企业微信 / 微信客服",
+      name: "Lamboo 企微客服",
       online: false,
       aiOn: false,
       aiMode: "manual",
@@ -552,8 +1348,8 @@ function defaultCustomerServiceStores() {
     {
       id: "pdd_select",
       platform: "pdd",
-      platformName: "鎷煎澶氬簵閾?",
-      name: "鍏板崥浼橀€?",
+      platformName: "拼多多店铺",
+      name: "兰博优选",
       online: true,
       aiOn: true,
       aiMode: "auto",
@@ -564,8 +1360,8 @@ function defaultCustomerServiceStores() {
     {
       id: "kuaishou_best",
       platform: "kuaishou",
-      platformName: "蹇墜灏忓簵",
-      name: "鍏板崥浼樺搧",
+      platformName: "快手小店",
+      name: "兰博优品",
       online: false,
       aiOn: false,
       aiMode: "manual",
@@ -580,15 +1376,15 @@ function customerServicePlatformCatalog() {
   return [
     {
       id: "douyin",
-      name: "鎶栭煶 / 鎶栧簵",
+      name: "抖音 / 抖店",
       category: "social_commerce",
       authMode: "official_api_or_webhook",
       supportedEvents: ["message.received", "order.updated", "refund.updated"],
-      requiredConfig: ["storeId", "accessToken 鎴?Webhook 绛惧悕瀵嗛挜"],
+      requiredConfig: ["storeId", "accessToken 或 Webhook 签名密钥"],
     },
     {
       id: "taobao",
-      name: "娣樺疂 / 澶╃尗",
+      name: "淘宝 / 天猫",
       category: "commerce",
       authMode: "official_api",
       supportedEvents: ["message.received", "order.updated", "refund.updated"],
@@ -596,7 +1392,7 @@ function customerServicePlatformCatalog() {
     },
     {
       id: "jd",
-      name: "浜笢",
+      name: "京东",
       category: "commerce",
       authMode: "official_api",
       supportedEvents: ["message.received", "order.updated", "after_sale.updated"],
@@ -604,15 +1400,15 @@ function customerServicePlatformCatalog() {
     },
     {
       id: "wechat",
-      name: "寰俊灏忓簵 / 浼佸井",
+      name: "企业微信 / 微信客服",
       category: "social_commerce",
       authMode: "wechat_open_platform",
       supportedEvents: ["message.received", "customer.assigned", "ticket.updated"],
-      requiredConfig: ["corpId 鎴?appId", "secret", "token", "encodingAesKey"],
+      requiredConfig: ["corpId 或 appId", "secret", "token", "encodingAesKey"],
     },
     {
       id: "pdd",
-      name: "鎷煎澶?",
+      name: "拼多多",
       category: "commerce",
       authMode: "official_api",
       supportedEvents: ["message.received", "order.updated", "refund.updated"],
@@ -620,11 +1416,11 @@ function customerServicePlatformCatalog() {
     },
     {
       id: "kuaishou",
-      name: "蹇墜灏忓簵",
+      name: "快手小店",
       category: "social_commerce",
       authMode: "official_api_or_webhook",
       supportedEvents: ["message.received", "order.updated", "lead.created"],
-      requiredConfig: ["storeId", "accessToken 鎴?Webhook 绛惧悕瀵嗛挜"],
+      requiredConfig: ["storeId", "accessToken 或 Webhook 签名密钥"],
     },
   ];
 }
@@ -678,12 +1474,14 @@ function customerServiceAdapterDefinitions() {
       adapterId: "wechat_customer_adapter",
       provider: "wechat",
       displayName: "WeChat Customer Adapter",
-      supportedModes: ["webhook", "official_api"],
-      defaultMode: "webhook",
+      supportedModes: ["wecom_callback", "webhook", "official_api"],
+      defaultMode: "wecom_callback",
       webhookPath: "/api/customer-service/webhooks/wechat",
+      nativeWebhookPath: "/api/customer-service/wecom/callback",
       requiredConfigByMode: {
-        webhook: ["storeId", "token", "secret"],
-        official_api: ["storeId", "clientId", "clientSecret"],
+        wecom_callback: ["storeId", "corpId", "token", "encodingAesKey"],
+        webhook: ["storeId", "secret"],
+        official_api: ["storeId", "corpId", "secret"],
       },
       normalizedEvents: ["message.received", "customer.assigned", "ticket.updated"],
     },
@@ -730,29 +1528,95 @@ function getCustomerServiceAdapterDefinition(platform = "") {
   return definition;
 }
 
+const customerServiceSecretFieldKeys = new Set(["clientSecret", "accessToken", "refreshToken", "token", "secret", "encodingAesKey"]);
+const customerServiceCorruptedStringValues = new Set([
+  "[object Object]",
+  "[object HTMLInputElement]",
+  "[object File]",
+  "[object FormData]",
+]);
+
+function coerceCustomerServiceConfigValue(value) {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return String(value).trim();
+  }
+  if (isSecretRef(value)) return "";
+  if (typeof value === "object") {
+    for (const candidateKey of ["value", "text", "id", "key", "name"]) {
+      const candidate = value[candidateKey];
+      if (typeof candidate === "string" || typeof candidate === "number" || typeof candidate === "boolean") {
+        return String(candidate).trim();
+      }
+    }
+    return "";
+  }
+  return String(value || "").trim();
+}
+
+function isCustomerServiceCorruptedConfigString(value) {
+  const raw = String(value || "").trim();
+  return customerServiceCorruptedStringValues.has(raw);
+}
+
+function isCustomerServiceMaskedSecretValue(value) {
+  const raw = String(value || "").trim();
+  return raw === "<configured>" || /^[*•]{6,}$/.test(raw);
+}
+
+function customerServiceCorruptedSecretPatchFields(patch = {}) {
+  return Object.entries(patch || {})
+    .filter(([key, value]) => {
+      if (!customerServiceSecretFieldKeys.has(key)) return false;
+      if (value && typeof value === "object") return true;
+      return isCustomerServiceCorruptedConfigString(value);
+    })
+    .map(([key]) => key);
+}
+
+function resolveCustomerServiceConfigSecrets(value = {}) {
+  try {
+    return resolveSecrets(value || {}, { baseDir: DATA_DIR });
+  } catch {
+    return value || {};
+  }
+}
+
 function normalizeCustomerServiceChannelConfig(platform, config = {}, previous = {}) {
   const definition = getCustomerServiceAdapterDefinition(platform);
-  const requestedMode = String(config.mode || previous.mode || definition.defaultMode || "webhook").trim().toLowerCase();
+  const currentConfig = resolveCustomerServiceConfigSecrets(config);
+  const previousConfig = resolveCustomerServiceConfigSecrets(previous);
+  const requestedMode = String(currentConfig.mode || previousConfig.mode || definition.defaultMode || "webhook").trim().toLowerCase();
   const mode = definition.supportedModes.includes(requestedMode) ? requestedMode : definition.defaultMode;
   const readField = (key) => {
-    if (Object.prototype.hasOwnProperty.call(config, key)) {
-      const value = config[key];
-      if (value === "<configured>") return String(previous[key] || "").trim();
-      return String(value || "").trim();
+    if (Object.prototype.hasOwnProperty.call(currentConfig, key)) {
+      const value = currentConfig[key];
+      const raw = coerceCustomerServiceConfigValue(value);
+      const previousRaw = coerceCustomerServiceConfigValue(previousConfig[key]);
+      if (customerServiceSecretFieldKeys.has(key) && (!raw || isCustomerServiceMaskedSecretValue(raw) || isCustomerServiceCorruptedConfigString(raw))) {
+        return isCustomerServiceCorruptedConfigString(previousRaw) ? "" : previousRaw;
+      }
+      if (isCustomerServiceCorruptedConfigString(raw)) return isCustomerServiceCorruptedConfigString(previousRaw) ? "" : previousRaw;
+      if (isCustomerServiceMaskedSecretValue(raw)) return previousRaw;
+      return raw;
     }
-    return String(previous[key] || "").trim();
+    const previousRaw = coerceCustomerServiceConfigValue(previousConfig[key]);
+    return isCustomerServiceCorruptedConfigString(previousRaw) ? "" : previousRaw;
   };
-  const scopes = Array.isArray(config.scopes)
-    ? config.scopes.map((item) => String(item || "").trim()).filter(Boolean)
-    : Array.isArray(previous.scopes)
-      ? previous.scopes
+  const scopes = Array.isArray(currentConfig.scopes)
+    ? currentConfig.scopes.map((item) => String(item || "").trim()).filter(Boolean)
+    : Array.isArray(previousConfig.scopes)
+      ? previousConfig.scopes
       : [];
   return {
     mode,
-    enabled: config.enabled !== undefined ? !(config.enabled === false || config.enabled === "false") : previous.enabled !== false,
+    enabled: currentConfig.enabled !== undefined ? !(currentConfig.enabled === false || currentConfig.enabled === "false") : previousConfig.enabled !== false,
     storeId: readField("storeId"),
     externalStoreId: readField("externalStoreId"),
     accountLabel: readField("accountLabel"),
+    corpId: readField("corpId"),
+    appId: readField("appId"),
+    openKfid: readField("openKfid"),
     appKey: readField("appKey"),
     clientId: readField("clientId"),
     clientSecret: readField("clientSecret"),
@@ -762,7 +1626,7 @@ function normalizeCustomerServiceChannelConfig(platform, config = {}, previous =
     secret: readField("secret"),
     encodingAesKey: readField("encodingAesKey"),
     officialApiBaseUrl: readField("officialApiBaseUrl"),
-    callbackUrl: definition.webhookPath,
+    callbackUrl: definition.nativeWebhookPath && mode === "wecom_callback" ? definition.nativeWebhookPath : definition.webhookPath,
     scopes,
     updatedAt: now(),
   };
@@ -772,12 +1636,44 @@ function validateCustomerServiceChannelConfig(platform, config = {}) {
   const definition = getCustomerServiceAdapterDefinition(platform);
   const mode = definition.supportedModes.includes(config.mode) ? config.mode : definition.defaultMode;
   const required = definition.requiredConfigByMode[mode] || [];
-  const missing = required.filter((key) => !String(config[key] || "").trim());
+  const missing = required.filter((key) => !coerceCustomerServiceConfigValue(config[key]));
+  const invalid = [];
+  const details = {};
+  const addInvalid = (key, message) => {
+    if (!invalid.includes(key)) invalid.push(key);
+    details[key] = message;
+  };
+  if (definition.id === "wechat" && mode === "wecom_callback") {
+    const token = coerceCustomerServiceConfigValue(config.token);
+    const aesKey = coerceCustomerServiceConfigValue(config.encodingAesKey);
+    if (token && isCustomerServiceCorruptedConfigString(token)) {
+      addInvalid("token", "回调 Token 保存异常，请重新填写企业微信后台配置的真实 Token。");
+    } else if (token && isCustomerServiceMaskedSecretValue(token)) {
+      addInvalid("token", "回调 Token 不能是遮罩值，请填写企业微信后台配置的真实 Token。");
+    }
+    if (aesKey && isCustomerServiceCorruptedConfigString(aesKey)) {
+      addInvalid("encodingAesKey", "EncodingAESKey 保存异常，请重新填写企业微信后台生成的 43 位密钥。");
+    } else if (aesKey && isCustomerServiceMaskedSecretValue(aesKey)) {
+      addInvalid("encodingAesKey", "EncodingAESKey 不能是遮罩值，请填写企业微信后台生成的 43 位密钥。");
+    } else if (aesKey) {
+      try {
+        normalizeWecomEncodingAesKey(aesKey);
+      } catch {
+        addInvalid("encodingAesKey", "EncodingAESKey 必须是企业微信后台生成的 43 位字符串。");
+      }
+    }
+    const corpId = coerceCustomerServiceConfigValue(config.corpId);
+    if (corpId && isCustomerServiceMaskedSecretValue(corpId)) {
+      addInvalid("corpId", "企业 ID / CorpID 不能是遮罩值。");
+    }
+  }
   return {
-    ok: missing.length === 0,
+    ok: missing.length === 0 && invalid.length === 0,
     mode,
     required,
     missing,
+    invalid,
+    details,
     definition,
   };
 }
@@ -794,15 +1690,17 @@ function buildCustomerServiceChannels(customerService = {}, stores = []) {
     const connectedStores = platformStores.filter((store) => store.status === "connected");
     const existingChannel = byId.get(platform.id) || {};
     const adapterDefinition = getCustomerServiceAdapterDefinition(platform.id);
-    const config = normalizeCustomerServiceChannelConfig(platform.id, existingChannel.config || {}, {});
+    const config = normalizeCustomerServiceChannelConfig(platform.id, existingChannel.config || {}, existingChannel.config || {});
     const validation = validateCustomerServiceChannelConfig(platform.id, config);
+    const platformVerifiedAt = existingChannel.platformVerifiedAt
+      || existingChannel.callbackVerifiedAt
+      || existingChannel.lastHandshakeAt
+      || "";
     const computedStatus = config.enabled === false
       ? "disabled"
       : validation.ok
-        ? "configured"
-        : connectedStores.length
-          ? "connected"
-          : "needs_auth";
+        ? (platformVerifiedAt ? "connected" : "configured")
+        : "needs_auth";
     return {
       ...platform,
       ...existingChannel,
@@ -810,7 +1708,7 @@ function buildCustomerServiceChannels(customerService = {}, stores = []) {
       platform: platform.id,
       name: existingChannel.name || platform.name,
       status: computedStatus,
-      enabled: config.enabled !== false && (validation.ok || Boolean(connectedStores.length)),
+      enabled: config.enabled !== false && validation.ok,
       adapter: {
         id: adapterDefinition.adapterId,
         provider: adapterDefinition.provider,
@@ -826,7 +1724,24 @@ function buildCustomerServiceChannels(customerService = {}, stores = []) {
       connectedStoreCount: connectedStores.length,
       inboundEndpoint: `/api/customer-service/inbound`,
       webhookEndpoint: adapterDefinition.webhookPath,
+      nativeWebhookEndpoint: adapterDefinition.nativeWebhookPath || "",
+      platformVerifiedAt,
+      callbackVerifiedAt: existingChannel.callbackVerifiedAt || platformVerifiedAt,
+      lastHandshakeAt: existingChannel.lastHandshakeAt || platformVerifiedAt,
+      platformHandshakeStatus: existingChannel.platformHandshakeStatus || (platformVerifiedAt ? "verified" : ""),
       lastEventAt: existingChannel.lastEventAt || "",
+      lastInboundMessageAt: existingChannel.lastInboundMessageAt || "",
+      lastInboundStoreId: existingChannel.lastInboundStoreId || "",
+      lastInboundConversationId: existingChannel.lastInboundConversationId || "",
+      lastCallbackAt: existingChannel.lastCallbackAt || existingChannel.lastEventAt || "",
+      lastCallbackMethod: existingChannel.lastCallbackMethod || "",
+      lastCallbackStoreId: existingChannel.lastCallbackStoreId || "",
+      lastCallbackStatus: existingChannel.lastCallbackStatus || "",
+      lastCallbackCode: existingChannel.lastCallbackCode || "",
+      lastCallbackError: existingChannel.lastCallbackError || "",
+      lastCallbackFailureAt: existingChannel.lastCallbackFailureAt || "",
+      lastCallbackFailureCode: existingChannel.lastCallbackFailureCode || "",
+      lastCallbackFailureMessage: existingChannel.lastCallbackFailureMessage || "",
     };
   });
 }
@@ -1168,12 +2083,41 @@ function findCustomerServiceConversation(customerService, input = {}, store = nu
   return null;
 }
 
+function isTechnicalCustomerName(value = "") {
+  const text = String(value || "").trim();
+  if (!text) return true;
+  if (/^(external|internal|customer|user|openid|unionid|wxid|kf|cs|debug|regression|test)[\w:.-]*$/i.test(text)) return true;
+  return /^[a-z0-9]+(?:[_:-][a-z0-9]+){1,}$/i.test(text) && !/[^\x00-\x7F]/.test(text);
+}
+
+function customerServicePlatformCustomerName(store = {}, input = {}) {
+  const platform = String(store.platform || input.platform || "").toLowerCase();
+  return {
+    wechat: "企微客户",
+    douyin: "抖音客户",
+    taobao: "淘宝客户",
+    jd: "京东客户",
+    pdd: "拼多多客户",
+    kuaishou: "快手客户",
+  }[platform] || "客户";
+}
+
+function resolveCustomerServiceCustomerName(input = {}, store = {}) {
+  const name = String(input.customerName || "").trim();
+  if (name && !isTechnicalCustomerName(name)) return name;
+  return customerServicePlatformCustomerName(store, input);
+}
+
 function createCustomerServiceConversation(customerService, input = {}, store = {}) {
   const conversation = {
     id: id("cs_conv"),
     storeId: store.id,
     customerId: String(input.customerId || input.externalCustomerId || input.customerExternalId || input.openId || ""),
-    customerName: String(input.customerName || "瀹㈡埛"),
+    customerName: resolveCustomerServiceCustomerName(input, store),
+    customerAvatar: String(input.customerAvatar || input.avatar || ""),
+    customerProfile: input.customerProfile && typeof input.customerProfile === "object" ? input.customerProfile : {},
+    customerIdentitySource: input.customerIdentitySource || (input.customerAvatar || input.customerProfile ? "inbound" : ""),
+    customerIdentityUpdatedAt: input.customerAvatar || input.customerProfile ? now() : "",
     platform: String(store.platform || input.platform || ""),
     channel: store.platformName,
     externalConversationId: String(input.externalConversationId || input.threadId || ""),
@@ -1229,7 +2173,7 @@ function createCustomerServiceTicket(customerService, { store, conversation, mes
     conversationId: conversation?.id || "",
     messageId: message?.id || "",
     customerId: conversation?.customerId || conversation?.externalCustomerId || "",
-    title: title || `瀹㈡湇浠嬪叆锛?{String(message?.text || "").slice(0, 28) || "楂橀闄╀細璇?"}`,
+    title: title || `客服介入：${String(message?.text || "").slice(0, 28) || "高风险会话"}`,
     status: "open",
     priority: priority || (decision?.riskLevel === "high" ? "high" : "normal"),
     reason: reason || (decision?.riskReasons || []).join(", ") || "manual_handoff",
@@ -1398,10 +2342,11 @@ async function generateCustomerServiceAiDecision(text, store, customerService, c
 }
 
 function normalizeCustomerServiceState(customerService = {}) {
+  const emptyWorkspace = customerService.emptyWorkspace === true;
   const defaultStores = defaultCustomerServiceStores();
   const stores = (Array.isArray(customerService.stores) && customerService.stores.length
     ? customerService.stores
-    : defaultStores
+    : (emptyWorkspace ? [] : defaultStores)
   ).map((store, index) => {
     const fallback = defaultStores[index] || defaultStores[0] || {};
     const aiMode = normalizeCustomerServiceAiMode(store.aiMode || fallback.aiMode, store.aiOn ?? fallback.aiOn);
@@ -1410,8 +2355,8 @@ function normalizeCustomerServiceState(customerService = {}) {
       ...store,
       id: String(store.id || fallback.id || id("cs_store")),
       platform: String(store.platform || fallback.platform || "custom"),
-      platformName: String(store.platformName || fallback.platformName || store.platform || "搴楅摵"),
-      name: String(store.name || fallback.name || "鏈懡鍚嶅簵閾?"),
+      platformName: String(store.platformName || fallback.platformName || store.platform || "店铺"),
+      name: String(store.name || fallback.name || "未命名店铺"),
       externalStoreId: String(store.externalStoreId || fallback.externalStoreId || store.id || fallback.id || ""),
       sourceAccountId: String(store.sourceAccountId || fallback.sourceAccountId || ""),
       online: store.online !== false,
@@ -1425,11 +2370,16 @@ function normalizeCustomerServiceState(customerService = {}) {
   const defaultConversations = defaultCustomerServiceConversations(stores);
   const conversations = (Array.isArray(customerService.conversations) && customerService.conversations.length
     ? customerService.conversations
-    : defaultConversations
+    : (emptyWorkspace ? [] : defaultConversations)
   ).map((conversation, index) => {
     const fallback = defaultConversations[index] || {};
     const store = stores.find((item) => item.id === (conversation.storeId || fallback.storeId)) || stores[0] || {};
-    const aiMode = normalizeCustomerServiceAiMode(conversation.aiMode || store.aiMode, store.aiOn);
+    const status = String(conversation.status || fallback.status || "open");
+    const isEscalated = status === "escalated";
+    const aiMode = normalizeCustomerServiceAiMode(
+      conversation.aiMode || (isEscalated ? "draft" : store.aiMode),
+      isEscalated ? false : store.aiOn,
+    );
     return {
       ...fallback,
       ...conversation,
@@ -1438,13 +2388,17 @@ function normalizeCustomerServiceState(customerService = {}) {
       externalConversationId: String(conversation.externalConversationId || ""),
       externalCustomerId: String(conversation.externalCustomerId || ""),
       customerName: String(conversation.customerName || fallback.customerName || "瀹㈡埛"),
+      customerAvatar: String(conversation.customerAvatar || ""),
+      customerProfile: conversation.customerProfile && typeof conversation.customerProfile === "object" ? conversation.customerProfile : {},
+      customerIdentitySource: String(conversation.customerIdentitySource || ""),
+      customerIdentityUpdatedAt: String(conversation.customerIdentityUpdatedAt || ""),
       channel: String(conversation.channel || fallback.channel || store.platformName || ""),
-      status: String(conversation.status || fallback.status || "open"),
+      status,
       customerId: String(conversation.customerId || conversation.externalCustomerId || ""),
       platform: String(conversation.platform || store.platform || ""),
       assigneeId: String(conversation.assigneeId || ""),
       aiMode,
-      aiManaged: conversation.aiManaged ?? aiMode !== "off",
+      aiManaged: isEscalated ? false : (conversation.aiManaged ?? aiMode !== "off"),
       sentiment: String(conversation.sentiment || fallback.sentiment || "neutral"),
       unread: Number(conversation.unread || fallback.unread || 0),
       lastMessage: String(conversation.lastMessage || fallback.lastMessage || ""),
@@ -1456,7 +2410,7 @@ function normalizeCustomerServiceState(customerService = {}) {
   const defaultMessages = defaultCustomerServiceMessages(conversations);
   const messages = (Array.isArray(customerService.messages) && customerService.messages.length
     ? customerService.messages
-    : defaultMessages
+    : (emptyWorkspace ? [] : defaultMessages)
   ).map((message) => ({
     ...message,
     id: String(message.id || id("cs_msg")),
@@ -1483,9 +2437,9 @@ function normalizeCustomerServiceState(customerService = {}) {
     knowledgeChunks: Array.isArray(customerService.knowledgeChunks) ? customerService.knowledgeChunks : [],
     orders: Array.isArray(customerService.orders) ? customerService.orders : [],
     logistics: Array.isArray(customerService.logistics) ? customerService.logistics : [],
-    agentUsers: Array.isArray(customerService.agentUsers) ? customerService.agentUsers : [
+    agentUsers: Array.isArray(customerService.agentUsers) ? customerService.agentUsers : (emptyWorkspace ? [] : [
       { id: "agent_owner", name: "榛樿瀹㈡湇", role: "owner", status: "active", storeIds: stores.map((store) => store.id), createdAt: now() },
-    ],
+    ]),
     conversationAssignments: Array.isArray(customerService.conversationAssignments) ? customerService.conversationAssignments : [],
     qualityReviews: Array.isArray(customerService.qualityReviews) ? customerService.qualityReviews.slice(0, 200) : [],
     sentimentEvents: Array.isArray(customerService.sentimentEvents) ? customerService.sentimentEvents.slice(0, 200) : [],
@@ -1493,15 +2447,35 @@ function normalizeCustomerServiceState(customerService = {}) {
     webhookEvents: Array.isArray(customerService.webhookEvents) ? customerService.webhookEvents.slice(0, 200) : [],
     retryQueue: Array.isArray(customerService.retryQueue) ? customerService.retryQueue.slice(0, 200) : [],
   };
+  const channels = buildCustomerServiceChannels(customerService, stores);
+  for (const channel of channels) {
+    const config = channel.config && typeof channel.config === "object" ? channel.config : {};
+    const storeId = String(config.storeId || "").trim();
+    if (!storeId) continue;
+    const store = stores.find((item) => item.id === storeId || item.externalStoreId === storeId);
+    if (!store) continue;
+    const openKfid = String(config.openKfid || config.externalStoreId || "").trim();
+    const corpId = String(config.corpId || "").trim();
+    store.channelConfig = {
+      ...(store.channelConfig && typeof store.channelConfig === "object" ? store.channelConfig : {}),
+      mode: String(config.mode || store.channelConfig?.mode || ""),
+      storeId,
+      corpId: corpId || String(store.channelConfig?.corpId || ""),
+      openKfid: openKfid || String(store.channelConfig?.openKfid || ""),
+    };
+  }
   return {
+    emptyWorkspace,
     stores,
     conversations,
     messages,
     ...normalizedTables,
     tickets: Array.isArray(customerService.tickets) ? customerService.tickets : [],
     events: Array.isArray(customerService.events) ? customerService.events.slice(0, 120) : [],
-    channels: buildCustomerServiceChannels(customerService, stores),
-    knowledgeCategories: Array.isArray(customerService.knowledgeCategories) && customerService.knowledgeCategories.length
+    channels,
+    knowledgeCategories: emptyWorkspace
+      ? (Array.isArray(customerService.knowledgeCategories) ? customerService.knowledgeCategories : [])
+      : Array.isArray(customerService.knowledgeCategories) && customerService.knowledgeCategories.length
       ? customerService.knowledgeCategories
       : defaultCustomerServiceKnowledgeCategories(),
     settings: {
@@ -1634,16 +2608,52 @@ const CUSTOMER_SERVICE_TERMS = {
   positive: ["璋㈣阿", "鎰熻阿", "鍙互", "濂界殑", "婊℃剰", "涓嶉敊", "鍠滄"],
 };
 
+const CUSTOMER_SERVICE_CN_TERMS = {
+  highRisk: [
+    "\u6295\u8bc9", "\u5dee\u8bc4", "\u4e3e\u62a5", "\u8d77\u8bc9", "\u5f8b\u5e08", "\u8d54\u507f", "\u8d54\u4ed8", "\u7d22\u8d54",
+    "\u5e73\u53f0\u4ecb\u5165", "12315", "\u5de5\u5546", "\u6d88\u534f", "\u66dd\u5149", "\u5a01\u80c1", "\u6b3a\u8bc8",
+    "\u5047\u8d27", "\u53d7\u4f24", "\u8fc7\u654f",
+  ],
+  afterSale: [
+    "\u9000\u6b3e", "\u9000\u8d27", "\u6362\u8d27", "\u552e\u540e", "\u8865\u507f", "\u8865\u53d1", "\u5c11\u53d1",
+    "\u9519\u53d1", "\u6ca1\u6536\u5230", "\u4e0d\u60f3\u8981", "\u8d28\u91cf\u95ee\u9898", "\u574f\u4e86",
+  ],
+  human: ["\u4eba\u5de5", "\u771f\u4eba", "\u5ba2\u670d", "\u4e3b\u7ba1", "\u7ecf\u7406", "\u8001\u677f", "\u6295\u8bc9\u7535\u8bdd"],
+  promise: [
+    "\u4fdd\u8bc1", "\u4e00\u5b9a", "\u767e\u5206\u767e", "\u7acb\u523b\u9000\u6b3e", "\u9a6c\u4e0a\u8d54", "\u5305\u8d54",
+    "\u5168\u989d\u8d54", "\u627f\u8bfa", "\u5fc5\u987b\u8d54",
+  ],
+  logistics: [
+    "\u7269\u6d41", "\u5feb\u9012", "\u8fd0\u5355", "\u53d1\u8d27", "\u5230\u54ea", "\u4ec0\u4e48\u65f6\u5019\u53d1",
+    "\u51e0\u5929\u5230", "\u7b7e\u6536",
+  ],
+  refund: ["\u9000\u6b3e", "\u9000\u8d27", "\u552e\u540e", "\u6362\u8d27", "\u4e0d\u60f3\u8981", "\u8d54\u507f", "\u8d54\u4ed8", "\u6295\u8bc9", "\u5dee\u8bc4"],
+  coupon: ["\u4f18\u60e0", "\u5238", "\u6d3b\u52a8", "\u4fbf\u5b9c", "\u6298\u6263", "\u6ee1\u51cf", "\u4f1a\u5458"],
+  product: [
+    "\u5e93\u5b58", "\u73b0\u8d27", "\u89c4\u683c", "\u53c2\u6570", "\u578b\u53f7", "\u63a8\u8350", "\u5356\u70b9",
+    "\u5356\u4ec0\u4e48", "\u4e3b\u8425", "\u5546\u54c1",
+  ],
+  negative: ["\u5dee\u8bc4", "\u751f\u6c14", "\u5783\u573e", "\u592a\u5dee", "\u6295\u8bc9", "\u9a97", "\u70c2", "\u65e0\u8bed", "\u5931\u671b", "\u9000\u94b1", "\u8d54\u507f"],
+  positive: ["\u8c22\u8c22", "\u611f\u8c22", "\u53ef\u4ee5", "\u597d\u7684", "\u6ee1\u610f", "\u4e0d\u9519", "\u559c\u6b22"],
+};
+
+function customerServiceTerms(...keys) {
+  return keys.flatMap((key) => [
+    ...(CUSTOMER_SERVICE_TERMS[key] || []),
+    ...(CUSTOMER_SERVICE_CN_TERMS[key] || []),
+  ]);
+}
+
 function customerServiceTextContainsAny(text = "", terms = []) {
   const value = String(text || "").toLowerCase();
   return terms.some((term) => value.includes(String(term).toLowerCase()));
 }
 
 function customerServiceRiskSignals(text = "") {
-  const highRisk = customerServiceTextContainsAny(text, CUSTOMER_SERVICE_TERMS.highRisk);
-  const afterSale = customerServiceTextContainsAny(text, CUSTOMER_SERVICE_TERMS.afterSale);
-  const human = customerServiceTextContainsAny(text, CUSTOMER_SERVICE_TERMS.human);
-  const promise = customerServiceTextContainsAny(text, CUSTOMER_SERVICE_TERMS.promise);
+  const highRisk = customerServiceTextContainsAny(text, customerServiceTerms("highRisk"));
+  const afterSale = customerServiceTextContainsAny(text, customerServiceTerms("afterSale"));
+  const human = customerServiceTextContainsAny(text, customerServiceTerms("human"));
+  const promise = customerServiceTextContainsAny(text, customerServiceTerms("promise"));
   const riskLevel = highRisk ? "high" : afterSale || human || promise ? "medium" : "low";
   return {
     riskLevel,
@@ -1661,16 +2671,16 @@ function customerServiceRiskSignals(text = "") {
 }
 
 function customerServiceSentiment(text = "") {
-  if (customerServiceTextContainsAny(text, CUSTOMER_SERVICE_TERMS.negative)) return "negative";
-  if (customerServiceTextContainsAny(text, CUSTOMER_SERVICE_TERMS.positive)) return "positive";
+  if (customerServiceTextContainsAny(text, customerServiceTerms("negative"))) return "negative";
+  if (customerServiceTextContainsAny(text, customerServiceTerms("positive"))) return "positive";
   return "neutral";
 }
 
 function classifyCustomerServiceIntent(text = "") {
-  if (customerServiceTextContainsAny(text, CUSTOMER_SERVICE_TERMS.logistics)) return "logistics";
-  if (customerServiceTextContainsAny(text, CUSTOMER_SERVICE_TERMS.refund)) return "refund";
-  if (customerServiceTextContainsAny(text, CUSTOMER_SERVICE_TERMS.coupon)) return "coupon";
-  if (customerServiceTextContainsAny(text, CUSTOMER_SERVICE_TERMS.product)) return "product";
+  if (customerServiceTextContainsAny(text, customerServiceTerms("logistics"))) return "logistics";
+  if (customerServiceTextContainsAny(text, customerServiceTerms("refund"))) return "refund";
+  if (customerServiceTextContainsAny(text, customerServiceTerms("coupon"))) return "coupon";
+  if (customerServiceTextContainsAny(text, customerServiceTerms("product"))) return "product";
   return "orders";
 }
 
@@ -1704,11 +2714,7 @@ function customerServiceKnowledgeHits(text = "", customerService = {}) {
       if (token.length >= 2 && haystack.includes(token)) score += 0.08;
     }
     for (const term of [
-      ...CUSTOMER_SERVICE_TERMS.afterSale,
-      ...CUSTOMER_SERVICE_TERMS.highRisk,
-      ...CUSTOMER_SERVICE_TERMS.logistics,
-      ...CUSTOMER_SERVICE_TERMS.product,
-      ...CUSTOMER_SERVICE_TERMS.coupon,
+      ...customerServiceTerms("afterSale", "highRisk", "logistics", "product", "coupon"),
     ]) {
       if (value.includes(term) && haystack.includes(term)) score += 0.12;
     }
@@ -1811,7 +2817,7 @@ async function appendCustomerServiceMessage(data, input = {}) {
     conversation = {
       id: id("cs_conv"),
       storeId: store.id,
-      customerName: String(input.customerName || "瀹㈡埛"),
+      customerName: resolveCustomerServiceCustomerName(input, store),
       channel: store.platformName,
       externalConversationId,
       externalCustomerId,
@@ -1869,7 +2875,7 @@ async function appendCustomerServiceMessage(data, input = {}) {
   };
 }
 
-function appendCustomerServiceOperatorMessage(data, input = {}) {
+async function appendCustomerServiceOperatorMessage(data, input = {}) {
   const customerService = ensureCustomerServiceState(data);
   const storeId = String(input.storeId || customerService.stores[0]?.id || "").trim();
   const store = customerService.stores.find((item) => item.id === storeId);
@@ -1919,6 +2925,7 @@ function appendCustomerServiceOperatorMessage(data, input = {}) {
     source: String(input.source || "workspace_operator"),
   };
   customerService.messages.push(operatorMessage);
+  await deliverCustomerServiceOutboundMessage(data, store, conversation, operatorMessage);
   conversation.updatedAt = createdAt;
   conversation.lastMessage = text;
   store.updatedAt = createdAt;
@@ -1944,7 +2951,7 @@ function addCustomerServiceStore(data, input = {}) {
   const store = {
     id: id("cs_store"),
     platform,
-    platformName: String(input.platformName || platformInfo?.name || platform || "搴楅摵"),
+    platformName: String(input.platformName || platformInfo?.name || platform || "店铺"),
     name,
     externalStoreId: String(input.externalStoreId || "").trim(),
     sourceAccountId: "",
@@ -2008,6 +3015,22 @@ async function appendCustomerServiceInboundDecisionMessage(data, input = {}) {
   }
   let conversation = findCustomerServiceConversation(customerService, input, store);
   if (!conversation) conversation = createCustomerServiceConversation(customerService, input, store);
+  const incomingCustomerName = String(input.customerName || "").trim();
+  const incomingCustomerAvatar = String(input.customerAvatar || input.avatar || "").trim();
+  if (incomingCustomerName && !isTechnicalCustomerName(incomingCustomerName) && conversation.customerName !== incomingCustomerName) {
+    conversation.customerName = incomingCustomerName;
+  }
+  if (incomingCustomerAvatar && conversation.customerAvatar !== incomingCustomerAvatar) {
+    conversation.customerAvatar = incomingCustomerAvatar;
+  }
+  if (input.customerProfile && typeof input.customerProfile === "object") {
+    conversation.customerProfile = {
+      ...(conversation.customerProfile && typeof conversation.customerProfile === "object" ? conversation.customerProfile : {}),
+      ...input.customerProfile,
+    };
+    conversation.customerIdentitySource = input.customerIdentitySource || "inbound";
+    conversation.customerIdentityUpdatedAt = now();
+  }
 
   const createdAt = now();
   const customerMessage = {
@@ -2063,6 +3086,7 @@ async function appendCustomerServiceInboundDecisionMessage(data, input = {}) {
     };
     customerService.messages.push(replyMessage);
     messages.push(replyMessage);
+    await deliverCustomerServiceOutboundMessage(data, store, conversation, replyMessage);
     conversation.lastAutoReplyAt = replyAt;
     recordCustomerServiceMessageEvent(customerService, "ai.auto_replied", {
       storeId: store.id,
@@ -2085,6 +3109,11 @@ async function appendCustomerServiceInboundDecisionMessage(data, input = {}) {
     ticket = createCustomerServiceTicket(customerService, { store, conversation, message: customerMessage, decision });
     customerMessage.ticketId = ticket.id;
     conversation.status = "escalated";
+    conversation.aiManaged = false;
+    conversation.aiMode = "draft";
+    conversation.ticketId = ticket.id;
+    conversation.escalatedAt = now();
+    conversation.handoffReason = decision.routeReason || (decision.riskReasons || []).join(", ") || "high_risk";
     if (normalizeCustomerServiceAiMode(store.aiMode, store.aiOn) !== "off" && decision.reply) {
       const replyAt = now();
       const replyMessage = {
@@ -2102,6 +3131,7 @@ async function appendCustomerServiceInboundDecisionMessage(data, input = {}) {
       };
       customerService.messages.push(replyMessage);
       messages.push(replyMessage);
+      await deliverCustomerServiceOutboundMessage(data, store, conversation, replyMessage);
       recordCustomerServiceMessageEvent(customerService, "ai.guarded_handoff_replied", {
         storeId: store.id,
         conversationId: conversation.id,
@@ -2135,8 +3165,13 @@ async function appendCustomerServiceInboundDecisionMessage(data, input = {}) {
   const updatedAt = now();
   conversation.updatedAt = updatedAt;
   conversation.lastMessage = text;
-  conversation.aiMode = normalizeCustomerServiceAiMode(store.aiMode, store.aiOn);
-  conversation.aiManaged = conversation.aiMode !== "off";
+  if (conversation.status === "escalated") {
+    conversation.aiMode = normalizeCustomerServiceAiMode(conversation.aiMode || "draft", false);
+    conversation.aiManaged = false;
+  } else {
+    conversation.aiMode = normalizeCustomerServiceAiMode(store.aiMode, store.aiOn);
+    conversation.aiManaged = conversation.aiMode !== "off";
+  }
   conversation.sentiment = decision.sentiment || conversation.sentiment || "neutral";
   conversation.unread = Number(conversation.unread || 0) + 1;
   const conversationIndex = customerService.conversations.findIndex((item) => item.id === conversation.id);
@@ -2193,12 +3228,20 @@ async function ingestCustomerServiceInboundMessage(data, input = {}) {
     source: String(input.source || `${store.platform}_inbound`),
   });
   const channels = buildCustomerServiceChannels(customerService, customerService.stores);
+  const eventAt = now();
   customerService.channels = channels.map((channel) => (
     channel.platform === store.platform
       ? {
         ...channel,
-        status: channel.status === "needs_auth" ? "connected" : channel.status,
-        lastEventAt: now(),
+        status: channel.status === "disabled" ? "disabled" : "connected",
+        platformVerifiedAt: channel.platformVerifiedAt || eventAt,
+        callbackVerifiedAt: channel.callbackVerifiedAt || eventAt,
+        lastHandshakeAt: channel.lastHandshakeAt || eventAt,
+        platformHandshakeStatus: "verified",
+        lastEventAt: eventAt,
+        lastInboundMessageAt: eventAt,
+        lastInboundStoreId: store.id,
+        lastInboundConversationId: result.conversation?.id || "",
       }
       : channel
   ));
@@ -2208,10 +3251,32 @@ async function ingestCustomerServiceInboundMessage(data, input = {}) {
 function updateCustomerServiceChannelConfig(data, platform, patch = {}) {
   const customerService = ensureCustomerServiceState(data);
   const definition = getCustomerServiceAdapterDefinition(platform);
+  const corruptedFields = customerServiceCorruptedSecretPatchFields(patch || {});
+  if (corruptedFields.length) {
+    const error = new Error("客服渠道密钥读取异常，请重新打开配置窗口后手动填写真实字符串。");
+    error.statusCode = 400;
+    error.code = "CUSTOMER_SERVICE_SECRET_VALUE_CORRUPTED";
+    error.invalid = corruptedFields;
+    error.details = Object.fromEntries(corruptedFields.map((key) => [
+      key,
+      "字段被浏览器对象污染，不能保存。请重新打开配置窗口后填写企业微信后台的真实字符串。",
+    ]));
+    throw error;
+  }
   const channels = buildCustomerServiceChannels(customerService, customerService.stores);
   const current = channels.find((channel) => channel.platform === definition.id) || {};
+  const previousConfig = current.config || {};
   const config = normalizeCustomerServiceChannelConfig(definition.id, patch || {}, current.config || {});
   const validation = validateCustomerServiceChannelConfig(definition.id, config);
+  const canPreservePlatformVerification = Boolean(
+    current.platformVerifiedAt
+      && validation.ok
+      && config.mode === previousConfig.mode
+      && config.storeId === previousConfig.storeId
+      && config.corpId === previousConfig.corpId
+      && config.token === previousConfig.token
+      && config.encodingAesKey === previousConfig.encodingAesKey
+  );
   const nextChannel = {
     ...current,
     id: definition.id,
@@ -2228,9 +3293,14 @@ function updateCustomerServiceChannelConfig(data, platform, patch = {}) {
     config,
     configRequired: validation.required,
     configMissing: validation.missing,
-    status: config.enabled === false ? "disabled" : validation.ok ? "configured" : "needs_auth",
+    status: config.enabled === false ? "disabled" : validation.ok ? (canPreservePlatformVerification ? "connected" : "configured") : "needs_auth",
     enabled: config.enabled !== false && validation.ok,
     webhookEndpoint: definition.webhookPath,
+    nativeWebhookEndpoint: definition.nativeWebhookPath || "",
+    platformVerifiedAt: canPreservePlatformVerification ? current.platformVerifiedAt : "",
+    callbackVerifiedAt: canPreservePlatformVerification ? current.callbackVerifiedAt || current.platformVerifiedAt : "",
+    lastHandshakeAt: canPreservePlatformVerification ? current.lastHandshakeAt || current.platformVerifiedAt : "",
+    platformHandshakeStatus: canPreservePlatformVerification ? "verified" : "",
     updatedAt: now(),
   };
   customerService.channels = [
@@ -2240,15 +3310,159 @@ function updateCustomerServiceChannelConfig(data, platform, patch = {}) {
     - customerServicePlatformCatalog().findIndex((item) => item.id === b.platform));
   const store = customerService.stores.find((item) => item.id === config.storeId || item.externalStoreId === config.storeId);
   if (store) {
-    store.status = validation.ok ? "connected" : store.status;
+    if (definition.id === "wechat" && config.mode === "wecom_callback") {
+      store.status = canPreservePlatformVerification ? "connected" : "needs_auth";
+    } else if (validation.ok) {
+      store.status = "connected";
+    }
     store.sourceAccountId = config.accountLabel || store.sourceAccountId || "";
-    store.updatedAt = now();
+    syncCustomerServiceStoreChannelSummary(data, definition.id, config, {
+      status: store.status,
+      sourceAccountId: store.sourceAccountId,
+    });
   }
   return {
     channel: nextChannel,
     validation,
     customerService,
   };
+}
+
+function markCustomerServiceChannelPlatformVerified(data, platform, patch = {}) {
+  const customerService = ensureCustomerServiceState(data);
+  const definition = getCustomerServiceAdapterDefinition(platform);
+  const channels = buildCustomerServiceChannels(customerService, customerService.stores);
+  const current = channels.find((channel) => channel.platform === definition.id) || {};
+  const config = current.config || {};
+  const validation = validateCustomerServiceChannelConfig(definition.id, config);
+  if (!validation.ok) {
+    const error = new Error("Customer service channel config is incomplete.");
+    error.statusCode = 409;
+    error.code = "CUSTOMER_SERVICE_CHANNEL_CONFIG_MISSING";
+    error.missing = validation.missing;
+    error.invalid = validation.invalid || [];
+    throw error;
+  }
+  const verifiedAt = now();
+  const nextChannel = {
+    ...current,
+    id: definition.id,
+    platform: definition.id,
+    status: config.enabled === false ? "disabled" : "connected",
+    enabled: config.enabled !== false,
+    platformVerifiedAt: verifiedAt,
+    callbackVerifiedAt: verifiedAt,
+    lastHandshakeAt: verifiedAt,
+    platformHandshakeStatus: "verified",
+    lastEventAt: verifiedAt,
+    lastCallbackAt: verifiedAt,
+    lastCallbackMethod: String(patch.method || "GET").toUpperCase(),
+    lastCallbackStoreId: String(patch.storeId || config.storeId || ""),
+    lastCallbackStatus: "verified",
+    lastCallbackCode: "WECOM_CALLBACK_VERIFIED",
+    lastCallbackError: "",
+    lastCallbackFailureAt: "",
+    lastCallbackFailureCode: "",
+    lastCallbackFailureMessage: "",
+    verification: {
+      status: "verified",
+      source: String(patch.source || "platform_callback"),
+      verifiedAt,
+      storeId: String(patch.storeId || config.storeId || ""),
+    },
+    updatedAt: verifiedAt,
+  };
+  customerService.channels = [
+    nextChannel,
+    ...channels.filter((channel) => channel.platform !== definition.id),
+  ].sort((a, b) => customerServicePlatformCatalog().findIndex((item) => item.id === a.platform)
+    - customerServicePlatformCatalog().findIndex((item) => item.id === b.platform));
+  const storeId = String(patch.storeId || config.storeId || "").trim();
+  const store = customerService.stores.find((item) => item.id === storeId || item.externalStoreId === storeId);
+  if (store) {
+    store.status = config.enabled === false ? store.status : "connected";
+    store.channelVerifiedAt = verifiedAt;
+    syncCustomerServiceStoreChannelSummary(data, definition.id, config, {
+      storeId,
+      status: store.status,
+      verifiedAt,
+      updatedAt: verifiedAt,
+    });
+  }
+  return nextChannel;
+}
+
+function syncCustomerServiceStoreChannelSummary(data, platform, config = {}, patch = {}) {
+  const customerService = ensureCustomerServiceState(data);
+  const storeId = String(patch.storeId || config.storeId || "").trim();
+  if (!storeId) return null;
+  const store = customerService.stores.find((item) => item.id === storeId || item.externalStoreId === storeId);
+  if (!store) return null;
+  store.channelConfig = {
+    ...(store.channelConfig && typeof store.channelConfig === "object" ? store.channelConfig : {}),
+    mode: String(config.mode || store.channelConfig?.mode || ""),
+    storeId,
+    corpId: String(config.corpId || store.channelConfig?.corpId || ""),
+    openKfid: String(config.openKfid || config.externalStoreId || store.channelConfig?.openKfid || ""),
+  };
+  if (patch.status) store.status = String(patch.status);
+  if (patch.sourceAccountId) store.sourceAccountId = String(patch.sourceAccountId);
+  if (patch.verifiedAt) store.channelVerifiedAt = String(patch.verifiedAt);
+  store.updatedAt = String(patch.updatedAt || now());
+  return store;
+}
+
+function markCustomerServiceChannelCallbackDiagnostic(data, platform, patch = {}) {
+  const customerService = ensureCustomerServiceState(data);
+  const definition = getCustomerServiceAdapterDefinition(platform);
+  const channels = buildCustomerServiceChannels(customerService, customerService.stores);
+  const current = channels.find((channel) => channel.platform === definition.id) || {};
+  const eventAt = patch.at || now();
+  const failed = String(patch.status || "").toLowerCase() === "failed";
+  const nextChannel = {
+    ...current,
+    id: definition.id,
+    platform: definition.id,
+    lastCallbackAt: eventAt,
+    lastCallbackMethod: String(patch.method || "").toUpperCase(),
+    lastCallbackStoreId: String(patch.storeId || current.config?.storeId || ""),
+    lastCallbackStatus: String(patch.status || "received"),
+    lastCallbackCode: String(patch.code || ""),
+    lastCallbackError: failed ? String(patch.message || patch.code || "callback failed") : "",
+    lastCallbackFailureAt: failed ? eventAt : "",
+    lastCallbackFailureCode: failed ? String(patch.code || "") : "",
+    lastCallbackFailureMessage: failed ? String(patch.message || "企微回调处理失败，请检查 Token / EncodingAESKey 是否与企微后台完全一致。") : "",
+    updatedAt: eventAt,
+  };
+  if (!failed) {
+    nextChannel.lastCallbackFailureAt = "";
+    nextChannel.lastCallbackFailureCode = "";
+    nextChannel.lastCallbackFailureMessage = "";
+  }
+  customerService.channels = [
+    nextChannel,
+    ...channels.filter((channel) => channel.platform !== definition.id),
+  ].sort((a, b) => customerServicePlatformCatalog().findIndex((item) => item.id === a.platform)
+    - customerServicePlatformCatalog().findIndex((item) => item.id === b.platform));
+  return nextChannel;
+}
+
+function recordCustomerServiceChannelCallbackFailure(data, platform, patch = {}) {
+  const channel = markCustomerServiceChannelCallbackDiagnostic(data, platform, {
+    ...patch,
+    status: "failed",
+  });
+  const event = recordCustomerServiceEvent(data, `${platform}_callback_failed`, {
+    platform,
+    storeId: String(patch.storeId || channel.config?.storeId || ""),
+    method: String(patch.method || "").toUpperCase(),
+    code: String(patch.code || ""),
+    message: String(patch.message || ""),
+  });
+  saveData(data);
+  persistCustomerServiceProduction(data, `${platform}_callback_failed`).catch(() => {});
+  broadcastCustomerServiceEvent(data, event);
+  return { channel, event };
 }
 
 function testCustomerServiceChannelConfig(data, platform) {
@@ -2258,13 +3472,67 @@ function testCustomerServiceChannelConfig(data, platform) {
   const channel = channels.find((item) => item.platform === definition.id);
   const validation = validateCustomerServiceChannelConfig(definition.id, channel?.config || {});
   if (!channel || !validation.ok) {
+    const invalidLabels = Object.entries(validation.details || {}).map(([, message]) => message);
     return {
       status: "blocked",
-      code: "CUSTOMER_SERVICE_CHANNEL_CONFIG_MISSING",
+      code: validation.invalid?.length ? "CUSTOMER_SERVICE_CHANNEL_CONFIG_INVALID" : "CUSTOMER_SERVICE_CHANNEL_CONFIG_MISSING",
       platform: definition.id,
       mode: validation.mode,
       missing: validation.missing,
-      message: "Customer service channel config is incomplete.",
+      invalid: validation.invalid || [],
+      details: validation.details || {},
+      message: invalidLabels[0] || "Customer service channel config is incomplete.",
+    };
+  }
+  if (definition.id === "wechat" && validation.mode === "wecom_callback") {
+    const platformVerified = Boolean(
+      channel.platformVerifiedAt
+        || channel.callbackVerifiedAt
+        || channel.lastHandshakeAt
+        || channel.platformHandshakeStatus === "verified"
+    );
+    const lastInboundMessageAt = String(channel.lastInboundMessageAt || "").trim();
+    const lastCallbackFailureAt = String(channel.lastCallbackFailureAt || "").trim();
+    const lastCallbackFailureCode = String(channel.lastCallbackFailureCode || "").trim();
+    const lastCallbackFailureMessage = String(channel.lastCallbackFailureMessage || "").trim();
+    const syncState = channel.wecomSync && typeof channel.wecomSync === "object" ? channel.wecomSync : {};
+    const lastSyncErrorAt = String(syncState.lastSyncErrorAt || "").trim();
+    const lastSyncErrorCode = String(syncState.lastSyncErrorCode || "").trim();
+    const lastSyncErrorMessage = String(syncState.lastSyncErrorMessage || "").trim();
+    const lastSuccessfulSyncAt = String(syncState.status || "") === "completed"
+      ? String(syncState.lastSyncedAt || syncState.lastSyncAt || "")
+      : "";
+    const openKfid = String(channel.config?.openKfid || "").trim();
+    const openKfidHint = openKfid && (/^https?:\/\//i.test(openKfid) || /^(kf_lamboo|.*regression.*|.*demo.*|.*test.*)$/i.test(openKfid))
+      ? " 另外，客服账号 ID 当前像测试值；后续做主动拉取或精确账号匹配时，请改成接入链接 /kfid/ 后面的真实 ID。"
+      : "";
+    const callbackFailureHint = lastCallbackFailureAt
+      ? ` 最近一次企业微信回调在 ${lastCallbackFailureAt} 失败：${lastCallbackFailureCode || lastCallbackFailureMessage || "回调处理失败"}。如果是签名失败，通常是企业微信后台和 lamboo 保存的 Token / EncodingAESKey 不一致，需两边重新保存同一组值。`
+      : "";
+    const message = lastInboundMessageAt || lastSuccessfulSyncAt
+      ? `已通过企业微信回调与 sync_msg 接入真实客户消息，最近同步时间：${lastInboundMessageAt || lastSuccessfulSyncAt}。`
+      : lastSyncErrorAt
+        ? `本地 Token 和 EncodingAESKey 格式校验通过，但企业微信主动同步失败：${lastSyncErrorCode || "WECOM_SYNC_FAILED"}（${lastSyncErrorAt}）。${lastSyncErrorMessage || "请确认 API Secret、open_kfid、企业微信应用可见范围和可信 IP 白名单。"}${openKfidHint}`
+        : lastCallbackFailureAt
+        ? `本地 Token 和 EncodingAESKey 格式校验通过，但最近收到的企业微信回调处理失败。${callbackFailureHint}${openKfidHint}`
+        : platformVerified
+          ? `企业微信后台 URL 验证已通过，但系统还没有收到真实客户消息。请确认该客服账号已交给 API 管理/机器人接待，并用真实客户从接入链接发一条消息；如果仍然没有进入，需要补充 API Secret 后启用主动拉取消息。${openKfidHint}`
+          : `本地 Token 和 EncodingAESKey 校验通过。请把当前回调 URL、Token 和 EncodingAESKey 填到企业微信后台并保存；后台保存通过后，系统会等待真实客户消息。${openKfidHint}`;
+    return {
+      status: (lastInboundMessageAt || lastSuccessfulSyncAt) ? "completed" : "waiting",
+      code: "WECOM_CALLBACK_CONFIG_READY",
+      platform: definition.id,
+      mode: validation.mode,
+      webhookEndpoint: definition.nativeWebhookPath,
+      normalizedEvents: definition.normalizedEvents,
+      platformVerifiedAt: platformVerified ? (channel.platformVerifiedAt || channel.callbackVerifiedAt || channel.lastHandshakeAt || "") : "",
+      lastInboundMessageAt,
+      lastSuccessfulSyncAt,
+      lastCallbackFailureAt,
+      lastCallbackFailureCode,
+      lastSyncErrorAt,
+      lastSyncErrorCode,
+      message,
     };
   }
   return {
@@ -2274,7 +3542,7 @@ function testCustomerServiceChannelConfig(data, platform) {
     mode: validation.mode,
     webhookEndpoint: definition.webhookPath,
     normalizedEvents: definition.normalizedEvents,
-    message: "Local adapter config is ready. Official platform handshake is not executed by this local validation.",
+    message: "连接配置本地校验通过。真实平台授权或回调握手仍以平台后台保存结果为准。",
   };
 }
 
@@ -2414,6 +3682,1378 @@ function verifyCustomerServiceWebhookSignature(secret = "", rawBody = "", provid
   if (!actual || actual.length !== expected.length) return false;
   if (!/^[a-f0-9]+$/i.test(actual)) return false;
   return crypto.timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"));
+}
+
+function wecomSha1Signature(values = []) {
+  return crypto
+    .createHash("sha1")
+    .update(values.map((value) => String(value || "")).sort().join(""))
+    .digest("hex");
+}
+
+function verifyWecomCallbackSignature(token = "", timestamp = "", nonce = "", encrypted = "", provided = "") {
+  const expected = wecomSha1Signature([token, timestamp, nonce, encrypted]);
+  const actual = String(provided || "").trim();
+  if (!actual || actual.length !== expected.length) return false;
+  if (!/^[a-f0-9]+$/i.test(actual)) return false;
+  return crypto.timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"));
+}
+
+function normalizeWecomEncodingAesKey(encodingAesKey = "") {
+  const raw = String(encodingAesKey || "").trim();
+  if (!/^[A-Za-z0-9_-]{43}$/.test(raw)) {
+    const error = new Error("Enterprise WeChat EncodingAESKey must be 43 characters.");
+    error.statusCode = 409;
+    error.code = "WECOM_ENCODING_AES_KEY_INVALID";
+    throw error;
+  }
+  const normalized = raw.replace(/-/g, "+").replace(/_/g, "/");
+  const key = Buffer.from(`${normalized}=`, "base64");
+  if (key.length !== 32) {
+    const error = new Error("Enterprise WeChat EncodingAESKey decoded length is invalid.");
+    error.statusCode = 409;
+    error.code = "WECOM_ENCODING_AES_KEY_INVALID";
+    throw error;
+  }
+  return key;
+}
+
+function xmlValue(xml = "", tag = "") {
+  const escapedTag = String(tag || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = String(xml || "").match(new RegExp(`<${escapedTag}>(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([\\s\\S]*?))<\\/${escapedTag}>`, "i"));
+  return String((match && (match[1] !== undefined ? match[1] : match[2])) || "").trim();
+}
+
+function stripWecomPkcs7Padding(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    const error = new Error("Enterprise WeChat callback payload padding is invalid.");
+    error.statusCode = 400;
+    error.code = "WECOM_CALLBACK_PADDING_INVALID";
+    throw error;
+  }
+  const padding = buffer[buffer.length - 1];
+  if (padding < 1 || padding > 32 || padding > buffer.length) {
+    const error = new Error("Enterprise WeChat callback payload padding is invalid.");
+    error.statusCode = 400;
+    error.code = "WECOM_CALLBACK_PADDING_INVALID";
+    throw error;
+  }
+  for (let index = buffer.length - padding; index < buffer.length; index += 1) {
+    if (buffer[index] !== padding) {
+      const error = new Error("Enterprise WeChat callback payload padding is invalid.");
+      error.statusCode = 400;
+      error.code = "WECOM_CALLBACK_PADDING_INVALID";
+      throw error;
+    }
+  }
+  return buffer.subarray(0, buffer.length - padding);
+}
+
+function decryptWecomCallbackMessage(encodingAesKey = "", encrypted = "", expectedReceiveId = "") {
+  const key = normalizeWecomEncodingAesKey(encodingAesKey);
+  let decrypted;
+  try {
+    const decipher = crypto.createDecipheriv("aes-256-cbc", key, key.subarray(0, 16));
+    decipher.setAutoPadding(false);
+    decrypted = Buffer.concat([
+      decipher.update(String(encrypted || ""), "base64"),
+      decipher.final(),
+    ]);
+    decrypted = stripWecomPkcs7Padding(decrypted);
+  } catch (error) {
+    const wrapped = new Error("Enterprise WeChat callback decrypt failed.");
+    wrapped.statusCode = 401;
+    wrapped.code = "WECOM_CALLBACK_DECRYPT_FAILED";
+    throw wrapped;
+  }
+  if (decrypted.length < 20) {
+    const error = new Error("Enterprise WeChat callback payload is too short.");
+    error.statusCode = 400;
+    error.code = "WECOM_CALLBACK_PAYLOAD_INVALID";
+    throw error;
+  }
+  const xmlLength = decrypted.readUInt32BE(16);
+  const xmlStart = 20;
+  const xmlEnd = xmlStart + xmlLength;
+  if (!Number.isFinite(xmlLength) || xmlLength <= 0 || xmlEnd > decrypted.length) {
+    const error = new Error("Enterprise WeChat callback payload xml length is invalid.");
+    error.statusCode = 400;
+    error.code = "WECOM_CALLBACK_PAYLOAD_INVALID";
+    throw error;
+  }
+  const messageXml = decrypted.subarray(xmlStart, xmlEnd).toString("utf8");
+  const receiveId = decrypted.subarray(xmlEnd).toString("utf8");
+  if (expectedReceiveId && receiveId && receiveId !== expectedReceiveId) {
+    const error = new Error("Enterprise WeChat callback receive id does not match CorpID.");
+    error.statusCode = 401;
+    error.code = "WECOM_CALLBACK_RECEIVE_ID_MISMATCH";
+    throw error;
+  }
+  return { xml: messageXml, receiveId };
+}
+
+function parseWecomCallbackPayload(xml = "") {
+  return {
+    toUserName: xmlValue(xml, "ToUserName"),
+    fromUserName: xmlValue(xml, "FromUserName"),
+    createTime: xmlValue(xml, "CreateTime"),
+    msgType: xmlValue(xml, "MsgType"),
+    content: xmlValue(xml, "Content"),
+    msgId: xmlValue(xml, "MsgId") || xmlValue(xml, "MsgID"),
+    event: xmlValue(xml, "Event"),
+    token: xmlValue(xml, "Token"),
+    openKfid: xmlValue(xml, "OpenKfId") || xmlValue(xml, "OpenKfID"),
+    externalUserId: xmlValue(xml, "ExternalUserID") || xmlValue(xml, "ExternalUserId"),
+    userId: xmlValue(xml, "UserID") || xmlValue(xml, "UserId"),
+  };
+}
+
+function normalizeWecomCallbackInbound(payload = {}, config = {}, query = {}) {
+  const customerId = payload.externalUserId || payload.fromUserName || payload.userId || "";
+  const openKfid = payload.openKfid || config.openKfid || config.externalStoreId || "";
+  const text = payload.content || (payload.event ? `[Enterprise WeChat event] ${payload.event}` : "");
+  return {
+    platform: "wechat",
+    eventType: payload.msgType === "event" && !payload.content ? "message.received" : "message.received",
+    storeId: String(query.storeId || config.storeId || "").trim(),
+    externalStoreId: String(config.externalStoreId || openKfid || "").trim(),
+    externalConversationId: String(openKfid && customerId ? `${openKfid}:${customerId}` : customerId || openKfid || "").trim(),
+    externalCustomerId: String(customerId || "").trim(),
+    externalMessageId: String(payload.msgId || [payload.createTime, payload.msgType, customerId, text].filter(Boolean).join(":")).trim(),
+    customerName: "企微客户",
+    text: String(text || "").trim(),
+    source: "wechat_customer_callback",
+  };
+}
+
+function wecomApiBaseUrl(config = {}) {
+  return String(config.officialApiBaseUrl || "https://qyapi.weixin.qq.com").trim().replace(/\/+$/, "");
+}
+
+function wecomTextFromSyncedMessage(message = {}) {
+  const msgType = String(message.msgtype || message.msgType || "").trim().toLowerCase();
+  if (msgType === "text") return String(message.text?.content || message.content || "").trim();
+  if (msgType === "image") return `[企微图片消息] ${message.image?.media_id || message.image?.mediaId || ""}`.trim();
+  if (msgType === "voice") return `[企微语音消息] ${message.voice?.media_id || message.voice?.mediaId || ""}`.trim();
+  if (msgType === "video") return `[企微视频消息] ${message.video?.media_id || message.video?.mediaId || ""}`.trim();
+  if (msgType === "file") return `[企微文件消息] ${message.file?.filename || message.file?.media_id || ""}`.trim();
+  if (msgType === "link") return `[企微链接消息] ${message.link?.title || message.link?.url || ""}`.trim();
+  if (msgType === "event") return `[企微事件] ${message.event?.event_type || message.event?.eventType || message.event || ""}`.trim();
+  return msgType ? `[企微${msgType}消息]` : "";
+}
+
+function normalizeWecomSyncedMessageInbound(message = {}, config = {}, query = {}) {
+  const openKfid = String(message.open_kfid || message.openKfid || config.openKfid || config.externalStoreId || "").trim();
+  const customerId = String(
+    message.external_userid
+      || message.externalUserId
+      || message.userid
+      || message.userId
+      || message.fromUserName
+      || "",
+  ).trim();
+  const text = wecomTextFromSyncedMessage(message);
+  return {
+    platform: "wechat",
+    eventType: "message.received",
+    storeId: String(query.storeId || config.storeId || "").trim(),
+    externalStoreId: String(config.externalStoreId || openKfid || "").trim(),
+    externalConversationId: String(openKfid && customerId ? `${openKfid}:${customerId}` : customerId || openKfid || "").trim(),
+    externalCustomerId: customerId,
+    externalMessageId: String(message.msgid || message.msgId || [message.send_time, message.msgtype, customerId, text].filter(Boolean).join(":")).trim(),
+    customerName: "企微客户",
+    text,
+    source: "wechat_customer_sync_msg",
+  };
+}
+
+const wecomAccessTokenCache = new Map();
+
+async function fetchWecomJsonWithTimeout(url, options = {}) {
+  const timeoutMs = Number(options.timeoutMs || 15000);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      method: options.method || "GET",
+      headers: {
+        "Content-Type": "application/json",
+        ...(options.headers || {}),
+      },
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    let body = {};
+    try {
+      body = text ? JSON.parse(text) : {};
+    } catch {
+      body = { raw: text };
+    }
+    if (!response.ok) {
+      const error = new Error(`HTTP ${response.status} from WeCom API.`);
+      error.statusCode = response.status;
+      error.code = "WECOM_API_HTTP_FAILED";
+      error.body = body;
+      throw error;
+    }
+    return body;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getWecomCustomerServiceAccessToken(config = {}) {
+  const corpId = coerceCustomerServiceConfigValue(config.corpId);
+  const secret = coerceCustomerServiceConfigValue(config.secret);
+  if (!corpId || !secret) {
+    const error = new Error("企微主动同步需要企业 ID / CorpID 和企业微信 API Secret。");
+    error.statusCode = 409;
+    error.code = "WECOM_API_SECRET_REQUIRED";
+    throw error;
+  }
+  const cacheKey = `${corpId}:${crypto.createHash("sha256").update(secret).digest("hex").slice(0, 12)}`;
+  const cached = wecomAccessTokenCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now() + 60_000) return cached.accessToken;
+  const url = `${wecomApiBaseUrl(config)}/cgi-bin/gettoken?corpid=${encodeURIComponent(corpId)}&corpsecret=${encodeURIComponent(secret)}`;
+  const body = await fetchWecomJsonWithTimeout(url, { method: "GET" });
+  if (Number(body.errcode || 0) !== 0 || !body.access_token) {
+    const error = new Error(body.errmsg || "企业微信 access_token 获取失败。");
+    error.statusCode = 502;
+    error.code = "WECOM_ACCESS_TOKEN_FAILED";
+    error.wecomErrcode = body.errcode;
+    throw error;
+  }
+  const expiresIn = Math.max(60, Number(body.expires_in || 7200));
+  const accessToken = String(body.access_token || "");
+  wecomAccessTokenCache.set(cacheKey, {
+    accessToken,
+    expiresAt: Date.now() + Math.max(60, expiresIn - 120) * 1000,
+  });
+  return accessToken;
+}
+
+function isLikelyWecomOpenKfid(value = "") {
+  return /^wk[A-Za-z0-9_-]{8,}$/.test(String(value || "").trim());
+}
+
+async function listWecomCustomerServiceAccounts(config = {}, options = {}) {
+  const accessToken = await getWecomCustomerServiceAccessToken(config);
+  const apiUrl = `${wecomApiBaseUrl(config)}/cgi-bin/kf/account/list?access_token=${encodeURIComponent(accessToken)}`;
+  const timeoutMs = Number(options.timeoutMs || 15000);
+  const payloads = [
+    {
+      offset: Math.max(0, Number(options.offset || 0)),
+      limit: Math.max(1, Math.min(100, Number(options.limit || 100))),
+    },
+    {},
+    undefined,
+  ];
+  let response = null;
+  let lastErrorResponse = null;
+  for (const body of payloads) {
+    response = await fetchWecomJsonWithTimeout(apiUrl, {
+      method: "POST",
+      body,
+      timeoutMs,
+    });
+    if (Number(response.errcode || 0) === 0) break;
+    lastErrorResponse = response;
+    if (Number(response.errcode || 0) !== 40058) break;
+  }
+  response = Number(response?.errcode || 0) === 0 ? response : lastErrorResponse || response || {};
+  if (Number(response.errcode || 0) !== 0) {
+    const error = new Error(response.errmsg || "企业微信客服账号列表获取失败。");
+    error.statusCode = 502;
+    error.code = "WECOM_KF_ACCOUNT_LIST_FAILED";
+    error.wecomErrcode = response.errcode;
+    throw error;
+  }
+  return Array.isArray(response.account_list) ? response.account_list : [];
+}
+
+async function listWecomCustomerServiceServicers(config = {}, accessToken = "", openKfid = "", options = {}) {
+  const token = accessToken || await getWecomCustomerServiceAccessToken(config);
+  const apiUrl = `${wecomApiBaseUrl(config)}/cgi-bin/kf/servicer/list?access_token=${encodeURIComponent(token)}&open_kfid=${encodeURIComponent(openKfid)}`;
+  return fetchWecomJsonWithTimeout(apiUrl, {
+    method: "GET",
+    timeoutMs: Number(options.timeoutMs || 15000),
+  });
+}
+
+async function listWecomDepartments(config = {}, accessToken = "", departmentId = "", options = {}) {
+  const token = accessToken || await getWecomCustomerServiceAccessToken(config);
+  const query = new URLSearchParams({ access_token: token });
+  if (departmentId !== "" && departmentId !== undefined && departmentId !== null) query.set("id", String(departmentId));
+  const apiUrl = `${wecomApiBaseUrl(config)}/cgi-bin/department/list?${query.toString()}`;
+  return fetchWecomJsonWithTimeout(apiUrl, {
+    method: "GET",
+    timeoutMs: Number(options.timeoutMs || 15000),
+  });
+}
+
+async function listWecomDepartmentUsers(config = {}, accessToken = "", departmentId = "1", options = {}) {
+  const token = accessToken || await getWecomCustomerServiceAccessToken(config);
+  const query = new URLSearchParams({
+    access_token: token,
+    department_id: String(departmentId || "1"),
+    fetch_child: options.fetchChild === false ? "0" : "1",
+  });
+  const apiUrl = `${wecomApiBaseUrl(config)}/cgi-bin/user/simplelist?${query.toString()}`;
+  return fetchWecomJsonWithTimeout(apiUrl, {
+    method: "GET",
+    timeoutMs: Number(options.timeoutMs || 15000),
+  });
+}
+
+async function addWecomCustomerServiceServicers(config = {}, accessToken = "", openKfid = "", options = {}) {
+  const token = accessToken || await getWecomCustomerServiceAccessToken(config);
+  const userIds = Array.isArray(options.userIds)
+    ? options.userIds.map((item) => String(item || "").trim()).filter(Boolean).slice(0, 100)
+    : [];
+  const departmentIds = Array.isArray(options.departmentIds)
+    ? options.departmentIds.map((item) => Number(item)).filter((item) => Number.isInteger(item) && item > 0).slice(0, 20)
+    : [];
+  if (!openKfid || (!userIds.length && !departmentIds.length)) {
+    const error = new Error("添加企微客服接待人员需要 open_kfid，以及 userid_list 或 department_id_list。");
+    error.statusCode = 400;
+    error.code = "WECOM_SERVICER_ADD_INPUT_REQUIRED";
+    throw error;
+  }
+  const apiUrl = `${wecomApiBaseUrl(config)}/cgi-bin/kf/servicer/add?access_token=${encodeURIComponent(token)}`;
+  const body = {
+    open_kfid: openKfid,
+    ...(userIds.length ? { userid_list: userIds } : {}),
+    ...(departmentIds.length ? { department_id_list: departmentIds } : {}),
+  };
+  const response = await fetchWecomJsonWithTimeout(apiUrl, {
+    method: "POST",
+    body,
+    timeoutMs: Number(options.timeoutMs || 15000),
+  });
+  if (Number(response.errcode || 0) !== 0) {
+    const error = new Error(response.errmsg || "企业微信接待人员添加失败。");
+    error.statusCode = 502;
+    error.code = "WECOM_SERVICER_ADD_FAILED";
+    error.wecomErrcode = response.errcode;
+    throw error;
+  }
+  return response;
+}
+
+function wecomExternalUseridFromMessage(message = {}) {
+  return String(
+    message.external_userid
+      || message.externalUserId
+      || message.external_user_id
+      || message.userid
+      || message.userId
+      || message.fromUserName
+      || "",
+  ).trim();
+}
+
+function normalizeWecomCustomerProfile(item = {}) {
+  const externalUserid = String(item.external_userid || item.externalUserId || item.external_user_id || item.userid || item.userId || "").trim();
+  const nickname = String(item.nickname || item.name || item.display_name || item.displayName || item.customer_name || item.customerName || "").trim();
+  const avatar = String(item.avatar || item.avatar_url || item.avatarUrl || item.headimgurl || item.headImgUrl || "").trim();
+  return {
+    externalUserid,
+    nickname,
+    avatar,
+    gender: item.gender,
+    unionid: String(item.unionid || item.unionId || ""),
+    rawKeys: Object.keys(item || {}),
+  };
+}
+
+async function batchGetWecomCustomerProfiles(config = {}, accessToken = "", externalUserIds = [], options = {}) {
+  const token = accessToken || await getWecomCustomerServiceAccessToken(config);
+  const ids = [...new Set((externalUserIds || []).map((item) => String(item || "").trim()).filter(Boolean))].slice(0, 100);
+  if (!ids.length) return { errcode: 0, errmsg: "ok", customer_list: [] };
+  const apiUrl = `${wecomApiBaseUrl(config)}/cgi-bin/kf/customer/batchget?access_token=${encodeURIComponent(token)}`;
+  return fetchWecomJsonWithTimeout(apiUrl, {
+    method: "POST",
+    body: { external_userid_list: ids },
+    timeoutMs: Number(options.timeoutMs || 15000),
+  });
+}
+
+function isGenericWecomCustomerConversationName(value = "") {
+  const text = String(value || "").trim();
+  return !text || /^企微客户(?:\s*\d+)?$/i.test(text) || /^微信客户(?:\s*\d+)?$/i.test(text);
+}
+
+function collectWecomCustomerProfileIds(customerService = {}, storeId = "", msgList = []) {
+  const ids = new Set();
+  for (const message of msgList || []) {
+    const idValue = wecomExternalUseridFromMessage(message);
+    if (idValue) ids.add(idValue);
+  }
+  for (const conversation of customerService.conversations || []) {
+    if (storeId && String(conversation.storeId || "") !== String(storeId)) continue;
+    if (String(conversation.platform || "").toLowerCase() !== "wechat" && !String(conversation.externalCustomerId || "").startsWith("wm")) continue;
+    if (conversation.customerAvatar && !isGenericWecomCustomerConversationName(conversation.customerName)) continue;
+    const idValue = String(conversation.externalCustomerId || conversation.customerId || "").trim();
+    if (idValue) ids.add(idValue);
+  }
+  return [...ids];
+}
+
+async function refreshWecomCustomerProfiles(data, config = {}, accessToken = "", storeId = "", msgList = []) {
+  const customerService = ensureCustomerServiceState(data);
+  const ids = collectWecomCustomerProfileIds(customerService, storeId, msgList);
+  if (!ids.length) return { requested: 0, updated: 0, profiles: [] };
+  const response = await batchGetWecomCustomerProfiles(config, accessToken, ids, { timeoutMs: 15000 });
+  if (Number(response.errcode || 0) !== 0) {
+    const error = new Error(response.errmsg || "企业微信客户基础信息获取失败。");
+    error.statusCode = 502;
+    error.code = "WECOM_CUSTOMER_BATCHGET_FAILED";
+    error.wecomErrcode = response.errcode;
+    throw error;
+  }
+  const rawProfiles = []
+    .concat(Array.isArray(response.customer_list) ? response.customer_list : [])
+    .concat(Array.isArray(response.customerList) ? response.customerList : [])
+    .concat(Array.isArray(response.customers) ? response.customers : []);
+  const profiles = rawProfiles.map(normalizeWecomCustomerProfile).filter((profile) => profile.externalUserid);
+  const byExternalUserid = new Map(profiles.map((profile) => [profile.externalUserid, profile]));
+  let updated = 0;
+  const updatedAt = now();
+  for (const conversation of customerService.conversations || []) {
+    if (storeId && String(conversation.storeId || "") !== String(storeId)) continue;
+    const profile = byExternalUserid.get(String(conversation.externalCustomerId || conversation.customerId || "").trim());
+    if (!profile) continue;
+    if (profile.nickname && (isGenericWecomCustomerConversationName(conversation.customerName) || conversation.customerName !== profile.nickname)) {
+      conversation.customerName = profile.nickname;
+      updated += 1;
+    }
+    if (profile.avatar && conversation.customerAvatar !== profile.avatar) {
+      conversation.customerAvatar = profile.avatar;
+      updated += 1;
+    }
+    conversation.customerProfile = {
+      ...(conversation.customerProfile && typeof conversation.customerProfile === "object" ? conversation.customerProfile : {}),
+      externalUserid: profile.externalUserid,
+      nickname: profile.nickname,
+      avatar: profile.avatar,
+      gender: profile.gender,
+      unionid: profile.unionid,
+    };
+    conversation.customerIdentitySource = "wecom_customer_batchget";
+    conversation.customerIdentityUpdatedAt = updatedAt;
+  }
+  writeWecomCustomerDebugSample({
+    status: "completed",
+    requested: ids.length,
+    returned: profiles.length,
+    updated,
+    invalidExternalUserIds: response.invalid_external_userid || response.invalidExternalUserid || [],
+    profiles: profiles.map((profile) => ({
+      externalUserid: profile.externalUserid,
+      hasNickname: Boolean(profile.nickname),
+      hasAvatar: Boolean(profile.avatar),
+      rawKeys: profile.rawKeys,
+    })),
+  });
+  return { requested: ids.length, updated, profiles };
+}
+
+function findCustomerServiceChannelForStore(customerService = {}, store = {}, platform = "") {
+  const platformKey = String(platform || store.platform || "").trim().toLowerCase();
+  const storeId = String(store.id || "").trim();
+  const channels = buildCustomerServiceChannels(customerService, customerService.stores || []);
+  return channels.find((channel) => {
+    if (String(channel.platform || "").trim().toLowerCase() !== platformKey) return false;
+    const config = channel.config || {};
+    return !storeId || [config.storeId, channel.storeId, channel.lastInboundStoreId].some((value) => String(value || "").trim() === storeId);
+  }) || channels.find((channel) => String(channel.platform || "").trim().toLowerCase() === platformKey) || null;
+}
+
+function wecomOutboundMessageId(message = {}, conversation = {}) {
+  const raw = String(message.externalMessageId || message.id || `${conversation.id || "conv"}_${Date.now()}`);
+  return raw.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64) || `msg_${Date.now()}`;
+}
+
+async function sendWecomCustomerServiceTextMessage(config = {}, accessToken = "", conversation = {}, message = {}, options = {}) {
+  const token = accessToken || await getWecomCustomerServiceAccessToken(config);
+  const openKfid = String(options.openKfid || config.openKfid || config.externalStoreId || "").trim();
+  const toUser = String(options.toUser || conversation.externalCustomerId || conversation.customerId || "").trim();
+  const content = String(options.content || message.text || message.content || "").trim();
+  if (!openKfid || !toUser || !content) {
+    const error = new Error("企业微信发送客服消息需要 open_kfid、客户 external_userid 和文本内容。");
+    error.statusCode = 409;
+    error.code = "WECOM_SEND_MSG_INPUT_REQUIRED";
+    throw error;
+  }
+  const apiUrl = `${wecomApiBaseUrl(config)}/cgi-bin/kf/send_msg?access_token=${encodeURIComponent(token)}`;
+  const body = {
+    touser: toUser,
+    open_kfid: openKfid,
+    msgid: wecomOutboundMessageId(message, conversation),
+    msgtype: "text",
+    text: {
+      content,
+    },
+  };
+  const response = await fetchWecomJsonWithTimeout(apiUrl, {
+    method: "POST",
+    body,
+    timeoutMs: Number(options.timeoutMs || 15000),
+  });
+  if (Number(response.errcode || 0) !== 0) {
+    writeWecomSendDebugSample({
+      status: "failed",
+      conversationId: conversation.id || "",
+      messageId: message.id || "",
+      openKfid,
+      toUser,
+      msgid: body.msgid,
+      contentLength: content.length,
+      response,
+    });
+    const error = new Error(response.errmsg || "企业微信客服消息发送失败。");
+    error.statusCode = 502;
+    error.code = "WECOM_SEND_MSG_FAILED";
+    error.wecomErrcode = response.errcode;
+    error.wecomResponse = response;
+    throw error;
+  }
+  writeWecomSendDebugSample({
+    status: "delivered",
+    conversationId: conversation.id || "",
+    messageId: message.id || "",
+    openKfid,
+    toUser,
+    msgid: body.msgid,
+    contentLength: content.length,
+    response: {
+      errcode: response.errcode,
+      errmsg: response.errmsg,
+    },
+  });
+  return { response, body: { ...body, text: { content: "<redacted>" } } };
+}
+
+async function deliverCustomerServiceOutboundMessage(data, store = {}, conversation = {}, message = {}) {
+  if (!message || !["agent", "human"].includes(String(message.role || ""))) return null;
+  if (String(store.platform || "").toLowerCase() !== "wechat") return null;
+  if (message.deliverStatus === "delivered") return message.delivery || null;
+  const customerService = ensureCustomerServiceState(data);
+  const channel = findCustomerServiceChannelForStore(customerService, store, "wechat");
+  const config = channel?.config || {};
+  const deliveredAt = now();
+  try {
+    const accessToken = await getWecomCustomerServiceAccessToken(config);
+    const sendResult = await sendWecomCustomerServiceTextMessage(config, accessToken, conversation, message);
+    message.deliverStatus = "delivered";
+    message.deliveredAt = deliveredAt;
+    message.delivery = {
+      platform: "wechat",
+      status: "delivered",
+      at: deliveredAt,
+      openKfid: String(config.openKfid || config.externalStoreId || ""),
+      toUser: String(conversation.externalCustomerId || conversation.customerId || ""),
+      msgid: wecomOutboundMessageId(message, conversation),
+      response: {
+        errcode: sendResult.response?.errcode,
+        errmsg: sendResult.response?.errmsg,
+      },
+    };
+    recordCustomerServiceMessageEvent(customerService, "wecom.outbound_delivered", {
+      storeId: store.id,
+      conversationId: conversation.id,
+      messageId: message.id,
+      externalCustomerId: conversation.externalCustomerId || conversation.customerId || "",
+    });
+    return message.delivery;
+  } catch (error) {
+    message.deliverStatus = "failed";
+    message.deliveryErrorAt = deliveredAt;
+    message.deliveryErrorCode = error.code || "WECOM_SEND_MSG_FAILED";
+    message.deliveryErrorMessage = error.message || "企业微信客服消息发送失败。";
+    message.deliveryErrorWecomErrcode = error.wecomErrcode;
+    message.delivery = {
+      platform: "wechat",
+      status: "failed",
+      at: deliveredAt,
+      errorCode: message.deliveryErrorCode,
+      errorMessage: message.deliveryErrorMessage,
+      wecomErrcode: error.wecomErrcode,
+    };
+    writeWecomSendDebugSample({
+      status: "failed",
+      storeId: store.id || "",
+      conversationId: conversation.id || "",
+      messageId: message.id || "",
+      role: message.role || "",
+      source: message.source || "",
+      openKfid: String(config.openKfid || config.externalStoreId || ""),
+      toUser: String(conversation.externalCustomerId || conversation.customerId || ""),
+      error: {
+        code: message.deliveryErrorCode,
+        message: message.deliveryErrorMessage,
+        wecomErrcode: error.wecomErrcode,
+      },
+      response: error.wecomResponse || null,
+    });
+    recordCustomerServiceMessageEvent(customerService, "wecom.outbound_failed", {
+      storeId: store.id,
+      conversationId: conversation.id,
+      messageId: message.id,
+      code: message.deliveryErrorCode,
+      wecomErrcode: error.wecomErrcode,
+      message: message.deliveryErrorMessage,
+    });
+    return message.delivery;
+  }
+}
+
+async function syncWecomCustomerServiceMessagesFromApi(config = {}, accessToken = "", body = {}, options = {}) {
+  const apiUrl = `${wecomApiBaseUrl(config)}/cgi-bin/kf/sync_msg?access_token=${encodeURIComponent(accessToken)}`;
+  const timeoutMs = Number(options.timeoutMs || 20000);
+  const baseBody = body && typeof body === "object" ? body : {};
+  const candidates = [
+    { name: "standard", body: baseBody },
+    { name: "no_voice_format", body: Object.fromEntries(Object.entries(baseBody).filter(([key]) => key !== "voice_format")) },
+  ].filter((candidate, index, all) => {
+    if (!candidate.body.open_kfid) return false;
+    const raw = JSON.stringify(candidate.body);
+    return all.findIndex((item) => JSON.stringify(item.body) === raw) === index;
+  });
+  let lastResponse = null;
+  let lastVariant = "";
+  const attempts = [];
+  for (const candidate of candidates) {
+    const response = await fetchWecomJsonWithTimeout(apiUrl, {
+      method: "POST",
+      body: candidate.body,
+      timeoutMs,
+    });
+    lastResponse = response;
+    lastVariant = candidate.name;
+    attempts.push({
+      variant: candidate.name,
+      body: summarizeWecomSyncMsgBody(candidate.body),
+      errcode: response?.errcode,
+      errmsg: response?.errmsg,
+    });
+    if (Number(response.errcode || 0) === 0) {
+      writeWecomSyncDebugSample({
+        status: "completed",
+        selectedVariant: candidate.name,
+        attempts,
+      });
+      return { response, variant: candidate.name, body: candidate.body };
+    }
+    if (Number(response.errcode || 0) !== 40058) break;
+  }
+  writeWecomSyncDebugSample({
+    status: "failed",
+    selectedVariant: lastVariant,
+    attempts,
+  });
+  return { response: lastResponse || {}, variant: lastVariant, body: {} };
+}
+
+function summarizeWecomSyncMsgBody(body = {}) {
+  const token = String(body?.token || "");
+  const cursor = String(body?.cursor || "");
+  return {
+    keys: Object.keys(body || {}).sort(),
+    openKfid: body?.open_kfid ? String(body.open_kfid) : "",
+    hasToken: Boolean(token),
+    tokenLength: token.length,
+    tokenSha256: token ? crypto.createHash("sha256").update(token).digest("hex").slice(0, 16) : "",
+    hasCursor: Boolean(cursor),
+    cursorLength: cursor.length,
+    limit: body?.limit,
+    voiceFormat: body?.voice_format,
+  };
+}
+
+function writeWecomSyncDebugSample(sample = {}) {
+  try {
+    if (!fs.existsSync(TMP_DIR)) fs.mkdirSync(TMP_DIR, { recursive: true });
+    const debug = {
+      capturedAt: new Date().toISOString(),
+      ...(sample || {}),
+    };
+    fs.writeFileSync(path.join(TMP_DIR, "wecom-last-sync-debug.json"), JSON.stringify(debug, null, 2), "utf8");
+  } catch {
+    // Best-effort local diagnostic only.
+  }
+}
+
+function writeWecomPermissionDebugSample(sample = {}) {
+  try {
+    if (!fs.existsSync(TMP_DIR)) fs.mkdirSync(TMP_DIR, { recursive: true });
+    const sanitizeAccount = (account = {}) => ({
+      openKfid: String(account.open_kfid || account.openKfid || ""),
+      name: String(account.name || ""),
+      managePrivilege: account.manage_privilege,
+    });
+    const sanitizeServicer = (servicer = {}) => ({
+      keys: Object.keys(servicer || {}),
+      userid: String(servicer.userid || servicer.userId || servicer.user_id || servicer.open_userid || servicer.openUserid || ""),
+      name: String(servicer.name || servicer.user_name || servicer.userName || ""),
+      status: servicer.status,
+      departmentId: servicer.department_id,
+      departmentIdList: Array.isArray(servicer.department_id_list) ? servicer.department_id_list : undefined,
+    });
+    const debug = {
+      capturedAt: new Date().toISOString(),
+      ...sample,
+      accounts: Array.isArray(sample.accounts) ? sample.accounts.map(sanitizeAccount) : sample.accounts,
+      servicers: Array.isArray(sample.servicers) ? sample.servicers.map(sanitizeServicer) : sample.servicers,
+    };
+    fs.writeFileSync(path.join(TMP_DIR, "wecom-last-permission-debug.json"), JSON.stringify(debug, null, 2), "utf8");
+  } catch {
+    // Best-effort local diagnostic only.
+  }
+}
+
+function writeWecomCustomerDebugSample(sample = {}) {
+  try {
+    if (!fs.existsSync(TMP_DIR)) fs.mkdirSync(TMP_DIR, { recursive: true });
+    const debug = {
+      capturedAt: new Date().toISOString(),
+      ...(sample || {}),
+    };
+    fs.writeFileSync(path.join(TMP_DIR, "wecom-last-customer-debug.json"), JSON.stringify(debug, null, 2), "utf8");
+  } catch {
+    // Best-effort local diagnostic only.
+  }
+}
+
+function writeWecomSendDebugSample(sample = {}) {
+  try {
+    if (!fs.existsSync(TMP_DIR)) fs.mkdirSync(TMP_DIR, { recursive: true });
+    const debug = {
+      capturedAt: new Date().toISOString(),
+      ...(sample || {}),
+    };
+    if (debug.body?.text) {
+      debug.body = {
+        ...debug.body,
+        text: { content: "<redacted>" },
+      };
+    }
+    fs.writeFileSync(path.join(TMP_DIR, "wecom-last-send-debug.json"), JSON.stringify(debug, null, 2), "utf8");
+  } catch {
+    // Best-effort local diagnostic only.
+  }
+}
+
+async function resolveWecomCustomerServiceOpenKfid(data, config = {}, requestedOpenKfid = "") {
+  const currentOpenKfid = String(requestedOpenKfid || config.openKfid || config.externalStoreId || "").trim();
+  if (isLikelyWecomOpenKfid(currentOpenKfid)) {
+    return { openKfid: currentOpenKfid, source: "configured", accounts: [] };
+  }
+  let accounts = [];
+  try {
+    accounts = await listWecomCustomerServiceAccounts(config);
+  } catch (error) {
+    error.message = `${error.message || "企业微信客服账号列表获取失败。"} 当前填写的客服账号 ID 是 ${currentOpenKfid || "空"}，但 sync_msg 需要企微账号列表接口返回的 open_kfid（通常以 wk 开头）。请确认 API Secret 所属应用已在企业微信后台配置到“微信客服-可调用接口的应用”，并具备“获取基础信息/管理账号、分配会话和收发消息”权限。`;
+    throw error;
+  }
+  const accountLabel = String(config.accountLabel || "").trim();
+  const matched = accounts.find((account) => String(account.open_kfid || "").trim() === currentOpenKfid)
+    || accounts.find((account) => accountLabel && String(account.name || "").trim() === accountLabel)
+    || accounts.find((account) => accountLabel && String(account.name || "").trim().includes(accountLabel))
+    || (accounts.length === 1 ? accounts[0] : null);
+  const resolvedOpenKfid = String(matched?.open_kfid || "").trim();
+  if (!resolvedOpenKfid) {
+    const error = new Error(accounts.length
+      ? `企微主动同步需要真实 open_kfid。当前填写的是 ${currentOpenKfid || "空"}，但客服账号列表里没有找到匹配项。`
+      : "企微主动同步需要真实 open_kfid，但当前应用没有获取到可管理的微信客服账号。请确认该应用已配置为“微信客服-可调用接口的应用”。");
+    error.statusCode = 409;
+    error.code = "WECOM_OPEN_KFID_UNRESOLVED";
+    error.accounts = accounts.map((account) => ({
+      open_kfid: account.open_kfid || "",
+      name: account.name || "",
+      manage_privilege: account.manage_privilege,
+    }));
+    throw error;
+  }
+  updateCustomerServiceChannelConfig(data, "wechat", {
+    openKfid: resolvedOpenKfid,
+    externalStoreId: resolvedOpenKfid,
+  });
+  syncCustomerServiceStoreChannelSummary(data, "wechat", {
+    ...config,
+    openKfid: resolvedOpenKfid,
+    externalStoreId: resolvedOpenKfid,
+  });
+  return {
+    openKfid: resolvedOpenKfid,
+    source: "account_list",
+    account: {
+      open_kfid: matched.open_kfid || "",
+      name: matched.name || "",
+      manage_privilege: matched.manage_privilege,
+    },
+    accounts,
+  };
+}
+
+function updateWecomCustomerServiceSyncState(data, patch = {}) {
+  const customerService = ensureCustomerServiceState(data);
+  const channels = buildCustomerServiceChannels(customerService, customerService.stores);
+  const current = channels.find((channel) => channel.platform === "wechat") || {};
+  const syncedAt = patch.at || now();
+  const previousSync = current.wecomSync && typeof current.wecomSync === "object" ? current.wecomSync : {};
+  const failed = String(patch.status || "").toLowerCase() === "failed";
+  const nextChannel = {
+    ...current,
+    lastInboundMessageAt: failed
+      ? String(current.lastInboundMessageAt || "")
+      : String(patch.lastInboundAt || (Number(patch.count || 0) > 0 ? syncedAt : current.lastInboundMessageAt || "")),
+    lastInboundStoreId: failed
+      ? String(current.lastInboundStoreId || "")
+      : String(patch.storeId || current.lastInboundStoreId || current.config?.storeId || ""),
+    lastInboundConversationId: failed
+      ? String(current.lastInboundConversationId || "")
+      : String(patch.conversationId || current.lastInboundConversationId || ""),
+    wecomSync: {
+      ...previousSync,
+      status: String(patch.status || previousSync.status || "idle"),
+      cursor: patch.cursor !== undefined ? String(patch.cursor || "") : String(previousSync.cursor || ""),
+      token: patch.token ? String(patch.token || "") : previousSync.token || "",
+      hasMore: patch.hasMore === undefined ? Boolean(previousSync.hasMore) : Boolean(patch.hasMore),
+      lastSyncedAt: failed ? String(previousSync.lastSyncedAt || "") : syncedAt,
+      lastSyncAt: syncedAt,
+      lastSyncCount: Number(patch.count || 0),
+      lastSyncDuplicateCount: Number(patch.duplicateCount || 0),
+      lastSyncErrorAt: failed ? syncedAt : "",
+      lastSyncErrorCode: failed ? String(patch.code || "") : "",
+      lastSyncErrorMessage: failed ? String(patch.message || "") : "",
+    },
+    updatedAt: syncedAt,
+  };
+  customerService.channels = [
+    nextChannel,
+    ...channels.filter((channel) => channel.platform !== "wechat"),
+  ].sort((a, b) => customerServicePlatformCatalog().findIndex((item) => item.id === a.platform)
+    - customerServicePlatformCatalog().findIndex((item) => item.id === b.platform));
+  return nextChannel;
+}
+
+async function syncWecomCustomerServiceMessages(data, options = {}) {
+  const customerService = ensureCustomerServiceState(data);
+  const channel = findWecomCustomerServiceChannel(customerService, options.storeId);
+  const validation = validateCustomerServiceChannelConfig("wechat", channel?.config || {});
+  if (!channel || !validation.ok || validation.mode !== "wecom_callback") {
+    const error = new Error("企微主动同步需要先完成 wecom_callback 配置。");
+    error.statusCode = 409;
+    error.code = "WECOM_SYNC_CONFIG_MISSING";
+    throw error;
+  }
+  const config = channel.config || {};
+  const previousSync = channel.wecomSync && typeof channel.wecomSync === "object" ? channel.wecomSync : {};
+  const cursor = String(options.cursor ?? previousSync.cursor ?? "").trim();
+  const hasExplicitSyncToken = options.token !== undefined && options.token !== null && String(options.token || "").trim() !== "";
+  const syncTokenSource = hasExplicitSyncToken ? options.token : (cursor ? "" : previousSync.token || "");
+  const syncToken = coerceCustomerServiceConfigValue(
+    isSecretRef(syncTokenSource)
+      ? resolveCustomerServiceConfigSecrets({ token: syncTokenSource }).token
+      : syncTokenSource,
+  );
+  let openKfidResolution = { openKfid: "", source: "configured", accounts: [] };
+  let openKfid = "";
+  let accessToken = "";
+  let syncPermissionHint = "";
+
+  try {
+    openKfidResolution = await resolveWecomCustomerServiceOpenKfid(data, config, options.openKfid || config.openKfid || config.externalStoreId || "");
+    openKfid = openKfidResolution.openKfid;
+    if (!openKfid) {
+      const error = new Error("企微主动同步需要客服账号 ID / open_kfid。请填写企业微信后台该微信客服账号对应的 open_kfid。");
+      error.statusCode = 409;
+      error.code = "WECOM_OPEN_KFID_REQUIRED";
+      throw error;
+    }
+    config.openKfid = openKfid;
+    config.externalStoreId = openKfid;
+    if (!syncToken && !cursor) {
+      const error = new Error("企微主动同步需要最近一次消息回调里的同步 Token。请先让真实微信客户给该客服账号发一条新消息，lamboo 收到回调后会自动拉取；之后再点主动同步。");
+      error.statusCode = 409;
+      error.code = "WECOM_SYNC_CALLBACK_TOKEN_REQUIRED";
+      throw error;
+    }
+    updateWecomCustomerServiceSyncState(data, {
+      status: "running",
+      token: syncToken,
+      cursor,
+    });
+    accessToken = await getWecomCustomerServiceAccessToken(config);
+    const body = {
+      limit: Math.max(1, Math.min(1000, Number(options.limit || 100))),
+      voice_format: 0,
+      open_kfid: openKfid,
+    };
+    if (cursor) body.cursor = cursor;
+    if (syncToken) body.token = syncToken;
+    const syncApiResult = await syncWecomCustomerServiceMessagesFromApi(config, accessToken, body, {
+      timeoutMs: Number(options.timeoutMs || 20000),
+    });
+    const response = syncApiResult.response || {};
+    if (Number(response.errcode || 0) !== 0) {
+      const isInvalidSyncToken = Number(response.errcode || 0) === 95007;
+      const error = new Error(isInvalidSyncToken
+        ? "企业微信消息同步 token 已过期或无效；请让真实客户发送一条新消息触发回调，lamboo 会使用新 token 自动同步。"
+        : (response.errmsg || "企业微信 sync_msg 调用失败。"));
+      error.statusCode = 502;
+      error.code = isInvalidSyncToken ? "WECOM_SYNC_TOKEN_INVALID" : "WECOM_SYNC_MSG_FAILED";
+      error.wecomErrcode = response.errcode;
+      error.syncVariant = syncApiResult.variant || "";
+      error.syncOpenKfid = openKfid;
+      throw error;
+    }
+    const msgList = Array.isArray(response.msg_list) ? response.msg_list : [];
+    const ingested = [];
+    const skipped = [];
+    let duplicateCount = 0;
+    for (const message of msgList) {
+      const origin = Number(message.origin || 0);
+      if (Number.isFinite(origin) && origin && origin !== 3) {
+        skipped.push({
+          msgid: message.msgid || message.msgId || "",
+          reason: origin === 5 ? "servicer_message" : "system_event_or_non_customer_message",
+          origin,
+        });
+        continue;
+      }
+      const inbound = normalizeWecomSyncedMessageInbound(message, config, {
+        storeId: String(options.storeId || config.storeId || ""),
+      });
+      if (!inbound.text) {
+        skipped.push({ msgid: message.msgid || message.msgId || "", reason: "empty_text_or_unsupported_type" });
+        continue;
+      }
+      const result = await ingestCustomerServiceInboundMessage(data, inbound);
+      if (result.duplicate) duplicateCount += 1;
+      ingested.push({
+        externalMessageId: inbound.externalMessageId,
+        conversationId: result.conversation?.id || "",
+        duplicate: Boolean(result.duplicate),
+      });
+    }
+    let customerProfileRefresh = { requested: 0, updated: 0, profiles: [] };
+    try {
+      customerProfileRefresh = await refreshWecomCustomerProfiles(data, config, accessToken, String(config.storeId || ""), msgList);
+    } catch (profileError) {
+      customerProfileRefresh = {
+        requested: 0,
+        updated: 0,
+        profiles: [],
+        error: {
+          code: profileError.code || "WECOM_CUSTOMER_PROFILE_REFRESH_FAILED",
+          errcode: profileError.wecomErrcode,
+          message: profileError.message || "企业微信客户资料获取失败。",
+        },
+      };
+      writeWecomCustomerDebugSample({
+        status: "failed",
+        error: customerProfileRefresh.error,
+      });
+    }
+    const nextCursor = String(response.next_cursor || response.nextCursor || cursor || "");
+    updateWecomCustomerServiceSyncState(data, {
+      status: "completed",
+      token: syncToken,
+      cursor: nextCursor,
+      hasMore: Boolean(response.has_more || response.hasMore),
+      count: ingested.length,
+      duplicateCount,
+      storeId: String(config.storeId || ""),
+      conversationId: ingested[ingested.length - 1]?.conversationId || "",
+      lastInboundAt: ingested.length ? now() : "",
+    });
+    return {
+      status: "completed",
+      code: "WECOM_SYNC_MSG_COMPLETED",
+      platform: "wechat",
+      storeId: String(config.storeId || ""),
+      pulled: msgList.length,
+      ingested: ingested.length,
+      duplicateCount,
+      skipped,
+      customerProfilesUpdated: customerProfileRefresh.updated || 0,
+      customerProfileError: customerProfileRefresh.error || null,
+      hasMore: Boolean(response.has_more || response.hasMore),
+      cursor: nextCursor ? "<configured>" : "",
+      message: ingested.length
+        ? `已从企业微信主动同步 ${ingested.length} 条客服消息。${openKfidResolution.source === "account_list" ? `已自动修正 open_kfid 为 ${openKfid}。` : ""}`
+        : `已调用企业微信主动同步，本次没有新增可入库文本消息。${openKfidResolution.source === "account_list" ? `已自动修正 open_kfid 为 ${openKfid}。` : ""}`,
+    };
+  } catch (error) {
+    if (Number(error.wecomErrcode || 0) === 40058 && openKfid) {
+      try {
+        const diagnosticAccessToken = accessToken || await getWecomCustomerServiceAccessToken(config);
+        let accounts = [];
+        let accountError = null;
+        try {
+          accounts = await listWecomCustomerServiceAccounts(config, { timeoutMs: 15000 });
+        } catch (listError) {
+          accountError = {
+            code: listError.code || "",
+            errcode: listError.wecomErrcode,
+            message: listError.message || "account list failed",
+          };
+        }
+        let servicerResponse = {};
+        let servicerError = null;
+        try {
+          servicerResponse = await listWecomCustomerServiceServicers(config, diagnosticAccessToken, openKfid, { timeoutMs: 15000 });
+          const servicers = Array.isArray(servicerResponse?.servicer_list) ? servicerResponse.servicer_list : [];
+          if (Number(servicerResponse?.errcode || 0) === 0 && servicers.length === 0) {
+            syncPermissionHint = " 企业微信返回该客服账号的接待人员列表为空；请在微信客服账号中添加接待人员，并确认接待人员在自建应用 lamboo 的可见范围内。";
+          }
+        } catch (listError) {
+          servicerError = {
+            code: listError.code || "",
+            errcode: listError.wecomErrcode,
+            message: listError.message || "servicer list failed",
+          };
+        }
+        writeWecomPermissionDebugSample({
+          syncError: {
+            code: error.code || "WECOM_SYNC_FAILED",
+            errcode: error.wecomErrcode,
+            message: error.message || "",
+            variant: error.syncVariant || "",
+          },
+          openKfid,
+          accountError,
+          accounts,
+          servicerList: {
+            errcode: servicerResponse?.errcode,
+            errmsg: servicerResponse?.errmsg,
+          },
+          servicerError,
+          servicers: Array.isArray(servicerResponse?.servicer_list) ? servicerResponse.servicer_list : [],
+        });
+      } catch (diagnosticError) {
+        writeWecomPermissionDebugSample({
+          syncError: {
+            code: error.code || "WECOM_SYNC_FAILED",
+            errcode: error.wecomErrcode,
+            message: error.message || "",
+            variant: error.syncVariant || "",
+          },
+          openKfid,
+          diagnosticError: diagnosticError.message || "permission diagnostic failed",
+        });
+      }
+    }
+    updateWecomCustomerServiceSyncState(data, {
+      status: "failed",
+      token: syncToken,
+      cursor,
+      code: error.code || "WECOM_SYNC_FAILED",
+      message: error.wecomErrcode !== undefined
+        ? `${error.message || "企业微信同步失败"}${syncPermissionHint}${error.syncVariant ? `（variant: ${error.syncVariant}, open_kfid: ${error.syncOpenKfid || openKfid || ""}）` : ""}（errcode: ${error.wecomErrcode}）`
+        : (error.message || "企业微信同步失败"),
+    });
+    throw error;
+  }
+}
+
+function findWecomCustomerServiceChannel(customerService = {}, requestedStoreId = "") {
+  const channels = buildCustomerServiceChannels(customerService, customerService.stores);
+  const targetStoreId = String(requestedStoreId || "").trim();
+  if (targetStoreId) {
+    const matchedChannel = channels.find((item) => {
+      if (item.platform !== "wechat") return false;
+      const config = item.config || {};
+      const store = item.store || {};
+      return [
+        item.id,
+        item.channelId,
+        item.storeId,
+        config.storeId,
+        config.externalStoreId,
+        store.id,
+        store.channelId,
+        store.externalStoreId,
+      ].some((value) => String(value || "").trim() === targetStoreId);
+    });
+    if (matchedChannel) return matchedChannel;
+  }
+  return channels.find((item) => item.platform === "wechat");
+}
+
+let wecomCallbackRuntimeCache = { updatedAt: "", channels: [] };
+
+function refreshWecomCallbackRuntimeCache(data = {}) {
+  const workspaceEntries = [
+    ["", data],
+    ...Object.entries(data?.accountWorkspaces || {}),
+  ].filter(([, workspace]) => workspace?.customerService && typeof workspace.customerService === "object");
+  if (!workspaceEntries.length) return wecomCallbackRuntimeCache;
+  const channels = workspaceEntries.flatMap(([accountId, workspace]) => {
+    const customerService = normalizeCustomerServiceState(workspace.customerService || {});
+    return buildCustomerServiceChannels(customerService, customerService.stores)
+      .filter((channel) => channel.platform === "wechat")
+      .map((channel) => {
+      const config = channel.config || {};
+      const store = channel.store || {};
+      return {
+        accountId: String(accountId || workspace.accountControl?.account?.accountId || ""),
+        platform: "wechat",
+        id: String(channel.id || "wechat"),
+        storeIds: [
+          channel.id,
+          channel.channelId,
+          channel.storeId,
+          config.storeId,
+          config.externalStoreId,
+          config.openKfid,
+          store.id,
+          store.channelId,
+          store.externalStoreId,
+        ].map((value) => String(value || "").trim()).filter(Boolean),
+        config: {
+          mode: String(config.mode || "wecom_callback"),
+          enabled: config.enabled !== false,
+          storeId: String(config.storeId || ""),
+          externalStoreId: String(config.externalStoreId || ""),
+          corpId: coerceCustomerServiceConfigValue(config.corpId),
+          token: coerceCustomerServiceConfigValue(config.token),
+          encodingAesKey: coerceCustomerServiceConfigValue(config.encodingAesKey),
+          openKfid: String(config.openKfid || config.externalStoreId || ""),
+        },
+      };
+      });
+  })
+    .filter((channel) => channel.config.mode === "wecom_callback"
+      && channel.config.enabled !== false
+      && channel.config.storeId
+      && channel.config.corpId
+      && channel.config.token
+      && channel.config.encodingAesKey);
+  wecomCallbackRuntimeCache = { updatedAt: now(), channels };
+  return wecomCallbackRuntimeCache;
+}
+
+function findCachedWecomCallbackChannel(requestedStoreId = "") {
+  const targetStoreId = String(requestedStoreId || "").trim();
+  const channels = Array.isArray(wecomCallbackRuntimeCache.channels) ? wecomCallbackRuntimeCache.channels : [];
+  if (targetStoreId) {
+    const matched = channels.find((channel) => channel.storeIds.includes(targetStoreId));
+    if (matched) return matched;
+  }
+  return channels[0] || null;
+}
+
+function recordWecomCallbackVerificationAsync(storeId = "") {
+  setTimeout(() => {
+    try {
+      const data = loadData();
+      const verifiedChannel = markCustomerServiceChannelPlatformVerified(data, "wechat", {
+        storeId,
+        source: "wecom_url_verification",
+        method: "GET",
+      });
+      const event = recordCustomerServiceEvent(data, "wecom_callback_verified", {
+        platform: "wechat",
+        storeId,
+        channelStatus: verifiedChannel.status,
+        verifiedAt: verifiedChannel.platformVerifiedAt,
+      });
+      saveData(data);
+      persistCustomerServiceProduction(data, "wecom_callback_verified").catch(() => {});
+      broadcastCustomerServiceEvent(data, event);
+    } catch (diagnosticError) {
+      console.warn("Enterprise WeChat callback verification diagnostic failed", diagnosticError);
+    }
+  }, 100);
+}
+
+function processWecomCallbackPayloadAsync(payload = {}, query = {}, cachedConfig = {}) {
+  setTimeout(() => {
+    (async () => {
+      const data = loadData();
+      const customerService = ensureCustomerServiceState(data);
+      const channel = findWecomCustomerServiceChannel(customerService, query.storeId);
+      const config = channel?.config || cachedConfig || {};
+      const storeId = String(query.storeId || config.storeId || cachedConfig.storeId || "");
+      if (payload.token && (!payload.content || payload.event === "kf_msg_or_event")) {
+        try {
+          const syncResult = await syncWecomCustomerServiceMessages(data, {
+            storeId,
+            token: payload.token,
+            openKfid: payload.openKfid || config.openKfid || config.externalStoreId || cachedConfig.openKfid || "",
+          });
+          markCustomerServiceChannelCallbackDiagnostic(data, "wechat", {
+            method: "POST",
+            storeId,
+            status: "received",
+            code: "WECOM_CALLBACK_SYNCED",
+            message: syncResult.message || "",
+          });
+          const event = recordCustomerServiceEvent(data, "wecom_callback_synced", {
+            platform: "wechat",
+            storeId,
+            pulled: syncResult.pulled,
+            ingested: syncResult.ingested,
+            duplicateCount: syncResult.duplicateCount,
+            hasMore: syncResult.hasMore,
+          });
+          saveData(data);
+          await persistCustomerServiceProduction(data, "wecom_callback_synced");
+          broadcastCustomerServiceEvent(data, event);
+        } catch (syncError) {
+          markCustomerServiceChannelCallbackDiagnostic(data, "wechat", {
+            method: "POST",
+            storeId,
+            status: "failed",
+            code: syncError.code || "WECOM_SYNC_FAILED",
+            message: syncError.message || "企业微信主动同步失败。",
+          });
+          const event = recordCustomerServiceEvent(data, "wecom_callback_sync_failed", {
+            platform: "wechat",
+            storeId,
+            code: syncError.code || "WECOM_SYNC_FAILED",
+            wecomErrcode: syncError.wecomErrcode,
+            message: syncError.message || "企业微信主动同步失败。",
+          });
+          saveData(data);
+          await persistCustomerServiceProduction(data, "wecom_callback_sync_failed");
+          broadcastCustomerServiceEvent(data, event);
+        }
+        return;
+      }
+
+      const inbound = normalizeWecomCallbackInbound(payload, config, query);
+      const result = await ingestCustomerServiceInboundMessage(data, inbound);
+      markCustomerServiceChannelCallbackDiagnostic(data, "wechat", {
+        method: "POST",
+        storeId: result.store.id,
+        status: result.duplicate ? "duplicate" : "received",
+        code: result.duplicate ? "WECOM_CALLBACK_DUPLICATE" : "WECOM_CALLBACK_RECEIVED",
+        message: "",
+      });
+      const event = recordCustomerServiceEvent(data, result.duplicate ? "wecom_callback_duplicate" : "wecom_callback_received", {
+        platform: "wechat",
+        storeId: result.store.id,
+        conversationId: result.conversation?.id || "",
+        messageIds: result.messages.map((message) => message.id),
+        externalMessageId: inbound.externalMessageId,
+        duplicate: Boolean(result.duplicate),
+      });
+      saveData(data);
+      await persistCustomerServiceProduction(data, result.duplicate ? "wecom_callback_duplicate" : "wecom_callback_received");
+      broadcastCustomerServiceEvent(data, event);
+    })().catch((error) => {
+      console.warn("Enterprise WeChat callback async processing failed", error);
+    });
+  }, 100);
+}
+
+async function handleFastWecomCallback(req, res, url) {
+  if (url.pathname !== "/api/customer-service/wecom/callback") return false;
+  if (req.method !== "GET" && req.method !== "POST") return false;
+  const query = Object.fromEntries(url.searchParams.entries());
+  const cachedChannel = findCachedWecomCallbackChannel(query.storeId);
+  if (!cachedChannel) return false;
+  const config = cachedChannel.config || {};
+  const token = coerceCustomerServiceConfigValue(config.token);
+  const encodingAesKey = coerceCustomerServiceConfigValue(config.encodingAesKey);
+  const corpId = coerceCustomerServiceConfigValue(config.corpId);
+  const timestamp = String(query.timestamp || "");
+  const nonce = String(query.nonce || "");
+  const signature = String(query.msg_signature || query.signature || "");
+  const storeId = String(query.storeId || config.storeId || "").trim();
+
+  if (req.method === "GET") {
+    const encryptedEcho = String(query.echostr || "");
+    if (!encryptedEcho || !verifyWecomCallbackSignature(token, timestamp, nonce, encryptedEcho, signature)) {
+      recordWecomCallbackDiagnosticAsync("GET", storeId, "WECOM_CALLBACK_SIGNATURE_INVALID", "企业微信 URL 验证签名失败，请确认回调 Token 与企业微信后台完全一致。");
+      return sendText(res, 401, "signature invalid") || true;
+    }
+    try {
+      const decryptedEcho = decryptWecomCallbackMessage(encodingAesKey, encryptedEcho, corpId);
+      recordWecomCallbackVerificationAsync(storeId);
+      return sendText(res, 200, decryptedEcho.xml) || true;
+    } catch (error) {
+      recordWecomCallbackDiagnosticAsync("GET", storeId, error.code || "WECOM_CALLBACK_DECRYPT_FAILED", "企业微信 URL 验证解密失败，请确认 EncodingAESKey 与企业微信后台完全一致。");
+      return sendText(res, error.statusCode || 401, error.message || "decrypt failed") || true;
+    }
+  }
+
+  const rawBody = await parseRawBody(req);
+  const encryptedMessage = xmlValue(rawBody, "Encrypt");
+  if (!encryptedMessage) {
+    recordWecomCallbackDiagnosticAsync("POST", storeId, "WECOM_CALLBACK_ENCRYPT_MISSING", "企业微信回调体缺少 Encrypt 字段。");
+    return sendText(res, 400, "Encrypt missing") || true;
+  }
+  if (!verifyWecomCallbackSignature(token, timestamp, nonce, encryptedMessage, signature)) {
+    recordWecomCallbackDiagnosticAsync("POST", storeId, "WECOM_CALLBACK_SIGNATURE_INVALID", "企业微信消息回调签名失败，请确认回调 Token 与企业微信后台完全一致。");
+    return sendText(res, 401, "signature invalid") || true;
+  }
+  try {
+    const decrypted = decryptWecomCallbackMessage(encodingAesKey, encryptedMessage, corpId);
+    const payload = parseWecomCallbackPayload(decrypted.xml);
+    processWecomCallbackPayloadAsync(payload, query, config);
+    return sendText(res, 200, "success") || true;
+  } catch (error) {
+    writeWecomCallbackDebugSample({
+      method: "POST",
+      storeId,
+      timestamp,
+      nonce,
+      signature,
+      encryptedMessage,
+      errorCode: error.code || "WECOM_CALLBACK_DECRYPT_FAILED",
+    });
+    recordWecomCallbackDiagnosticAsync(
+      "POST",
+      storeId,
+      error.code || "WECOM_CALLBACK_DECRYPT_FAILED",
+      "企业微信消息回调解密失败：URL 验证可通过但 POST 解不开。请确认企业微信「自建应用 lamboo / 接收消息 / API 接收消息」页面里的 Token、EncodingAESKey，与 lamboo 当前保存的是同一组；如果刚重新保存过，请发送一条新的真实客户消息复测。",
+    );
+    return sendText(res, 200, "success") || true;
+  }
+}
+
+function writeWecomCallbackDebugSample(sample = {}) {
+  try {
+    if (!fs.existsSync(TMP_DIR)) fs.mkdirSync(TMP_DIR, { recursive: true });
+    const encryptedMessage = String(sample.encryptedMessage || "");
+    const debug = {
+      capturedAt: now(),
+      method: String(sample.method || ""),
+      storeId: String(sample.storeId || ""),
+      timestamp: String(sample.timestamp || ""),
+      nonce: String(sample.nonce || ""),
+      msgSignature: String(sample.signature || ""),
+      errorCode: String(sample.errorCode || ""),
+      encryptedLength: encryptedMessage.length,
+      encryptedSha256: crypto.createHash("sha256").update(encryptedMessage).digest("hex"),
+      encryptedMessage,
+    };
+    fs.writeFileSync(path.join(TMP_DIR, "wecom-last-callback-debug.json"), JSON.stringify(debug, null, 2), "utf8");
+  } catch (error) {
+    console.warn("Failed to write Enterprise WeChat callback debug sample", error);
+  }
+}
+
+function recordWecomCallbackDiagnosticAsync(method = "", storeId = "", code = "", message = "") {
+  setTimeout(() => {
+    try {
+      const data = loadData();
+      recordCustomerServiceChannelCallbackFailure(data, "wechat", {
+        method,
+        storeId,
+        code,
+        message,
+      });
+    } catch (diagnosticError) {
+      console.warn("Enterprise WeChat callback diagnostic failed", diagnosticError);
+    }
+  }, 100);
 }
 
 function recordCustomerServiceEvent(data, type, payload = {}) {
@@ -2670,9 +5310,15 @@ const skillCapabilityCatalog = [
 
 function dynamicSkillCapabilityCatalog() {
   try {
+    const bundledCatalog = buildCatalogFromManifests({ rootDir: SKILL_MANIFESTS_DIR });
+    const installedCatalog = buildCatalogFromManifests({ rootDir: INSTALLED_SKILLS_DIR })
+      .map((item) => ({
+        ...item,
+        installedSkill: true,
+      }));
     return [
-      ...buildCatalogFromManifests({ rootDir: SKILL_MANIFESTS_DIR }),
-      ...buildCatalogFromManifests({ rootDir: INSTALLED_SKILLS_DIR }),
+      ...bundledCatalog,
+      ...installedCatalog,
     ];
   } catch (error) {
     console.warn("Skill manifest scan failed:", error.message);
@@ -2687,6 +5333,26 @@ function getSkillCapabilityCatalog() {
     if (!byId.has(item.id)) byId.set(item.id, item);
   }
   return [...byId.values()];
+}
+
+function buildInstalledSkillAuditMap() {
+  try {
+    const report = auditInstalledSkillProductionReadiness({ rootDir: INSTALLED_SKILLS_DIR });
+    return new Map((report.skills || []).map((item) => [normalizeSkillId(item.skillId), item]));
+  } catch (error) {
+    console.warn("Installed skill production audit failed:", error.message);
+    return new Map();
+  }
+}
+
+function isInstalledSkillCatalogItem(skill = {}) {
+  if (skill.installedSkill) return true;
+  const sourceDir = String(skill.sourceDir || "").trim();
+  if (!sourceDir) return false;
+  const resolvedSource = path.resolve(sourceDir).toLowerCase();
+  const resolvedInstalledRoot = path.resolve(INSTALLED_SKILLS_DIR).toLowerCase();
+  return resolvedSource === resolvedInstalledRoot
+    || resolvedSource.startsWith(`${resolvedInstalledRoot}${path.sep}`);
 }
 
 function getProfileIntegrationConfig(profile = {}, skillId = "") {
@@ -2715,6 +5381,8 @@ function profileIntegrationReady(config = {}, skillId = "") {
   if (String(config.mode || "").toLowerCase() === "mock") return true;
   const hasSecret = Boolean(config.apiKey || config.accessToken || config.refreshToken || (config.clientId && config.clientSecret));
   switch (normalizeSkillId(skillId)) {
+    case "web_research":
+      return webResearchProviderConfigState(config).configured;
     case "google_workspace":
       return Boolean(
         config.accessToken
@@ -2759,8 +5427,21 @@ function skillProductionReadiness(skill = {}, data = {}) {
   const profile = normalizeProfile(data.profile || {});
   const integration = getProfileIntegrationConfig(profile, skill.id);
   const missing = [];
+  if (skill.installedSkill) {
+    const audit = skill.installedSkillAudit || null;
+    if (!audit || audit.status !== "ready" || audit.productionReady === false) {
+      return {
+        ready: false,
+        missing: ["installed_skill_production_audit"],
+      };
+    }
+  }
   if (integration.enabled === false) return { ready: false, missing: ["disabled"] };
   if (skill.profileReady?.(profile, data)) return { ready: true, missing };
+  if (normalizeSkillId(skill.id) === "web_research") {
+    const webState = webResearchProviderConfigState(skillExecutionConfig(data, skill.id));
+    return { ready: webState.configured, missing: webState.configured ? [] : webState.missing };
+  }
   if (skill.requiresConfig === false) return { ready: true, missing };
   if (skill.builtIn) {
     const modules = skill.localModules || [];
@@ -2797,10 +5478,22 @@ function skillProductionReadiness(skill = {}, data = {}) {
 function buildSkillCapabilityRegistry(data = {}) {
   const planId = data.accountControl?.subscription?.plan || data.hybrid?.subscription?.plan || process.env.APP_SUBSCRIPTION_PLAN || "pro";
   const entitlements = getPlanEntitlements(planId);
+  const installedAuditById = buildInstalledSkillAuditMap();
   return getSkillCapabilityCatalog().map((skill) => {
-    const readiness = skillProductionReadiness(skill, data);
+    const normalizedSkillId = normalizeSkillId(skill.id);
+    const installedSkill = isInstalledSkillCatalogItem(skill);
+    const installedSkillAudit = installedSkill ? installedAuditById.get(normalizedSkillId) || null : null;
+    const skillWithAudit = {
+      ...skill,
+      installedSkill,
+      installedSkillAudit,
+    };
+    const readiness = skillProductionReadiness(skillWithAudit, data);
     const profile = normalizeProfile(data.profile || {});
     const integration = getProfileIntegrationConfig(profile, skill.id);
+    const webResearchState = normalizedSkillId === "web_research"
+      ? webResearchProviderConfigState(skillExecutionConfig(data, skill.id))
+      : null;
     const enabled = integration.enabled !== false;
     const minPlan = entitlements.skillRequirements[skill.id] || "pro";
     const allowedByPlan = entitlements.allowedSkills.includes(skill.id);
@@ -2837,10 +5530,192 @@ function buildSkillCapabilityRegistry(data = {}) {
       sourceDir: skill.sourceDir || "",
       manifestPath: skill.manifestPath || "",
       isManifestSkill: Boolean(skill.isManifestSkill),
+      installedSkill,
+      installedSkillAuditStatus: installedSkillAudit?.status || (installedSkill ? "blocked" : ""),
+      installedSkillAuditProductionReady: installedSkill ? Boolean(installedSkillAudit?.productionReady) : undefined,
+      installedSkillAuditIssues: (installedSkillAudit?.issues || []).map((issue) => ({
+        code: issue.code,
+        message: issue.message,
+      })),
       riskLevel: skill.riskLevel || "",
       nextAction: readiness.ready ? "ready_to_use" : "connect_or_authorize",
+      ...(webResearchState ? {
+        searchProviderConfigured: webResearchState.configured,
+        searchProvider: webResearchState.provider,
+        urlFetchAvailable: true,
+      } : {}),
     };
   });
+}
+
+const BEST_EFFORT_SKILL_RISK_LEVELS = new Set([
+  "external_free_provider",
+  "best_effort",
+  "free_public_provider",
+]);
+
+const LOCAL_RUNTIME_PRODUCTION_SKILL_IDS = new Set([
+  "document_office",
+  "webapp_testing",
+  "remotion_video",
+  "better_auth_identity",
+]);
+
+function isBestEffortSkillCapability(capability = {}) {
+  const provider = String(capability.provider || "").toLowerCase();
+  const riskLevel = String(capability.riskLevel || "").toLowerCase();
+  return BEST_EFFORT_SKILL_RISK_LEVELS.has(riskLevel)
+    || provider.includes("free-dev")
+    || provider.includes("pollinations")
+    || provider.includes("ai horde");
+}
+
+function classifySkillProductionReadiness(capability = {}) {
+  if (
+    capability.installedSkill
+    && (capability.installedSkillAuditStatus !== "ready" || capability.installedSkillAuditProductionReady === false)
+  ) {
+    const firstIssue = (capability.installedSkillAuditIssues || [])[0];
+    return {
+      status: "installed_audit_blocked",
+      productionReady: false,
+      severity: "blocked",
+      reason: firstIssue?.message || "Installed skill has not passed production readiness audit.",
+      nextStep: firstIssue?.code
+        ? `Fix installed skill audit issue: ${firstIssue.code}.`
+        : "Complete lock file, install record, security review, smoke test, and rollback metadata before enabling this skill.",
+    };
+  }
+  const adapterModes = Array.isArray(capability.adapterModes) ? capability.adapterModes : [];
+  if (!adapterModes.includes("real")) {
+    return {
+      status: "mock_only",
+      productionReady: false,
+      severity: "blocker",
+      reason: "This capability has no real adapter. It can only be used for tests or demos.",
+      nextStep: "Add a real adapter or mark the capability as test-only.",
+    };
+  }
+  if (capability.enabled === false || capability.disabled) {
+    return {
+      status: "disabled",
+      productionReady: false,
+      severity: "blocked",
+      reason: "This capability is disabled.",
+      nextStep: "Enable it before CEO can use it in production.",
+    };
+  }
+  if (capability.id === "web_research") {
+    return {
+      status: capability.searchProviderConfigured ? "system_real_ready" : "needs_config",
+      productionReady: Boolean(capability.searchProviderConfigured),
+      severity: capability.searchProviderConfigured ? "ok" : "blocked",
+      reason: capability.searchProviderConfigured
+        ? `Server-owned web research is configured through ${capability.searchProvider || "a legal search provider"}.`
+        : "Web research needs a legal search provider before source discovery can be production-real.",
+      nextStep: capability.searchProviderConfigured
+        ? "Track search usage, citations, cost, and provider health."
+        : "Configure Tavily, Brave, Bing, or Serper on the server side.",
+    };
+  }
+  if (isBestEffortSkillCapability(capability)) {
+    return {
+      status: "best_effort",
+      productionReady: false,
+      severity: "warning",
+      reason: "This capability uses a free or best-effort provider and must not be sold as SLA-grade.",
+      nextStep: "Use a paid provider, private runtime, retry queue, health checks, and fallback before calling it commercial-grade.",
+    };
+  }
+  if (capability.allowedByPlan === false) {
+    return {
+      status: "plan_required",
+      productionReady: false,
+      severity: "blocked",
+      reason: `Current plan does not include ${capability.id}.`,
+      nextStep: `Upgrade to ${capability.minPlan || "the required plan"} or remove this capability from production plans.`,
+    };
+  }
+  if (capability.status !== "ready") {
+    return {
+      status: "needs_config",
+      productionReady: false,
+      severity: "blocked",
+      reason: "Required authorization, endpoint, module, or account configuration is missing.",
+      nextStep: `Complete: ${(capability.missingConfig || []).join(", ") || "authorization"}.`,
+    };
+  }
+  if (LOCAL_RUNTIME_PRODUCTION_SKILL_IDS.has(capability.id)) {
+    return {
+      status: "local_runtime_ready",
+      productionReady: true,
+      severity: "ok",
+      reason: "This capability runs through the local runtime and has a real adapter path.",
+      nextStep: "Keep it covered by regression tests and runtime health checks.",
+    };
+  }
+  return {
+    status: "external_ready",
+    productionReady: true,
+    severity: "ok",
+    reason: "Required configuration is present and the capability exposes a real adapter path.",
+    nextStep: "Run a real provider smoke test before customer rollout.",
+  };
+}
+
+function buildSkillProductionReadinessReport(data = {}) {
+  const generatedAt = new Date().toISOString();
+  const capabilities = buildSkillCapabilityRegistry(data).map((capability) => {
+    const readiness = classifySkillProductionReadiness(capability);
+    return {
+      id: capability.id,
+      name: capability.name,
+      provider: capability.provider,
+      category: capability.category,
+      owner: capability.owner,
+      status: capability.status,
+      enabled: capability.enabled,
+      minPlan: capability.minPlan,
+      currentPlan: capability.currentPlan,
+      allowedByPlan: capability.allowedByPlan,
+      adapterModes: capability.adapterModes,
+      missingConfig: capability.missingConfig || [],
+      riskLevel: capability.riskLevel || "",
+      productionStatus: readiness.status,
+      productionReady: readiness.productionReady,
+      severity: readiness.severity,
+      reason: readiness.reason,
+      nextStep: readiness.nextStep,
+    };
+  });
+  const countBy = (predicate) => capabilities.filter(predicate).length;
+  const summary = {
+    total: capabilities.length,
+    productionReady: countBy((item) => item.productionReady),
+    blocked: countBy((item) => ["blocker", "blocked"].includes(item.severity)),
+    bestEffort: countBy((item) => item.productionStatus === "best_effort"),
+    mockOnly: countBy((item) => item.productionStatus === "mock_only"),
+    installedAuditBlocked: countBy((item) => item.productionStatus === "installed_audit_blocked"),
+    needsConfig: countBy((item) => item.productionStatus === "needs_config"),
+    planRequired: countBy((item) => item.productionStatus === "plan_required"),
+    localRuntimeReady: countBy((item) => item.productionStatus === "local_runtime_ready"),
+    externalReady: countBy((item) => item.productionStatus === "external_ready"),
+    systemReady: countBy((item) => item.productionStatus === "system_real_ready"),
+  };
+  const status = summary.blocked ? "blocked" : summary.bestEffort ? "best_effort" : "ready";
+  return {
+    generatedAt,
+    status,
+    summary,
+    capabilities,
+    rules: [
+      "Mock adapters are never production-ready.",
+      "Free public providers are best-effort, not commercial SLA.",
+      "A ready registry status means callable; productionReady means sellable with the current configuration.",
+      "Installed skills must pass lock-file, install-record, security-review, smoke-test, and rollback audit before production use.",
+      "External real adapters still need provider-level smoke tests, cost tracking, retry policy, and audit logs before customer rollout.",
+    ],
+  };
 }
 
 function buildSkillCapabilitiesForModel(data = {}) {
@@ -2857,6 +5732,13 @@ function buildSkillCapabilitiesForModel(data = {}) {
     allowedByPlan: item.allowedByPlan,
     planStatus: item.planStatus,
     missingConfig: item.missingConfig,
+    searchProviderConfigured: item.searchProviderConfigured,
+    searchProvider: item.searchProvider,
+    urlFetchAvailable: item.urlFetchAvailable,
+    installedSkill: item.installedSkill,
+    installedSkillAuditStatus: item.installedSkillAuditStatus,
+    installedSkillAuditProductionReady: item.installedSkillAuditProductionReady,
+    installedSkillAuditIssues: item.installedSkillAuditIssues,
     capabilities: item.capabilities,
   }));
 }
@@ -2886,8 +5768,32 @@ function ownerSkillConfigLabel(value = "") {
 function compactSkillCapabilityForClient(item = {}) {
   const enabled = item.enabled !== false;
   const ready = enabled && item.status === "ready";
+  const readiness = classifySkillProductionReadiness(item);
   const ownerNextSteps = [...new Set((item.missingConfig || []).map(ownerSkillConfigLabel).filter(Boolean))].slice(0, 2);
   const allowedByPlan = item.allowedByPlan !== false;
+  const webSearchNeedsProvider = item.id === "web_research" && enabled && !item.searchProviderConfigured;
+  const productionLabels = {
+    external_ready: "生产可用",
+    local_runtime_ready: "本地可用",
+    system_real_ready: "系统内置",
+    needs_config: "需配置",
+    best_effort: "试验可用",
+    mock_only: "仅测试",
+    installed_audit_blocked: "安装未审计",
+    plan_required: "需升级",
+    disabled: "已停用",
+  };
+  const productionTones = {
+    external_ready: "ready",
+    local_runtime_ready: "ready",
+    system_real_ready: "ready",
+    needs_config: "blocked",
+    best_effort: "warning",
+    mock_only: "blocked",
+    installed_audit_blocked: "blocked",
+    plan_required: "blocked",
+    disabled: "muted",
+  };
   return {
     id: item.id,
     name: item.name,
@@ -2900,9 +5806,26 @@ function compactSkillCapabilityForClient(item = {}) {
     planStatus: item.planStatus || (allowedByPlan ? "included" : "upgrade_required"),
     status: !enabled ? "disabled" : !allowedByPlan ? "plan_required" : ready ? "ready" : "needs_config",
     configured: ready && allowedByPlan,
+    searchProviderConfigured: item.searchProviderConfigured,
+    searchProvider: item.searchProvider,
+    urlFetchAvailable: item.urlFetchAvailable,
     capabilities: (item.capabilities || []).slice(0, 4),
-    ownerStatusLabel: !enabled ? "Disabled" : ready ? "Connected" : "Needs authorization",
-    ownerNextStep: ready ? "CEO can call this capability directly." : `Next step: ${ownerNextSteps.join(" / ") || "complete authorization"}`,
+    productionStatus: readiness.status,
+    productionReady: readiness.productionReady,
+    productionSeverity: readiness.severity,
+    productionStatusLabel: productionLabels[readiness.status] || "待确认",
+    productionTone: productionTones[readiness.status] || "warning",
+    productionReason: readiness.reason,
+    productionNextStep: readiness.nextStep,
+    installedSkill: Boolean(item.installedSkill),
+    installedSkillAuditStatus: item.installedSkillAuditStatus || "",
+    installedSkillAuditProductionReady: item.installedSkillAuditProductionReady,
+    ownerStatusLabel: !enabled ? "Disabled" : ready ? "Connected" : webSearchNeedsProvider ? "Search provider needed" : "Needs authorization",
+    ownerNextStep: ready
+      ? "CEO can call this capability directly."
+      : webSearchNeedsProvider
+        ? "Next step: connect Brave, Bing, Tavily, or Serper for real web search. Direct URL reading remains available."
+        : `Next step: ${ownerNextSteps.join(" / ") || "complete authorization"}`,
     ownerVisibleSummary: skillOwnerSummaryForClient(item),
   };
 }
@@ -2914,6 +5837,7 @@ function skillOwnerSummaryForClient(item = {}) {
     document_office: "澶勭悊 PDF銆乄ord銆丒xcel銆丳PT銆佺鍚嶃€佹按鍗板拰鎬荤粨銆?",
     azure_document_intelligence: "瑙ｆ瀽澶嶆潅鏂囨。銆佹壂鎻忎欢銆佽〃鏍煎拰寮曠敤鏉ユ簮銆?",
     firecrawl_web_access: "閲囬泦缃戦〉鍐呭骞剁洃鎺у叕寮€椤甸潰鍙樺寲銆?",
+    web_research: "通过合法搜索提供商检索公开网页，也可以读取你提供的公开 URL。",
     webapp_testing: "鑷姩鎵撳紑椤甸潰锛屽畬鎴愬皬绋嬪簭鍜岀綉椤甸獙鏀躲€?",
     cloudflare_runtime: "鐢熸垚鍏綉鍙戝竷鍜岄暱鏈熷畾鏃惰繍琛屾柟妗堛€?",
     courier_notifications: "鎶婃姤鍛婇€氳繃閭欢銆佺煭淇℃垨鏈哄櫒浜哄彂缁欒礋璐ｄ汉銆?",
@@ -2925,13 +5849,30 @@ function skillOwnerSummaryForClient(item = {}) {
   return summaries[item.id] || (item.capabilities || []).slice(0, 2).join(" / ") || "CEO 鍙皟鐢ㄧ殑浼佷笟鑳藉姏銆?";
 }
 
+const CLIENT_HIDDEN_SYSTEM_SKILL_IDS = new Set([
+  "web_research",
+]);
+
+function isClientVisibleSkillCapability(item = {}) {
+  return !CLIENT_HIDDEN_SYSTEM_SKILL_IDS.has(normalizeSkillId(item.id));
+}
+
 function buildSkillCapabilitiesForClient(data = {}) {
-  return buildSkillCapabilityRegistry(data).map(compactSkillCapabilityForClient);
+  return buildSkillCapabilityRegistry(data)
+    .filter(isClientVisibleSkillCapability)
+    .map(compactSkillCapabilityForClient);
 }
 
 function getSkillCapabilityById(data = {}, skillId = "") {
   const normalizedId = normalizeSkillId(skillId);
   return buildSkillCapabilityRegistry(data).find((item) => item.id === normalizedId) || null;
+}
+
+function resolveCapabilitySourceResearchMode(data = {}, payload = {}) {
+  const requested = String(payload.researchMode || payload.sourceMode || payload.mode || "").trim().toLowerCase();
+  if (requested === "mock" || requested === "real") return requested;
+  const webResearch = getSkillCapabilityById(data, "web_research");
+  return webResearch && webResearch.status === "ready" && webResearch.searchProviderConfigured ? "real" : "blocked";
 }
 
 function skillIdFromConfigKey(configKey = "") {
@@ -3018,6 +5959,10 @@ function skillIdsFromMissionPlan(plan = {}) {
     || ["web_app", "miniapp", "灏忕▼搴?", "缃戦〉搴旂敤"].includes(normalizeSkillId(deliverable.outputFormat || ""))
   ));
   if (hasQaTask && hasWebAppDeliverable) ids.add("webapp_testing");
+  if (isGitHubPublicResearchRequest({ missionPlan: plan })) {
+    ids.add("web_research");
+    ids.delete("firecrawl_web_access");
+  }
   return [...ids].filter(Boolean);
 }
 
@@ -3062,6 +6007,7 @@ function buildBlockedRealSkillPreflightOutput(capability = {}) {
   const isLocalRuntime = preflightType === "local_runtime";
   return {
     adapterMode: "real",
+    code: "REAL_ADAPTER_CONFIG_REQUIRED",
     provider: capability.provider,
     preflightType,
     verifiedScope: "missing_configuration",
@@ -3100,6 +6046,41 @@ async function testSkillCapability(data = {}, skillId = "", options = {}) {
       message: `${capability.name} mock adapter is available.`,
       capabilities: capability.capabilities,
     };
+  } else if (capability.id === "web_research") {
+    try {
+      const config = skillExecutionConfig(data, capability.id);
+      const output = await executeWebResearchCapability({
+        action: "search",
+        query: options.query || "lamboo AI agent workbench",
+        limit: Number(options.limit || 1),
+        timeoutMs: Number(options.timeoutMs || 12000),
+      }, config);
+      run.status = "completed";
+      run.output = {
+        adapterMode: "real",
+        preflightType: "provider_smoke_test",
+        connectionVerified: true,
+        externalProviderContacted: true,
+        safeToExecute: true,
+        provider: output.research?.provider || capability.provider,
+        message: "Web research provider returned a real search response.",
+        research: {
+          provider: output.research?.provider,
+          sourceCount: output.research?.sources?.length || 0,
+          citations: (output.research?.citations || []).slice(0, 3),
+        },
+      };
+    } catch (error) {
+      run.status = "blocked";
+      run.error = error.message || "Web research provider smoke test failed.";
+      run.output = error.output || {
+        adapterMode: "real",
+        code: error.code || "REAL_ADAPTER_BLOCKED",
+        provider: capability.provider,
+        connectionVerified: false,
+        externalProviderContacted: false,
+      };
+    }
   } else if (capability.status === "ready") {
     run.status = "completed";
     run.output = buildRealSkillPreflightOutput(capability, options);
@@ -3393,6 +6374,7 @@ function skillEnvConfig(skillId = "") {
       return { apiKey: env.FIRECRAWL_API_KEY || "" };
     case "web_research":
       return {
+        provider: env.WEB_RESEARCH_PROVIDER || "",
         braveApiKey: env.BRAVE_SEARCH_API_KEY || "",
         bingApiKey: env.BING_SEARCH_API_KEY || "",
         tavilyApiKey: env.TAVILY_API_KEY || "",
@@ -3430,6 +6412,47 @@ function skillExecutionConfig(data = {}, skillId = "") {
     delegatedUser: integration.delegatedUser || env.delegatedUser || "",
     accountId: integration.accountId || integration.projectId || env.accountId || "",
     orgId: integration.orgId || env.orgId || "",
+  };
+}
+
+function webResearchProviderConfigState(config = {}) {
+  const requested = normalizeSkillId(config.provider || "");
+  const genericApiKey = String(config.apiKey || config.searchKey || "").trim();
+  const providerKey = (name) => {
+    const direct = String(config[`${name}ApiKey`] || "").trim();
+    if (direct) return direct;
+    if (requested === name && genericApiKey) return genericApiKey;
+    return "";
+  };
+  const candidates = [
+    ["brave", providerKey("brave")],
+    ["bing", providerKey("bing")],
+    ["tavily", providerKey("tavily")],
+    ["serper", providerKey("serper")],
+  ];
+  if (requested) {
+    const found = candidates.find(([name]) => name === requested);
+    if (!found) {
+      return {
+        configured: false,
+        provider: requested,
+        missing: ["one_of_provider:brave|bing|tavily|serper"],
+      };
+    }
+    return {
+      configured: Boolean(found[1]),
+      provider: found[0],
+      missing: found[1] ? [] : [`${found[0].toUpperCase()}_SEARCH_API_KEY`],
+    };
+  }
+  const available = candidates.find(([, apiKey]) => apiKey);
+  if (available) {
+    return { configured: true, provider: available[0], missing: [] };
+  }
+  return {
+    configured: false,
+    provider: "",
+    missing: ["one_of:BRAVE_SEARCH_API_KEY|BING_SEARCH_API_KEY|TAVILY_API_KEY|SERPER_API_KEY"],
   };
 }
 
@@ -5087,6 +8110,16 @@ function escapeXmlText(value = "") {
     .replace(/"/g, "&quot;");
 }
 
+function bufferHasPngSignature(buffer) {
+  return Buffer.isBuffer(buffer)
+    && buffer.length >= 8
+    && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+}
+
+function normalizeImageContentType(value = "") {
+  return String(value || "").split(";")[0].trim().toLowerCase();
+}
+
 function buildLocalSvgVisualAsset(input = {}, artifactDir = "") {
   const prompt = String(input.prompt || input.description || input.title || firstDeliverable(input).title || "Visual asset").trim();
   const title = escapeXmlText(prompt.slice(0, 90));
@@ -5146,6 +8179,38 @@ function writeImageGenerationDeliverableManifest(artifactDir = "", image = {}, i
   };
 }
 
+function buildImageGenerationUsageAudit(image = {}) {
+  const provider = String(image.provider || "image_generation").trim() || "image_generation";
+  const bytes = Number(image.bytes || 0);
+  return {
+    type: "image_generation",
+    provider,
+    format: normalizeSkillId(image.format || "image"),
+    generatedFiles: image.artifactPath ? 1 : 0,
+    bytes: Number.isFinite(bytes) ? bytes : 0,
+    width: Number.isFinite(Number(image.width)) ? Number(image.width) : null,
+    height: Number.isFinite(Number(image.height)) ? Number(image.height) : null,
+    estimatedProviderCostCny: 0,
+    billableUnit: provider === "pollinations" ? "best_effort_public_provider" : "local_runtime",
+  };
+}
+
+function buildImageGenerationProviderHealth(image = {}) {
+  const provider = String(image.provider || "image_generation").trim() || "image_generation";
+  const isBestEffort = provider === "pollinations";
+  return {
+    provider,
+    status: isBestEffort ? "best_effort" : "local_ready",
+    checkedAt: now(),
+    commercialSla: false,
+    slaLabel: isBestEffort ? "Free public provider, no commercial SLA" : "Local deterministic renderer",
+    outputVerified: Boolean(image.artifactPath && image.bytes),
+    caveat: isBestEffort
+      ? "Use a paid provider or self-hosted ComfyUI for production SLA."
+      : "Local SVG generation is deterministic but not photorealistic image generation.",
+  };
+}
+
 async function executeImageGenerationCapability(input = {}) {
   const runId = id("image_generation");
   const artifactDir = path.join(DATA_DIR, "skill-artifacts", "image-generation", runId);
@@ -5158,6 +8223,7 @@ async function executeImageGenerationCapability(input = {}) {
     const image = {
       prompt,
       format: "svg",
+      provider: "local_svg",
       width: svgAsset.width,
       height: svgAsset.height,
       artifactPath: svgAsset.filePath,
@@ -5165,11 +8231,27 @@ async function executeImageGenerationCapability(input = {}) {
       status: "generated",
     };
     const deliverableManifest = writeImageGenerationDeliverableManifest(artifactDir, image, input);
+    const usage = buildImageGenerationUsageAudit(image);
+    const providerHealth = buildImageGenerationProviderHealth(image);
     return {
       result: "image_generated",
       ownerVisibleSummary: "SVG visual asset was generated locally.",
       image,
       deliverableManifest,
+      usage,
+      billing: {
+        provider: usage.provider,
+        actualCostCny: 0,
+        estimatedProviderCostCny: usage.estimatedProviderCostCny,
+        billableUnit: usage.billableUnit,
+        source: "skill:image_generation",
+      },
+      providerHealth,
+      providerPolicy: {
+        commercialSla: providerHealth.commercialSla,
+        status: providerHealth.status,
+        caveat: providerHealth.caveat,
+      },
     };
   }
   const width = Math.max(256, Math.min(2048, Number(input.width || 1024)));
@@ -5184,11 +8266,20 @@ async function executeImageGenerationCapability(input = {}) {
     }
     const buffer = Buffer.from(await response.arrayBuffer());
     if (!buffer.length) throw createSkillAdapterError("Image provider returned an empty file.", "REAL_ADAPTER_EMPTY_OUTPUT");
+    const contentType = normalizeImageContentType(response.headers.get("content-type") || "");
+    if (contentType && !contentType.startsWith("image/")) {
+      throw createSkillAdapterError("Image provider did not return an image response.", "REAL_ADAPTER_INVALID_OUTPUT", { contentType });
+    }
+    if (!bufferHasPngSignature(buffer)) {
+      throw createSkillAdapterError("Image provider returned bytes that are not a valid PNG file.", "REAL_ADAPTER_INVALID_OUTPUT", { contentType: contentType || "unknown" });
+    }
     const filePath = path.join(artifactDir, "generated-visual.png");
     fs.writeFileSync(filePath, buffer);
     const image = {
       prompt,
       format: "png",
+      provider: "pollinations",
+      contentType: contentType || "image/png",
       width,
       height,
       artifactPath: filePath,
@@ -5196,11 +8287,27 @@ async function executeImageGenerationCapability(input = {}) {
       status: "generated",
     };
     const deliverableManifest = writeImageGenerationDeliverableManifest(artifactDir, image, input);
+    const usage = buildImageGenerationUsageAudit(image);
+    const providerHealth = buildImageGenerationProviderHealth(image);
     return {
       result: "image_generated",
       ownerVisibleSummary: "PNG visual asset was generated through the image-generation adapter.",
       image,
       deliverableManifest,
+      usage,
+      billing: {
+        provider: usage.provider,
+        actualCostCny: 0,
+        estimatedProviderCostCny: usage.estimatedProviderCostCny,
+        billableUnit: usage.billableUnit,
+        source: "skill:image_generation",
+      },
+      providerHealth,
+      providerPolicy: {
+        commercialSla: providerHealth.commercialSla,
+        status: providerHealth.status,
+        caveat: providerHealth.caveat,
+      },
     };
   } finally {
     clearTimeout(timeout);
@@ -5234,7 +8341,7 @@ function stripHtmlToSearchText(html = "") {
 }
 
 function extractHtmlTitle(html = "") {
-  const match = String(html || "").match(/<title[^>]*>([\s\S]*?")<\/title>/i);
+  const match = String(html || "").match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   return match ? decodeHtmlEntities(match[1]).replace(/\s+/g, " ").trim() : "";
 }
 
@@ -5283,11 +8390,18 @@ function normalizeWebSearchResults(provider = "", response = {}, limit = 5) {
 
 function resolveWebSearchProvider(config = {}, input = {}) {
   const requested = normalizeSkillId(input.provider || input.searchProvider || config.provider || "");
+  const effectiveConfig = { ...config, provider: requested || config.provider || "" };
+  const genericApiKey = String(effectiveConfig.apiKey || effectiveConfig.searchKey || "").trim();
+  const providerKey = (name) => String(
+    effectiveConfig[`${name}ApiKey`]
+      || (normalizeSkillId(effectiveConfig.provider) === name ? genericApiKey : "")
+      || "",
+  ).trim();
   const candidates = [
-    ["brave", config.braveApiKey],
-    ["bing", config.bingApiKey],
-    ["tavily", config.tavilyApiKey],
-    ["serper", config.serperApiKey],
+    ["brave", providerKey("brave")],
+    ["bing", providerKey("bing")],
+    ["tavily", providerKey("tavily")],
+    ["serper", providerKey("serper")],
   ];
   if (requested) {
     const found = candidates.find(([name]) => name === requested);
@@ -5307,6 +8421,140 @@ function resolveWebSearchProvider(config = {}, input = {}) {
   );
 }
 
+function isWebResearchUrlOnlyInput(input = {}) {
+  const urls = [
+    ...normalizeList(input.urls || []),
+    input.url || input.targetUrl || firstDeliverable(input).url || "",
+  ].filter(Boolean);
+  const query = String(input.query || input.search || firstDeliverable(input).query || "").trim();
+  const action = String(input.action || input.researchAction || firstDeliverable(input).action || "").toLowerCase();
+  return urls.length > 0 && !query && !["search", "web_search", "research"].includes(action);
+}
+
+function isGitHubPublicResearchRequest(input = {}) {
+  const plan = input.missionPlan || input.plan || {};
+  const deliverables = Array.isArray(plan.deliverables) ? plan.deliverables : [];
+  const text = [
+    input.query,
+    input.search,
+    input.prompt,
+    input.currentRequest,
+    input.missionTitle,
+    plan.missionTitle,
+    plan.understanding,
+    plan.ceoReply,
+    ...deliverables.flatMap((item) => [item.title, item.ownerVisibleResult, item.query, item.url]),
+  ].filter(Boolean).join(" ");
+  return /github/i.test(text)
+    && /skill|agent|repo|repository|trending|popular|ranking|rank|search|research|热门|排行|榜单|仓库|技能|清单/i.test(text);
+}
+
+function githubPublicSearchQuery(input = {}) {
+  const explicit = String(input.githubQuery || "").trim();
+  if (explicit) return explicit;
+  const clock = buildRuntimeClockContext(input.now || new Date(), APP_TIME_ZONE);
+  const text = [input.query, input.search, input.prompt, input.currentRequest].filter(Boolean).join(" ");
+  if (/skill|agent|技能/i.test(text)) {
+    return `skill in:name,description,readme pushed:>=${clock.isoDate}`;
+  }
+  return `github in:name,description,readme pushed:>=${clock.isoDate}`;
+}
+
+async function runGitHubPublicRepositorySearch(input = {}, config = {}) {
+  const limit = Math.max(1, Math.min(10, Number(input.limit || firstDeliverable(input).limit || firstDeliverable(input).outputLimit || 10)));
+  const query = githubPublicSearchQuery(input);
+  const params = new URLSearchParams({
+    q: query,
+    sort: "stars",
+    order: "desc",
+    per_page: String(limit),
+  });
+  const token = String(config.githubToken || process.env.GITHUB_TOKEN || "").trim();
+  const headers = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "lamboo-web-research/0.1",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetchJsonWithTimeout(`https://api.github.com/search/repositories?${params.toString()}`, {
+    headers,
+  }, Number(input.timeoutMs || 20000));
+  const items = Array.isArray(response?.items) ? response.items : [];
+  const sources = items.slice(0, limit).map((item, index) => ({
+    title: item.full_name || item.name || `GitHub repository ${index + 1}`,
+    url: item.html_url || "",
+    snippet: [
+      item.description || "Public GitHub repository",
+      `Stars: ${Number(item.stargazers_count || 0).toLocaleString("en-US")}`,
+      item.language ? `Language: ${item.language}` : "",
+      item.updated_at ? `Updated: ${item.updated_at}` : "",
+    ].filter(Boolean).join(" | "),
+    sourceType: "github_repo",
+    rank: index + 1,
+    stars: Number(item.stargazers_count || 0),
+    updatedAt: item.updated_at || "",
+    owner: item.owner?.login || "",
+  })).filter((item) => item.url);
+  if (!sources.length) {
+    throw createSkillAdapterError(
+      "GitHub public search returned no matching repositories.",
+      "GITHUB_PUBLIC_SEARCH_EMPTY",
+      { provider: "github_public_api", query },
+    );
+  }
+  return {
+    provider: "github_public_api",
+    query,
+    sources,
+    rawResultCount: Number(response?.total_count || sources.length),
+    rankingMethod: "GitHub repository search sorted by total stars among repositories updated today; this is a reproducible fallback, not GitHub's official daily star-growth ranking.",
+  };
+}
+
+function webResearchProviderUnitCostCny(provider = "") {
+  const normalized = normalizeSkillId(provider);
+  const unitCost = {
+    tavily: 0.004,
+    brave: 0.003,
+    bing: 0.005,
+    serper: 0.004,
+    url_fetch: 0,
+  };
+  return Number(unitCost[normalized] || 0);
+}
+
+function buildWebResearchUsageAudit({ provider = "", search = null, pages = [], sources = [] } = {}) {
+  const normalizedProvider = normalizeSkillId(provider || search?.provider || "url_fetch") || "url_fetch";
+  const searchRequests = search ? 1 : 0;
+  const urlFetches = Array.isArray(pages) ? pages.length : 0;
+  const sourceCount = Array.isArray(sources) ? sources.length : 0;
+  const citationCount = Array.isArray(sources) ? sources.filter((item) => item?.url).length : 0;
+  const estimatedProviderCostCny = Number((searchRequests * webResearchProviderUnitCostCny(normalizedProvider)).toFixed(6));
+  return {
+    type: "web_research",
+    provider: normalizedProvider,
+    searchRequests,
+    urlFetches,
+    sourceCount,
+    citationCount,
+    totalTokens: 0,
+    estimatedProviderCostCny,
+  };
+}
+
+function buildWebResearchProviderHealth({ provider = "", search = null, pages = [], sources = [] } = {}) {
+  const normalizedProvider = normalizeSkillId(provider || search?.provider || "url_fetch") || "url_fetch";
+  const sourceCount = Array.isArray(sources) ? sources.length : 0;
+  return {
+    provider: normalizedProvider,
+    status: sourceCount > 0 ? "healthy" : "degraded",
+    checkedAt: now(),
+    searchAvailable: Boolean(search),
+    urlFetchAvailable: Array.isArray(pages) && pages.length > 0,
+    sourceCount,
+  };
+}
+
 async function runConfiguredWebSearch(config = {}, input = {}) {
   const query = requireSkillInput(input.query || input.search || firstDeliverable(input).query, "Web search needs a query.");
   const limit = Math.max(1, Math.min(10, Number(input.limit || firstDeliverable(input).limit || 5)));
@@ -5314,12 +8562,12 @@ async function runConfiguredWebSearch(config = {}, input = {}) {
   let response = null;
   if (provider === "brave") {
     const params = new URLSearchParams({ q: query, count: String(limit) });
-    response = await fetchJsonWithTimeout(`https://api.search.brave.com/res/v1/web/search?"${params.toString()}`, {
+    response = await fetchJsonWithTimeout(`https://api.search.brave.com/res/v1/web/search?${params.toString()}`, {
       headers: { Accept: "application/json", "X-Subscription-Token": apiKey },
     }, Number(input.timeoutMs || 20000));
   } else if (provider === "bing") {
     const params = new URLSearchParams({ q: query, count: String(limit) });
-    response = await fetchJsonWithTimeout(`https://api.bing.microsoft.com/v7.0/search?"${params.toString()}`, {
+    response = await fetchJsonWithTimeout(`https://api.bing.microsoft.com/v7.0/search?${params.toString()}`, {
       headers: { "Ocp-Apim-Subscription-Key": apiKey },
     }, Number(input.timeoutMs || 20000));
   } else if (provider === "tavily") {
@@ -5380,7 +8628,16 @@ async function executeWebResearchCapability(input = {}, config = {}) {
     pages.push(await fetchResearchPage(url, input));
   }
   const shouldSearch = Boolean(query || ["search", "web_search", "research"].includes(action));
-  const search = shouldSearch ? await runConfiguredWebSearch(config, input) : null;
+  let search = null;
+  if (shouldSearch) {
+    try {
+      search = await runConfiguredWebSearch(config, input);
+    } catch (error) {
+      if (!isGitHubPublicResearchRequest(input)) throw error;
+      search = await runGitHubPublicRepositorySearch(input, config);
+      search.fallbackReason = error.code || error.message || "configured_search_provider_unavailable";
+    }
+  }
   const sources = [
     ...(search?.sources || []),
     ...pages.map((page) => ({ title: page.title, url: page.url, snippet: page.textPreview.slice(0, 240) })),
@@ -5388,11 +8645,22 @@ async function executeWebResearchCapability(input = {}, config = {}) {
   if (!sources.length) {
     throw createSkillAdapterError("Web research needs either a query or at least one URL.", "REAL_ADAPTER_INPUT_REQUIRED");
   }
+  const usage = buildWebResearchUsageAudit({ provider: search?.provider || "url_fetch", search, pages, sources });
+  const providerHealth = buildWebResearchProviderHealth({ provider: usage.provider, search, pages, sources });
   return {
     result: search ? "web_research_completed" : "url_fetch_completed",
     ownerVisibleSummary: search
       ? "Web research completed with traceable source citations."
       : "Provided URLs were fetched and converted into readable text previews.",
+    usage,
+    billing: {
+      provider: usage.provider,
+      actualCostCny: usage.estimatedProviderCostCny,
+      estimatedProviderCostCny: usage.estimatedProviderCostCny,
+      billableUnit: "provider_request",
+      source: "provider_usage_estimate",
+    },
+    providerHealth,
     research: {
       planId: researchPlan.id,
       query: search?.query || "",
@@ -5402,6 +8670,8 @@ async function executeWebResearchCapability(input = {}, config = {}) {
       pages,
       citations: sources.map((item) => item.url).filter(Boolean),
       status: "completed",
+      usage,
+      providerHealth,
     },
     researchPlan,
   };
@@ -5947,7 +9217,11 @@ async function executeSkillCapability(data = {}, skillId = "", input = {}, optio
   if (mode === "mock") {
     run.status = "completed";
     run.output = buildMockSkillExecutionOutput(capability, input || {});
-  } else if (capability.status !== "ready") {
+  } else if (
+    capability.status !== "ready"
+    && !(capability.id === "web_research" && isWebResearchUrlOnlyInput(input || {}))
+    && !(capability.id === "web_research" && isGitHubPublicResearchRequest(input || {}))
+  ) {
     run.status = "blocked";
     run.error = `Missing configuration: ${capability.missingConfig.join(", ") || "authorization"}`;
     run.output = {
@@ -6020,7 +9294,11 @@ function validateSkillCapability(data = {}, skillId = "", options = {}) {
   }
   const mode = String(options.mode || "real").toLowerCase() === "mock" ? "mock" : "real";
   const issues = [];
-  if (mode === "real" && capability.status !== "ready") {
+  if (
+    mode === "real"
+    && capability.status !== "ready"
+    && !(capability.id === "web_research" && isGitHubPublicResearchRequest(options.input || options))
+  ) {
     issues.push({
       code: "SKILL_CAPABILITY_NOT_READY",
       severity: "blocking",
@@ -6082,6 +9360,56 @@ function executeCapabilityAcquisition(data = {}, payload = {}) {
   };
 }
 
+function buildOriginalMissionResumePlan({
+  missionPlan = {},
+  gap = {},
+  acquisition = {},
+  postGap = {},
+} = {}) {
+  const postMissing = (Array.isArray(postGap.missing) ? postGap.missing : normalizeList(postGap.missing))
+    .map(normalizeSkillId)
+    .filter(Boolean);
+  const rawPostBlocked = Array.isArray(postGap.blocked) ? postGap.blocked : normalizeList(postGap.blocked);
+  const postBlocked = rawPostBlocked.map((item) => {
+    if (typeof item === "string") return { requested: normalizeSkillId(item), reason: "Capability remains blocked." };
+    return {
+      requested: normalizeSkillId(item?.requested || item?.skillId || item?.capability || ""),
+      skillId: normalizeSkillId(item?.skillId || ""),
+      reason: item?.reason || item?.message || item?.code || "Capability remains blocked.",
+    };
+  }).filter((item) => item.requested || item.skillId || item.reason);
+  const rawInstalled = Array.isArray(acquisition.installed) ? acquisition.installed : normalizeList(acquisition.installed);
+  const installedCapabilities = rawInstalled
+    .map((item) => normalizeSkillId(item?.capability || item?.skillId || item))
+    .filter(Boolean);
+  const ready = postGap.status === "ready" && postMissing.length === 0 && postBlocked.length === 0;
+  const missionPlanId = missionPlan.id || missionPlan.missionId || "";
+  return {
+    status: ready ? "ready_to_resume" : "blocked",
+    shouldResumeOriginalMission: ready,
+    strategy: "reexecute_original_mission_plan_after_capability_acquisition",
+    nextAction: ready ? "executor_continue_original_mission" : "resolve_remaining_capability_gap",
+    missionPlanId,
+    missionTitle: missionPlan.missionTitle || missionPlan.title || "",
+    missionType: missionPlan.missionType || missionPlan.type || "",
+    relationToPrevious: missionPlan.relationToPrevious || missionPlan.previousMissionId || "",
+    requiredCapabilities: skillIdsFromMissionPlan(missionPlan),
+    installedCapabilities,
+    remainingMissingCapabilities: postMissing,
+    remainingBlockedCapabilities: postBlocked,
+    reason: ready
+      ? "Capability gap is closed and the executor can continue the original mission plan."
+      : "Capability gap still has missing or blocked items; original mission must not be marked complete.",
+    safeguards: {
+      noBusinessSpecificHandlers: true,
+      resumeOnlyAfterPostGapReady: true,
+      qaSmokeTestRequired: true,
+      deliverableManifestRequired: true,
+    },
+    checkedAt: now(),
+  };
+}
+
 function resolveSkillRuntimeRoot(payload = {}) {
   const requested = payload.rootDir ? path.resolve(String(payload.rootDir)) : path.resolve(INSTALLED_SKILLS_DIR);
   const installedRoot = path.resolve(INSTALLED_SKILLS_DIR);
@@ -6125,7 +9453,7 @@ async function executeCapabilityAcquisitionLifecycle(data = {}, payload = {}) {
     input: {
       missingCapabilities,
       mode: payload.mode || "local_scaffold",
-      researchMode: payload.researchMode || payload.sourceMode || "mock",
+      researchMode: payload.researchMode || payload.sourceMode || "auto",
       relationToPrevious: missionPlan.id || missionPlan.missionId || "",
     },
   });
@@ -6146,22 +9474,46 @@ async function executeCapabilityAcquisitionLifecycle(data = {}, payload = {}) {
       missionPlan,
       missingCapabilities,
     });
-    acquisition = executeRuntimeCapabilityAcquisition({
-      rootDir,
-      missionPlan,
-      missingCapabilities,
-      registry,
-      mode: payload.mode || "local_scaffold",
-      allowExternalInstall: Boolean(payload.allowExternalInstall),
-      overwrite: Boolean(payload.overwrite),
-      sourceCandidates: payload.sourceCandidates || payload.candidates || {},
-      approvals: payload.approvals || payload.approval || {},
-      manifests: payload.manifests || payload.manifest || {},
-      installedBy: payload.installedBy || "Code Agent",
-    });
-    installedCatalog = buildCatalogFromManifests({ rootDir });
-    postGap = buildCapabilityGapReport(gapPlan, [...registry, ...installedCatalog]);
+    if (sourceResolution.toolRun?.status === "blocked" && payload.requireSourceDiscovery !== false) {
+      acquisition = {
+        status: "blocked",
+        code: "CAPABILITY_SOURCE_DISCOVERY_BLOCKED",
+        startedAt: now(),
+        completedAt: now(),
+        installed: [],
+        blocked: missingCapabilities.map((capability) => ({
+          capability,
+          code: sourceResolution.toolRun?.output?.code || "WEB_RESEARCH_PROVIDER_REQUIRED_FOR_SOURCE_DISCOVERY",
+          reason: sourceResolution.toolRun?.error || "Capability source discovery is blocked.",
+        })),
+        registrySizeBefore: Array.isArray(registry) ? registry.length : 0,
+      };
+      postGap = gap;
+    } else {
+      acquisition = executeRuntimeCapabilityAcquisition({
+        rootDir,
+        missionPlan,
+        missingCapabilities,
+        registry,
+        mode: payload.mode || "local_scaffold",
+        allowExternalInstall: Boolean(payload.allowExternalInstall),
+        overwrite: Boolean(payload.overwrite),
+        sourceCandidates: payload.sourceCandidates || payload.candidates || {},
+        approvals: payload.approvals || payload.approval || {},
+        manifests: payload.manifests || payload.manifest || {},
+        installedBy: payload.installedBy || "Code Agent",
+      });
+      installedCatalog = buildCatalogFromManifests({ rootDir });
+      postGap = buildCapabilityGapReport(gapPlan, [...registry, ...installedCatalog]);
+    }
   }
+
+  const originalMissionResume = buildOriginalMissionResumePlan({
+    missionPlan,
+    gap,
+    acquisition,
+    postGap,
+  });
 
   const lifecycle = {
     status: postGap.status === "ready" ? "completed" : missingCapabilities.length ? "blocked" : "completed",
@@ -6180,14 +9532,57 @@ async function executeCapabilityAcquisitionLifecycle(data = {}, payload = {}) {
       capabilities: item.capabilities || [],
     })),
     postGap,
+    originalMissionResume,
     policy: {
       noBusinessSpecificHandlers: true,
       externalInstallRequiresApproval: true,
       sourcePinningRequired: true,
       qaSmokeTestRequired: true,
-      retryOriginalMissionWhenReady: postGap.status === "ready",
+      retryOriginalMissionWhenReady: originalMissionResume.shouldResumeOriginalMission,
     },
   };
+
+  let resolutionReport = null;
+  let resolutionReportPath = "";
+  try {
+    const report = buildCapabilityResolutionReport({
+      missionPlan,
+      gap,
+      acquisitionPlan,
+      sourceResolution,
+      acquisition,
+      postGap,
+      rootDir,
+      originalMissionResume,
+    });
+    const written = writeCapabilityResolutionReport({ rootDir, report });
+    resolutionReport = written.report;
+    resolutionReportPath = written.reportPath;
+    lifecycle.resolutionReport = {
+      id: resolutionReport.id,
+      status: lifecycle.status,
+      generatedAt: resolutionReport.generatedAt,
+      path: resolutionReportPath,
+      missingCapabilities: resolutionReport.acquisitionPlan?.missingCapabilities || [],
+      installed: (resolutionReport.acquisition?.installed || []).map((item) => ({
+        capability: item.capability,
+        skillId: item.skillId,
+        status: item.status,
+        manifestPath: item.manifestPath,
+      })),
+      blocked: resolutionReport.acquisition?.blocked || [],
+      postGap: resolutionReport.postGap,
+      originalMissionResume: resolutionReport.originalMissionResume,
+      policy: resolutionReport.policy,
+    };
+    lifecycle.resolutionReportPath = resolutionReportPath;
+  } catch (error) {
+    lifecycle.resolutionReport = {
+      status: "write_failed",
+      code: error.code || "CAPABILITY_RESOLUTION_REPORT_WRITE_FAILED",
+      message: error.message || "Failed to write capability resolution report.",
+    };
+  }
 
   run.status = lifecycle.status === "completed" ? "completed" : "blocked";
   run.output = lifecycle;
@@ -6209,6 +9604,8 @@ async function executeCapabilityAcquisitionLifecycle(data = {}, payload = {}) {
     sourceResolution,
     acquisition,
     postGap,
+    resolutionReport,
+    resolutionReportPath,
     toolRun: run,
     skills: buildSkillCapabilitiesForClient(data),
   };
@@ -6218,21 +9615,83 @@ function listSkillInstallApprovals(data = {}) {
   return Array.isArray(data.skillInstallApprovals) ? data.skillInstallApprovals : [];
 }
 
+function sanitizeSkillInstallApprovalForClient(approval = {}) {
+  const candidate = approval.candidate && typeof approval.candidate === "object" ? approval.candidate : {};
+  return {
+    id: String(approval.id || ""),
+    status: String(approval.status || "pending"),
+    requestedAt: approval.requestedAt || "",
+    requestedBy: approval.requestedBy || "",
+    approvedAt: approval.approvedAt || "",
+    approvedBy: approval.approvedBy || "",
+    realInstallApproved: Boolean(approval.realInstallApproved),
+    realInstallApprovedAt: approval.realInstallApprovedAt || "",
+    realInstallApprovedBy: approval.realInstallApprovedBy || "",
+    rejectedAt: approval.rejectedAt || "",
+    rejectedBy: approval.rejectedBy || "",
+    capability: normalizeSkillId(approval.capability || candidate.capability || ""),
+    policyMode: normalizeSkillRuntimeApprovalMode(approval.policyMode || ""),
+    autoApproved: Boolean(approval.autoApproved),
+    missing: Array.isArray(approval.missing) ? approval.missing.map(String) : [],
+    requirements: approval.requirements && typeof approval.requirements === "object" ? {
+      approvalRequired: Boolean(approval.requirements.approvalRequired),
+      realInstallApprovalRequired: Boolean(approval.requirements.realInstallApprovalRequired),
+      versionPinRequired: Boolean(approval.requirements.versionPinRequired),
+      smokeTestRequired: Boolean(approval.requirements.smokeTestRequired),
+      rollbackRequiredBeforeOverwrite: Boolean(approval.requirements.rollbackRequiredBeforeOverwrite),
+      isolatedRuntimeRequired: Boolean(approval.requirements.isolatedRuntimeRequired),
+      noBusinessSpecificHandler: Boolean(approval.requirements.noBusinessSpecificHandler),
+    } : {},
+    candidate: {
+      id: String(candidate.id || ""),
+      capability: normalizeSkillId(candidate.capability || approval.capability || ""),
+      sourceType: String(candidate.sourceType || ""),
+      installMode: String(candidate.installMode || ""),
+      packageName: String(candidate.packageName || ""),
+      version: String(candidate.version || ""),
+      githubRepo: String(candidate.githubRepo || ""),
+      commitSha: String(candidate.commitSha || ""),
+      provider: String(candidate.provider || ""),
+      riskLevel: String(candidate.riskLevel || ""),
+      permissions: Array.isArray(candidate.permissions) ? candidate.permissions.map(String) : [],
+    },
+  };
+}
+
+function applySkillRuntimeApprovalPolicy(data = {}, approval = {}) {
+  const policy = normalizeProfile(data.profile || {}).approvalPolicy || {};
+  const mode = normalizeSkillRuntimeApprovalMode(policy.skillRuntimeApprovalMode);
+  approval.policyMode = mode;
+  if (mode === "auto" || mode === "full_access") {
+    approval.status = "approved";
+    approval.approvedAt = now();
+    approval.approvedBy = mode === "full_access" ? "lamboo_full_access_policy" : "lamboo_delegated_approval_policy";
+    approval.realInstallApproved = true;
+    approval.realInstallApprovedAt = approval.approvedAt;
+    approval.realInstallApprovedBy = approval.approvedBy;
+    approval.note = approval.note || (mode === "full_access"
+      ? "Approved automatically because Settings -> Capability approval is set to full access."
+      : "Approved automatically because Settings -> Capability approval is delegated to lamboo.");
+    approval.autoApproved = true;
+  }
+  return approval;
+}
+
 function createSkillInstallApproval(data = {}, payload = {}) {
   const missionPlan = payload.missionPlan || payload.plan || {};
   const candidate = payload.candidate || {};
-  const approval = createRuntimeSkillInstallApprovalRequest({
+  const approval = applySkillRuntimeApprovalPolicy(data, createRuntimeSkillInstallApprovalRequest({
     capability: payload.capability || candidate.capability || "",
     candidate,
     missionPlan,
     requestedBy: payload.requestedBy || "CEO Brain",
-  });
+  }));
   data.skillInstallApprovals = data.skillInstallApprovals || [];
   data.skillInstallApprovals.unshift(approval);
   data.toolRuns = data.toolRuns || [];
   data.toolRuns.unshift(normalizeToolRun({
     tool: "skill_runtime:install_approval",
-    status: "completed",
+    status: approval.status === "approved" ? "completed" : "approval_required",
     input: {
       capability: approval.capability,
       candidate: approval.candidate?.id || "",
@@ -6253,9 +9712,26 @@ function approveSkillInstall(data = {}, payload = {}) {
     error.code = "SKILL_INSTALL_APPROVAL_NOT_FOUND";
     throw error;
   }
-  approval.status = payload.status || "approved";
-  approval.approvedAt = now();
-  approval.approvedBy = payload.approvedBy || "operator";
+  const decision = payload.status === "rejected" ? "rejected" : "approved";
+  approval.status = decision;
+  if (decision === "approved") {
+    approval.approvedAt = now();
+    approval.approvedBy = payload.approvedBy || "operator";
+    const mode = normalizeSkillRuntimeApprovalMode(approval.policyMode || normalizeProfile(data.profile || {}).approvalPolicy?.skillRuntimeApprovalMode);
+    if (payload.realInstallApproved === true || mode === "auto" || mode === "full_access") {
+      approval.realInstallApproved = true;
+      approval.realInstallApprovedAt = approval.realInstallApprovedAt || approval.approvedAt;
+      approval.realInstallApprovedBy = payload.approvedBy || approval.approvedBy;
+    }
+    delete approval.rejectedAt;
+    delete approval.rejectedBy;
+  } else {
+    approval.rejectedAt = now();
+    approval.rejectedBy = payload.approvedBy || "operator";
+    approval.realInstallApproved = false;
+    delete approval.realInstallApprovedAt;
+    delete approval.realInstallApprovedBy;
+  }
   approval.note = payload.note || approval.note || "";
   data.toolRuns = data.toolRuns || [];
   data.toolRuns.unshift(normalizeToolRun({
@@ -6268,18 +9744,26 @@ function approveSkillInstall(data = {}, payload = {}) {
 }
 
 function rollbackSkillRuntimeInstall(data = {}, payload = {}) {
-  const result = rollbackRuntimeSkillInstall({
-    rootDir: INSTALLED_SKILLS_DIR,
-    skillId: payload.skillId || payload.id || "",
-    rollbackId: payload.rollbackId || "",
-  });
+  const rollbackId = payload.rollbackId || "";
+  const result = rollbackId
+    ? rollbackRuntimeSkillInstall({
+        rootDir: INSTALLED_SKILLS_DIR,
+        skillId: payload.skillId || payload.id || "",
+        rollbackId,
+      })
+    : {
+        status: "blocked",
+        code: "SKILL_ROLLBACK_ID_REQUIRED",
+        reason: "Rollback requires an explicit rollback snapshot id.",
+        skillId: payload.skillId || payload.id || "",
+      };
   data.toolRuns = data.toolRuns || [];
   data.toolRuns.unshift(normalizeToolRun({
     tool: "skill_runtime:rollback",
     status: result.status === "rolled_back" ? "completed" : "blocked",
     input: {
       skillId: payload.skillId || payload.id || "",
-      rollbackId: payload.rollbackId || "",
+      rollbackId,
     },
     output: result,
     error: result.status === "rolled_back" ? "" : result.reason || result.code || "",
@@ -6322,7 +9806,7 @@ async function resolveCapabilitySourcesForMission(data = {}, payload = {}) {
   const missingCapabilities = Array.isArray(payload.missingCapabilities)
     ? payload.missingCapabilities.map(normalizeSkillId).filter(Boolean)
     : buildCapabilityGapReport(missionPlan, registry).missing;
-  const mode = String(payload.researchMode || payload.mode || "mock").toLowerCase() === "real" ? "real" : "mock";
+  const mode = resolveCapabilitySourceResearchMode(data, payload);
   const resolutions = [];
   const researchRequests = [];
   for (const capability of missingCapabilities) {
@@ -6332,6 +9816,15 @@ async function resolveCapabilitySourcesForMission(data = {}, payload = {}) {
       query: draft.query || "",
       requiredCapability: "web_research",
     });
+    if (mode === "blocked") {
+      resolutions.push({
+        ...draft,
+        status: "blocked",
+        code: "WEB_RESEARCH_PROVIDER_REQUIRED_FOR_SOURCE_DISCOVERY",
+        blockedReason: "Real capability source discovery requires a configured web_research provider such as Tavily, Brave, Bing, or Serper.",
+      });
+      continue;
+    }
     let webResearch = null;
     try {
       webResearch = await executeSkillCapability(data, "web_research", {
@@ -6350,30 +9843,42 @@ async function resolveCapabilitySourcesForMission(data = {}, payload = {}) {
         },
       };
     }
-    resolutions.push(resolveRuntimeCapabilitySources({
-      capability,
-      missionPlan,
-      webResearchResult: webResearch,
-    }));
+      resolutions.push(resolveRuntimeCapabilitySources({
+        capability,
+        missionPlan,
+        webResearchResult: webResearch,
+      }));
   }
+  const blocked = mode === "blocked";
+  const completed = !missingCapabilities.length || resolutions.some((item) => item.status === "resolved");
   const run = normalizeToolRun({
     tool: "skill_runtime:source_resolver",
-    status: resolutions.some((item) => item.status === "resolved") ? "completed" : "blocked",
+    status: blocked ? "blocked" : completed ? "completed" : "blocked",
     input: {
       missingCapabilities,
       researchMode: mode,
       relationToPrevious: missionPlan.id || missionPlan.missionId || "",
     },
     output: {
+      ...(blocked ? {
+        code: "WEB_RESEARCH_PROVIDER_REQUIRED_FOR_SOURCE_DISCOVERY",
+        message: "Configure a real web_research provider before source discovery, or explicitly run tests in mock mode.",
+      } : {}),
       researchRequests,
       resolutions,
       policy: {
         externalInstallRequiresApproval: true,
         sourcePinningRequired: true,
         qaSmokeTestRequired: true,
+        mockOnlyWhenExplicit: true,
       },
     },
   });
+  run.error = blocked
+    ? "WEB_RESEARCH_PROVIDER_REQUIRED_FOR_SOURCE_DISCOVERY"
+    : run.status === "blocked"
+      ? "No verified capability source candidates were resolved."
+      : "";
   run.updatedAt = now();
   data.toolRuns = data.toolRuns || [];
   data.toolRuns.unshift(run);
@@ -6381,6 +9886,76 @@ async function resolveCapabilitySourcesForMission(data = {}, payload = {}) {
     resolutions,
     toolRun: run,
   };
+}
+
+function orderSkillIdsForMissionExecution(skillIds = []) {
+  const unique = [...new Set((skillIds || []).map(normalizeSkillId).filter(Boolean))];
+  const priority = new Map([
+    ["web_research", 0],
+  ]);
+  return unique.sort((a, b) => (priority.get(a) ?? 10) - (priority.get(b) ?? 10));
+}
+
+function missionPlanResearchDeliverableCandidates(plan = {}) {
+  return (Array.isArray(plan.deliverables) ? plan.deliverables : []).filter((item) => {
+    const type = normalizeMissionPlanDeliverableType(item.type);
+    const format = normalizeSkillId(item.outputFormat || item.format || "");
+    const source = normalizeSkillId(item.sourceType || item.source || "");
+    const required = normalizeList(item.requiredCapabilities || item.required_capabilities)
+      .map((capability) => skillIdFromConfigKey(capability) || normalizeSkillId(capability));
+    return required.includes("web_research")
+      || ["web_research", "research_brief", "source_list", "citation_report", "current_info"].includes(type)
+      || ["web_research", "research_brief", "source_list", "citation_report"].includes(format)
+      || ["web", "url", "website", "research", "browser", "search"].includes(source);
+  });
+}
+
+function extractPublicUrlsFromText(value = "") {
+  return [...String(value || "").matchAll(/https?:\/\/[^\s"'<>，。)）]+/g)]
+    .map((match) => match[0])
+    .filter(Boolean);
+}
+
+function collectMissionPlanResearchUrls(mission = {}, plan = {}, options = {}) {
+  const urls = new Set();
+  const add = (value) => {
+    for (const item of normalizeList(value)) {
+      if (item) urls.add(String(item).trim());
+    }
+  };
+  for (const item of missionPlanResearchDeliverableCandidates(plan)) {
+    add(item.urls);
+    add(item.url);
+    add(item.targetUrl);
+    add(item.sourceUrl);
+  }
+  add(options.urls);
+  add(options.url);
+  extractPublicUrlsFromText(options.prompt || getActiveMissionPrompt(mission) || mission.founderInput || "").forEach((url) => urls.add(url));
+  return [...urls].filter(Boolean).slice(0, 5);
+}
+
+function resolveMissionPlanResearchQuery(mission = {}, plan = {}, options = {}) {
+  const researchDeliverables = missionPlanResearchDeliverableCandidates(plan);
+  const firstResearchDeliverable = researchDeliverables[0] || {};
+  const candidates = [
+    firstResearchDeliverable.query,
+    firstResearchDeliverable.search,
+    firstResearchDeliverable.searchQuery,
+    plan.researchQuery,
+    plan.webResearchQuery,
+    plan.searchQuery,
+    options.query,
+    plan.missionTitle,
+    plan.understanding,
+    options.prompt,
+    getActiveMissionPrompt(mission),
+    mission.founderInput,
+  ];
+  return String(candidates.find((item) => String(item || "").trim()) || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 360);
 }
 
 function skillExecutionModeForPlan(data = {}, skillId = "", options = {}) {
@@ -6404,6 +9979,9 @@ function buildMissionPlanSkillInput(mission = {}, plan = {}, skillId = "", optio
   const activePrompt = options.prompt || getActiveMissionPrompt(mission) || mission.founderInput || "";
   const primaryDeliverable = missionPlanPrimaryDeliverable(plan) || {};
   const primaryOutputFormat = String(primaryDeliverable.outputFormat || primaryDeliverable.format || "").trim().toLowerCase();
+  const researchContext = mission.researchArtifact || mission.webResearchArtifact || null;
+  const researchQuery = skillId === "web_research" ? resolveMissionPlanResearchQuery(mission, plan, options) : "";
+  const researchUrls = skillId === "web_research" ? collectMissionPlanResearchUrls(mission, plan, options) : [];
   return {
     missionId: mission.id || "",
     missionTitle: plan.missionTitle || mission.title || "",
@@ -6417,6 +9995,19 @@ function buildMissionPlanSkillInput(mission = {}, plan = {}, skillId = "", optio
     tasks: ownedTasks,
     deliverables: plan.deliverables || [],
     contextUsed: plan.contextUsed || {},
+    missionPlan: plan,
+    researchContext,
+    priorSkillExecutions: (mission.skillExecutions || []).slice(0, 12),
+    ...(skillId === "web_research"
+      ? {
+          action: researchUrls.length && !researchQuery ? "fetch_url" : "search",
+          query: researchQuery,
+          search: researchQuery,
+          urls: researchUrls,
+          limit: Number(primaryDeliverable.limit || options.limit || 5),
+          intent: plan.missionType || "mission_context_research",
+        }
+      : {}),
     ...(skillId === "image_generation"
       ? {
           title: primaryDeliverable.title || plan.missionTitle || mission.title || "Visual asset",
@@ -6490,8 +10081,99 @@ function buildSkillExecutionAuditSummary(run = {}, payload = {}) {
   };
 }
 
+function missionPlanIsResearchDeliverable(item = {}) {
+  const type = normalizeMissionPlanDeliverableType(item.type);
+  const format = normalizeSkillId(item.outputFormat || item.format || "");
+  const source = normalizeSkillId(item.sourceType || item.source || "");
+  const required = normalizeList(item.requiredCapabilities || item.required_capabilities)
+    .map((capability) => skillIdFromConfigKey(capability) || normalizeSkillId(capability));
+  return required.includes("web_research")
+    || ["web_research", "research_brief", "source_list", "citation_report", "current_info"].includes(type)
+    || ["web_research", "research_brief", "source_list", "citation_report"].includes(format)
+    || ["web", "url", "website", "research", "browser", "search"].includes(source);
+}
+
+function compactWebResearchSourceForMission(item = {}, index = 0) {
+  return {
+    id: item.id || `source_${index + 1}`,
+    title: String(item.title || item.name || item.url || `Source ${index + 1}`).trim(),
+    url: String(item.url || item.link || "").trim(),
+    snippet: String(item.snippet || item.textPreview || item.description || "").trim().slice(0, 600),
+    provider: String(item.provider || "").trim(),
+    score: Number.isFinite(Number(item.score)) ? Number(item.score) : undefined,
+  };
+}
+
+function applyWebResearchRunToMission(mission = {}, run = {}, fallbackPlan = null) {
+  const output = run.output || {};
+  const research = output.research || {};
+  const sources = Array.isArray(research.sources)
+    ? research.sources.map(compactWebResearchSourceForMission).filter((item) => item.url || item.title)
+    : [];
+  const pages = Array.isArray(research.pages)
+    ? research.pages.map(compactWebResearchSourceForMission).filter((item) => item.url || item.title)
+    : [];
+  const citations = normalizeList(research.citations || sources.map((item) => item.url)).filter(Boolean);
+  if (!sources.length && !pages.length && !citations.length) return mission;
+  const generatedAt = now();
+  const artifact = {
+    id: run.id || id("research"),
+    type: "web_research",
+    skillRunId: run.id || "",
+    status: run.status || "completed",
+    query: research.query || run.input?.payload?.query || "",
+    provider: research.provider || output.provider || "web_research",
+    sourceMode: research.sourceMode || "",
+    sources,
+    pages,
+    citations,
+    researchPlan: output.researchPlan || null,
+    ownerVisibleSummary: output.ownerVisibleSummary || "Web research completed with traceable citations.",
+    generatedAt,
+  };
+  mission.researchArtifact = artifact;
+  mission.webResearchArtifact = artifact;
+  mission.contextArtifacts = [
+    artifact,
+    ...(mission.contextArtifacts || []).filter((item) => item?.id !== artifact.id && item?.type !== "web_research"),
+  ].slice(0, 12);
+  const plan = getMissionPlanForExecution(mission) || fallbackPlan;
+  if (Array.isArray(plan?.deliverables)) {
+    plan.deliverables = plan.deliverables.map((item) => missionPlanIsResearchDeliverable(item)
+      ? {
+          ...item,
+          status: "completed",
+          sourceType: item.sourceType || "web_research",
+          artifactId: run.id || item.artifactId || "",
+          citations,
+        }
+      : item);
+    mission.missionPlan = plan;
+    if (mission.ceoDispatch?.missionPlan) mission.ceoDispatch.missionPlan = plan;
+  }
+  mission.codeArtifact = {
+    ...(mission.codeArtifact || {}),
+    id: mission.codeArtifact?.id || id("code"),
+    missionId: mission.id,
+    title: mission.codeArtifact?.title || `${plan?.missionTitle || mission.title || "Mission"} research context`,
+    summary: output.ownerVisibleSummary || "Web research completed and citations were attached to this mission.",
+    research: artifact,
+    skillRunId: run.id || "",
+    generatedAt,
+  };
+  return mission;
+}
+
 function applySkillRunArtifactsToMission(mission = {}, runs = [], fallbackPlan = null) {
   if (!mission || typeof mission !== "object" || !Array.isArray(runs) || !runs.length) return mission;
+  const webResearchRun = runs.find((run) => (
+    run?.tool === "skill:web_research:execute"
+    && run.status === "completed"
+    && run.output?.research
+  ));
+  if (webResearchRun) {
+    applyWebResearchRunToMission(mission, webResearchRun, fallbackPlan);
+  }
   const remotionRun = runs.find((run) => (
     run?.tool === "skill:remotion_video:execute"
     && run.status === "completed"
@@ -6651,7 +10333,7 @@ function applyImageGenerationRunToMission(mission = {}, run = {}, fallbackPlan =
 }
 
 async function executeMissionPlanCapabilityAdapters(data = {}, mission = {}, plan = {}, options = {}) {
-  let skillIds = skillIdsFromMissionPlan(plan);
+  let skillIds = orderSkillIdsForMissionExecution(skillIdsFromMissionPlan(plan));
   const runs = [];
   const payloadsByRunId = new Map();
   const missingSkillIds = skillIds.filter((skillId) => !getSkillCapabilityById(data, skillId));
@@ -6659,7 +10341,7 @@ async function executeMissionPlanCapabilityAdapters(data = {}, mission = {}, pla
     const acquisitionResult = await executeCapabilityAcquisitionLifecycle(data, {
       missionPlan: plan,
       missingCapabilities: missingSkillIds,
-      researchMode: options.researchMode || "mock",
+      researchMode: options.researchMode || "auto",
       mode: options.capabilityAcquisitionMode || "local_scaffold",
       rootDir: options.capabilityAcquisitionRootDir,
       allowExternalInstall: Boolean(options.allowExternalInstall),
@@ -6678,6 +10360,10 @@ async function executeMissionPlanCapabilityAdapters(data = {}, mission = {}, pla
         missingCapabilities: missingSkillIds,
         toolRunId: acquisitionResult.toolRun.id,
         postGap: acquisitionResult.postGap,
+        originalMissionResume: acquisitionResult.lifecycle.originalMissionResume || null,
+        resolutionReport: acquisitionResult.lifecycle.resolutionReport || null,
+        resolutionReportPath: acquisitionResult.lifecycle.resolutionReportPath || acquisitionResult.resolutionReportPath || "",
+        continuedOriginalMission: false,
         updatedAt: now(),
       };
     }
@@ -6689,7 +10375,7 @@ async function executeMissionPlanCapabilityAdapters(data = {}, mission = {}, pla
       }
       return runs;
     }
-    skillIds = skillIdsFromMissionPlan(plan);
+    skillIds = orderSkillIdsForMissionExecution(skillIdsFromMissionPlan(plan));
   }
   for (const skillId of skillIds) {
     const mode = skillExecutionModeForPlan(data, skillId, options);
@@ -6697,8 +10383,32 @@ async function executeMissionPlanCapabilityAdapters(data = {}, mission = {}, pla
     const result = await executeSkillCapability(data, skillId, payload, { mode });
     runs.push(result.toolRun);
     payloadsByRunId.set(result.toolRun.id, payload);
+    if (
+      mission && typeof mission === "object"
+      && result.toolRun?.tool === "skill:web_research:execute"
+      && result.toolRun.status === "completed"
+    ) {
+      applyWebResearchRunToMission(mission, result.toolRun, plan);
+    }
   }
   if (mission && typeof mission === "object" && runs.length) {
+    if (mission.capabilityAcquisition?.status === "completed") {
+      const continuedOriginalMission = runs.some((run) => (
+        run.tool !== "skill_runtime:capability_acquisition_lifecycle"
+        && run.status === "completed"
+      ));
+      mission.capabilityAcquisition.continuedOriginalMission = continuedOriginalMission;
+      mission.capabilityAcquisition.originalMissionResume = {
+        ...(mission.capabilityAcquisition.originalMissionResume || {}),
+        status: continuedOriginalMission ? "resumed" : mission.capabilityAcquisition.originalMissionResume?.status || "ready_to_resume",
+        continuedOriginalMission,
+        continuedToolRunIds: runs
+          .filter((run) => run.tool !== "skill_runtime:capability_acquisition_lifecycle")
+          .map((run) => run.id)
+          .filter(Boolean),
+        continuedAt: continuedOriginalMission ? now() : "",
+      };
+    }
     mission.skillExecutions = runs.map((run) => buildSkillExecutionAuditSummary(run, payloadsByRunId.get(run.id) || {}));
     applySkillRunArtifactsToMission(mission, runs, plan);
     mission.updatedAt = now();
@@ -7508,7 +11218,7 @@ function preflightModelGateway(data, payload = {}, options = {}) {
   }
   const strict = isModelGatewayStrict(env);
   if (accounting.shouldConsumePlatformTokens && estimate.estimatedTotalTokens > accountControl.quota.remainingTokens) {
-    const error = new Error("Token quota exhausted before model call");
+    const error = new Error("当前套餐 Token 额度不足，升级或补充额度后才能继续调用模型。");
     error.statusCode = 402;
     error.code = "MODEL_GATEWAY_TOKEN_QUOTA_EXHAUSTED";
     error.details = {
@@ -8692,7 +12402,37 @@ function buildConfigurationStatusForMemory(profile = {}, dataSources = []) {
   };
 }
 
+function buildRuntimeClockContext(date = new Date(), timeZone = APP_TIME_ZONE) {
+  const instant = date instanceof Date ? date : new Date(date);
+  const safeInstant = Number.isFinite(instant.getTime()) ? instant : new Date();
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(safeInstant).filter((part) => part.type !== "literal").map((part) => [part.type, part.value]));
+  const isoDate = `${parts.year}-${parts.month}-${parts.day}`;
+  const localTime = `${parts.hour}:${parts.minute}:${parts.second}`;
+  const weekday = new Intl.DateTimeFormat("zh-CN", { timeZone, weekday: "long" }).format(safeInstant);
+  return {
+    timeZone,
+    isoDate,
+    localTime,
+    localDateTime: `${isoDate} ${localTime}`,
+    chineseDate: `${Number(parts.year)}年${Number(parts.month)}月${Number(parts.day)}日`,
+    weekday,
+    generatedAt: safeInstant.toISOString(),
+    instruction: "This runtime clock is authoritative. Never infer or invent a different current date or time.",
+  };
+}
+
 function buildCeoContextMemory(prompt = "", currentMission = null, data = {}, mode = "new", extraContext = {}) {
+  const normalizedProfile = normalizeProfile(data.profile || {});
+  const selectedIndustryPack = getIndustryPack(extraContext.industryPackId || normalizedProfile.industryPackId) || getIndustryPack("commerce");
   const artifacts = buildArtifactRegistry(data).slice(0, 12).map(compactArtifactForMemory);
   const currentArtifacts = currentMission ? getMissionArtifactRecords(currentMission, data).map(compactArtifactForMemory) : [];
   const directRecipients = extractEmailRecipients(prompt);
@@ -8717,6 +12457,7 @@ function buildCeoContextMemory(prompt = "", currentMission = null, data = {}, mo
   return {
     mode,
     founderCommand: String(prompt || "").trim(),
+    runtimeClock: buildRuntimeClockContext(extraContext.now || new Date(), extraContext.timeZone || APP_TIME_ZONE),
     currentMission: currentMission ? compactMissionForMemory(currentMission) : null,
     recentMissions: (data.missions || []).slice(0, 8).map(compactMissionForMemory),
     artifacts,
@@ -8731,7 +12472,27 @@ function buildCeoContextMemory(prompt = "", currentMission = null, data = {}, mo
       inheritedFromCurrentMission: inheritedRecipients,
       lastKnown: [...new Set([...directRecipients, ...inheritedRecipients, ...artifacts.flatMap((item) => item.recipients || [])])].slice(0, 6),
     },
-    profile: summarizeProfileForMemory(data.profile || {}),
+    profile: summarizeProfileForMemory(normalizedProfile),
+    industryPack: selectedIndustryPack ? {
+      id: selectedIndustryPack.id,
+      editionName: selectedIndustryPack.editionName,
+      chineseName: selectedIndustryPack.chineseName,
+      positioning: selectedIndustryPack.marketPositioning,
+      buyer: selectedIndustryPack.primaryBuyer,
+      valuePromise: selectedIndustryPack.valuePromise,
+      modules: selectedIndustryPack.defaultModules,
+      connectors: selectedIndustryPack.connectors,
+      kpis: selectedIndustryPack.kpis,
+      ceoContext: buildIndustryCeoContext(selectedIndustryPack),
+      productBlueprintSummary: selectedIndustryPack.productBlueprint ? {
+        customerService: {
+          summary: selectedIndustryPack.productBlueprint.customerService?.summary,
+          aiModes: (selectedIndustryPack.productBlueprint.customerService?.aiModes || []).map((mode) => mode.label),
+          quickActions: (selectedIndustryPack.productBlueprint.customerService?.quickActions || []).map((action) => action.label),
+          ownerReportFields: selectedIndustryPack.productBlueprint.customerService?.ownerReportFields || [],
+        },
+      } : null,
+    } : null,
     configurationStatus: buildConfigurationStatusForMemory(data.profile || {}, data.dataSources || []),
     billingGateway: buildBillingGatewayState(data, { env: process.env }),
     dataSources,
@@ -8785,6 +12546,7 @@ function isCeoFastReplyPrompt(prompt = "", attachments = []) {
   if ((attachments || []).length) return false;
   const text = String(prompt || "").trim();
   if (!text || text.length > 80) return false;
+  if (isCeoCurrentDatePrompt(text)) return true;
   if (isDirectCeoCapabilityOrIdentityAsk(text)) return true;
   if (isCeoModelIdentityPrompt(text)) return true;
   const compactText = text.replace(/\s+/g, "");
@@ -8801,6 +12563,19 @@ function isCeoFastReplyPrompt(prompt = "", attachments = []) {
 
 function isCeoModelIdentityPrompt(prompt = "") {
   return /model are you|what model|which model|claude|gpt|gemini|deepseek|\u4ec0\u4e48\u6a21\u578b|\u54ea\u4e2a\u6a21\u578b/i.test(String(prompt || ""));
+}
+
+function isCeoCurrentDatePrompt(prompt = "") {
+  const text = String(prompt || "").trim().toLowerCase();
+  if (!text || text.length > 40) return false;
+  const compact = text.replace(/[\s，。！？,.!?]/g, "");
+  return /^(今天|现在|当前)(是)?(几号|几月几号|几月几日|什么日期|的?日期|星期几|周几)$/.test(compact)
+    || /^(what(?:'s| is)?(?:the)?date(?:today)?|whatdayisittoday|today'?sdate|currentdate)$/.test(compact);
+}
+
+function buildCeoCurrentDateReply(date = new Date(), timeZone = APP_TIME_ZONE) {
+  const clock = buildRuntimeClockContext(date, timeZone);
+  return `今天是${clock.chineseDate}，${clock.weekday}（北京时间，${clock.timeZone}）。`;
 }
 
 function buildCeoModelIdentityReply() {
@@ -8839,15 +12614,22 @@ function buildCeoCapabilityReply(data = {}) {
   ].join("\n");
 }
 
-function buildCeoFastReplyResult(data = {}, { prompt = "", currentMission = null, attachments = [] } = {}) {
+function buildCeoFastReplyResult(data = {}, { prompt = "", currentMission = null, attachments = [], now: currentTime = new Date() } = {}) {
   if (!isCeoFastReplyPrompt(prompt, attachments)) return null;
-  const contextMemory = buildCeoContextMemory(prompt, currentMission, data, currentMission ? "follow_up" : "new", { attachments });
+  const contextMemory = buildCeoContextMemory(prompt, currentMission, data, currentMission ? "follow_up" : "new", { attachments, now: currentTime });
+  const isCurrentDateAsk = isCeoCurrentDatePrompt(prompt);
   const isModelIdentityAsk = isCeoModelIdentityPrompt(prompt);
-  const ceoReply = isModelIdentityAsk ? buildCeoModelIdentityReply() : buildCeoCapabilityReply(data);
+  const ceoReply = isCurrentDateAsk
+    ? buildCeoCurrentDateReply(currentTime)
+    : isModelIdentityAsk
+      ? buildCeoModelIdentityReply()
+      : buildCeoCapabilityReply(data);
   const missionPlan = normalizeMissionPlan({
-    missionTitle: isModelIdentityAsk ? "CEO 模型身份说明" : "CEO 能力介绍",
+    missionTitle: isCurrentDateAsk ? "CEO 当前日期" : isModelIdentityAsk ? "CEO 模型身份说明" : "CEO 能力介绍",
     missionType: "owner_reply",
-    understanding: isModelIdentityAsk
+    understanding: isCurrentDateAsk
+      ? "用户在询问当前日期。本次使用服务器提供的权威北京时间直接回答，不创建 Mission，不调用模型，不派发 Worker。"
+      : isModelIdentityAsk
       ? "用户在询问 CEO Brain 当前使用的模型和运行身份，本次只需要直接说明运行配置，不需要创建 Mission 或派发 Worker。"
       : "用户在询问 AI CEO 的能力和使用方式，本次只需要直接回复，不需要创建 Mission 或派发 Worker。",
     relationToPrevious: "direct_reply",
@@ -9831,7 +13613,9 @@ function verifyMissionPlan(plan = {}, contextMemory = {}, data = {}) {
       ));
       continue;
     }
-    if (capability.status !== "ready") {
+    const githubPublicFallbackReady = capability.id === "web_research"
+      && isGitHubPublicResearchRequest({ missionPlan: plan, prompt: contextMemory.founderCommand });
+    if (capability.status !== "ready" && !githubPublicFallbackReady) {
       issues.push(planIssue(
         "SKILL_CAPABILITY_NOT_READY",
         `${capability.name} is not production-ready yet. Missing: ${capability.missingConfig.join(", ") || "authorization"}.`,
@@ -10082,9 +13866,24 @@ function verifyMissionPlan(plan = {}, contextMemory = {}, data = {}) {
   };
 }
 
+function deepSeekProviderIsConfigured() {
+  const providerConfig = activeModelProviderConfig("deepseek");
+  return Boolean(providerConfig.apiKey || process.env.DEEPSEEK_API_KEY);
+}
+
+function ceoModelNotConfiguredError() {
+  const error = new Error("CEO 模型尚未配置，请在集成中心配置 DeepSeek API Key，或联系管理员配置云端模型网关。");
+  error.statusCode = 503;
+  error.code = "CEO_MODEL_NOT_CONFIGURED";
+  error.details = {
+    provider: CEO_DISPATCH_PROVIDER || "deepseek",
+  };
+  return error;
+}
+
 async function callDeepSeekMissionPlan(prompt, contextMemory = {}, verifierFeedback = null) {
-  if (CEO_DISPATCH_PROVIDER !== "deepseek" || !process.env.DEEPSEEK_API_KEY) {
-    throw new Error("DeepSeek CEO Mission Planner is not configured.");
+  if (CEO_DISPATCH_PROVIDER !== "deepseek" || !deepSeekProviderIsConfigured()) {
+    throw ceoModelNotConfiguredError();
   }
   const system = [
     "You are Eon, the CEO Brain of an AI-native one-person company.",
@@ -10092,6 +13891,9 @@ async function callDeepSeekMissionPlan(prompt, contextMemory = {}, verifierFeedb
     "Do not classify the request by keyword. First understand the founder's real desired outcome, then produce a MissionPlan.",
     "The backend will execute your MissionPlan. You decide which of the four workers should participate based on their capabilities.",
     "Use contextMemory.skillCapabilities as the external capability registry. When a task needs an external app, Google Workspace, document AI, Firecrawl, Playwright QA, Cloudflare, Courier, Sentry, Remotion, Typefully, or Better Auth, include the matching capability id in requiredCapabilities.",
+    "For public GitHub repository, Agent Skill, trending-skill, or source-list research, require web_research only. Do not require firecrawl_web_access. web_research has a read-only GitHub public API fallback when the configured search provider is unavailable.",
+    "Use contextMemory.industryPack as the current customer edition. It provides vertical modules, connectors, KPIs, and owner-visible outcomes. Do not mix unrelated industry editions unless the founder explicitly asks to switch or combine them.",
+    "Treat contextMemory.runtimeClock as the authoritative current date and time. Never infer today's date from model knowledge, training data, server region, or conversation history. If the user asks about today/current time, answer only from runtimeClock.",
     "When a task requires enterprise identity, admin, member, integration, deployment, or sensitive delivery authorization, fill requiredPermissions[] with capabilityId, permission, actorEmail if known, role if known, requiresTwoFactor, twoFactorEnabled if known, and reason. Do not hide permission needs in prose.",
     "If a required capability has status needs_config, do not pretend it is usable. Either produce a blocked plan with blockingConfig/missingInformation, or choose an available fallback if it still satisfies the founder's outcome.",
     "The newest founder command has priority over older context. Use older context only to resolve references like '鍒氬垰閭ｄ釜閭', '涓婁竴涓皬绋嬪簭', or '缁х画鏀瑰垰鎵嶇殑椤甸潰'.",
@@ -10260,7 +14062,7 @@ function assertMissionPlanExecutable(mission = {}) {
 }
 
 async function critiqueMissionPlan(prompt, contextMemory = {}, plan = {}, deterministicVerification = {}) {
-  if (CEO_DISPATCH_PROVIDER !== "deepseek" || !process.env.DEEPSEEK_API_KEY) {
+  if (CEO_DISPATCH_PROVIDER !== "deepseek" || !deepSeekProviderIsConfigured()) {
     return {
       status: "skipped",
       shouldReplan: false,
@@ -10642,6 +14444,25 @@ function isAllowedMissionArtifactPath(candidatePath) {
   return isPathInside(CODEX_OUTPUT_ROOT, candidate) || isPathInside(DATA_DIR, candidate);
 }
 
+function isAllowedCapabilityResolutionReportPath(candidatePath) {
+  if (!candidatePath) return false;
+  const candidate = path.resolve(candidatePath);
+  if (path.extname(candidate).toLowerCase() !== ".json") return false;
+  const reportSegment = `${path.sep}${SKILL_RESOLUTION_REPORT_DIR}${path.sep}`;
+  if (!candidate.includes(reportSegment)) return false;
+  return isPathInside(INSTALLED_SKILLS_DIR, candidate) || isPathInside(path.join(__dirname, "tmp"), candidate);
+}
+
+function resolveCapabilityResolutionReportPath(data, body = {}) {
+  const toolRunId = String(body.toolRunId || "").trim();
+  if (toolRunId) {
+    const run = (data.toolRuns || []).find((item) => item.id === toolRunId);
+    const reportPath = run?.output?.resolutionReportPath || run?.output?.resolutionReport?.path || "";
+    if (reportPath) return reportPath;
+  }
+  return String(body.reportPath || body.path || "").trim();
+}
+
 function missionRunOutputDirs(mission, data = {}) {
   const runs = (data.agentRuns || [])
     .filter((run) => run.missionId === mission.id)
@@ -10758,6 +14579,7 @@ function defaultProfile() {
     ownerName: "",
     companyName: "",
     contactEmail: "",
+    industryPackId: "commerce",
     deployment: {
       mode: "ssh",
       enabled: false,
@@ -10813,6 +14635,23 @@ function defaultProfile() {
       requireConfirmationForSignature: true,
       autoApproveLeave: false,
       autoSendGeneratedDocs: false,
+      skillRuntimeApprovalMode: "request",
+    },
+    preferences: {
+      workMode: "technical",
+      detailLevel: "balanced",
+      defaultEditor: "VS Code",
+      runtimeEnvironment: "windows_native",
+      startPage: "ceo",
+      theme: "light",
+      accentColor: "#2563eb",
+      uiDensity: "compact",
+      motionLevel: "smooth",
+      uiFont: "Geist / HarmonyOS Sans",
+      codeFont: "JetBrains Mono",
+      enterToSend: true,
+      showCeoPet: true,
+      autoOpenDeliverablePreview: false,
     },
     integrations: {},
   };
@@ -10820,6 +14659,19 @@ function defaultProfile() {
 
 function normalizeBoolean(value) {
   return value === true || value === "true" || value === "on" || value === 1 || value === "1";
+}
+
+function normalizeSkillRuntimeApprovalMode(value = "") {
+  const mode = String(value || "").trim().toLowerCase();
+  if (["auto", "auto_approve", "trusted", "delegate", "delegate_to_ai"].includes(mode)) return "auto";
+  if (["full", "full_access", "danger_full_access", "unrestricted"].includes(mode)) return "full_access";
+  if (["custom", "config", "config_toml"].includes(mode)) return "custom";
+  return "request";
+}
+
+function normalizeIndustryPackId(value = "") {
+  const id = String(value || "").trim().toLowerCase();
+  return getIndustryPack(id) ? id : "commerce";
 }
 
 function normalizeIntegrationConfigs(value = {}) {
@@ -10877,10 +14729,12 @@ function normalizeProfile(profile = {}) {
   const signature = { ...defaults.signature, ...(profile.signature || {}) };
   const watermark = { ...defaults.watermark, ...(profile.watermark || {}) };
   const approvalPolicy = { ...defaults.approvalPolicy, ...(profile.approvalPolicy || {}) };
+  const preferences = { ...defaults.preferences, ...(profile.preferences || {}) };
   return {
     ownerName: String(profile.ownerName || "").trim(),
     companyName: String(profile.companyName || "").trim(),
     contactEmail: String(profile.contactEmail || "").trim(),
+    industryPackId: normalizeIndustryPackId(profile.industryPackId || defaults.industryPackId),
     deployment: {
       mode: String(deployment.mode || defaults.deployment.mode).trim(),
       enabled: normalizeBoolean(deployment.enabled),
@@ -10936,6 +14790,23 @@ function normalizeProfile(profile = {}) {
       requireConfirmationForSignature: approvalPolicy.requireConfirmationForSignature !== false,
       autoApproveLeave: normalizeBoolean(approvalPolicy.autoApproveLeave),
       autoSendGeneratedDocs: normalizeBoolean(approvalPolicy.autoSendGeneratedDocs),
+      skillRuntimeApprovalMode: normalizeSkillRuntimeApprovalMode(approvalPolicy.skillRuntimeApprovalMode || approvalPolicy.capabilityApprovalMode),
+    },
+    preferences: {
+      workMode: String(preferences.workMode || defaults.preferences.workMode).trim(),
+      detailLevel: String(preferences.detailLevel || defaults.preferences.detailLevel).trim(),
+      defaultEditor: String(preferences.defaultEditor || defaults.preferences.defaultEditor).trim(),
+      runtimeEnvironment: String(preferences.runtimeEnvironment || defaults.preferences.runtimeEnvironment).trim(),
+      startPage: String(preferences.startPage || defaults.preferences.startPage).trim(),
+      theme: String(preferences.theme || defaults.preferences.theme).trim(),
+      accentColor: String(preferences.accentColor || defaults.preferences.accentColor).trim(),
+      uiDensity: String(preferences.uiDensity || defaults.preferences.uiDensity).trim(),
+      motionLevel: String(preferences.motionLevel || defaults.preferences.motionLevel).trim(),
+      uiFont: String(preferences.uiFont || defaults.preferences.uiFont).trim(),
+      codeFont: String(preferences.codeFont || defaults.preferences.codeFont).trim(),
+      enterToSend: preferences.enterToSend === false || preferences.enterToSend === "false" ? false : true,
+      showCeoPet: preferences.showCeoPet === false || preferences.showCeoPet === "false" ? false : true,
+      autoOpenDeliverablePreview: normalizeBoolean(preferences.autoOpenDeliverablePreview),
     },
     integrations: normalizeIntegrationConfigs(profile.integrations || defaults.integrations),
   };
@@ -10953,10 +14824,18 @@ function sanitizeProfileForModel(profile = {}) {
   const email = normalized.email || {};
   const deployment = normalized.deployment || {};
   const notifications = normalized.notifications || {};
+  const industryPack = getIndustryPack(normalized.industryPackId) || getIndustryPack("commerce");
   return {
     ownerName: normalized.ownerName,
     companyName: normalized.companyName,
     contactEmail: redactEmailAddress(normalized.contactEmail),
+    industryPackId: normalized.industryPackId,
+    industryPack: industryPack ? {
+      id: industryPack.id,
+      name: industryPack.name,
+      title: industryPack.title,
+      ceoContext: buildIndustryCeoContext(industryPack),
+    } : null,
     deployment: {
       enabled: deployment.enabled,
       configured: Boolean(deployment.host && deployment.username && deployment.remotePath && deployment.domain),
@@ -11056,6 +14935,7 @@ function mergeProfileForSave(patch = {}, currentProfile = {}) {
     signature: { ...current.signature, ...(incoming.signature || {}) },
     watermark: { ...current.watermark, ...(incoming.watermark || {}) },
     approvalPolicy: { ...current.approvalPolicy, ...(incoming.approvalPolicy || {}) },
+    preferences: { ...current.preferences, ...(incoming.preferences || {}) },
     integrations: incoming.integrations
       ? mergeIntegrationConfigsForSave(incoming.integrations, current.integrations)
       : current.integrations,
@@ -12178,6 +16058,7 @@ function normalizeDocumentSource(item = {}) {
 
 function compactDocumentSourceForMemory(item = {}) {
   const source = normalizeDocumentSource(item);
+  const textPreview = source.textPreview.slice(0, 700);
   return {
     id: source.id,
     attachmentId: source.attachmentId,
@@ -12191,7 +16072,19 @@ function compactDocumentSourceForMemory(item = {}) {
     tableCount: source.tables.length,
     chunkCount: source.chunkCount,
     traceability: source.tables.length ? "page+table" : source.pages.length ? "page" : "chunk",
-    preview: source.textPreview.slice(0, 700),
+    textPreview,
+    preview: textPreview,
+    citations: source.chunks.slice(0, 5).map((chunk) => chunk.citation).filter(Boolean),
+    chunks: source.chunks.slice(0, 5).map((chunk) => ({
+      id: chunk.id,
+      index: chunk.index,
+      heading: chunk.heading,
+      text: chunk.text.slice(0, 500),
+      pageStart: chunk.pageStart,
+      pageEnd: chunk.pageEnd,
+      citation: chunk.citation,
+      traceability: chunk.traceability,
+    })),
     parseWarnings: source.parseWarnings.slice(0, 4),
   };
 }
@@ -13792,7 +17685,7 @@ function wrapBase64(value) {
 
 function encodeMimeHeader(value) {
   const text = String(value || "");
-  return /^[\x00-\x7F]*$/.test(text) ? text : `=?UTF-8?B?"${Buffer.from(text, "utf8").toString("base64")}?=`;
+  return /^[\x00-\x7F]*$/.test(text) ? text : `=?UTF-8?B?${Buffer.from(text, "utf8").toString("base64")}?=`;
 }
 
 function formatEmailAddress(email, name = "") {
@@ -13912,7 +17805,7 @@ async function smtpSendMail(profileEmail, message) {
   if (!recipients.length) throw new Error("No email recipients");
   const socket = await prepareSmtpSession(profileEmail);
   try {
-    const from = profileEmail.username;
+    const from = profileEmail.from || profileEmail.fromEmail || profileEmail.username;
     await smtpCommand(socket, `MAIL FROM:<${from}>`, 250);
     for (const recipient of recipients) {
       await smtpCommand(socket, `RCPT TO:<${recipient}>`, [250, 251]);
@@ -13928,7 +17821,42 @@ async function smtpSendMail(profileEmail, message) {
   }
 }
 
-function buildAuthEmailConfig(data = {}) {
+function buildEnvAuthEmailConfig(env = process.env) {
+  const hasEnvEmail = [
+    "CLOUD_SMTP_HOST",
+    "CLOUD_SMTP_USERNAME",
+    "CLOUD_SMTP_PASSWORD",
+    "CLOUD_AUTH_EMAIL_FROM",
+    "SMTP_HOST",
+    "SMTP_USERNAME",
+    "SMTP_PASSWORD",
+    "SMTP_FROM",
+  ].some((key) => String(env[key] || "").trim());
+  if (!hasEnvEmail) return null;
+  const port = String(env.CLOUD_SMTP_PORT || env.SMTP_PORT || "465").trim();
+  const username = String(env.CLOUD_SMTP_USERNAME || env.SMTP_USERNAME || env.CLOUD_AUTH_EMAIL_FROM || env.SMTP_FROM || "").trim();
+  return {
+    enabled: true,
+    smtpHost: String(env.CLOUD_SMTP_HOST || env.SMTP_HOST || "").trim(),
+    smtpPort: port,
+    username,
+    smtpPassword: String(env.CLOUD_SMTP_PASSWORD || env.SMTP_PASSWORD || "").trim(),
+    from: String(env.CLOUD_AUTH_EMAIL_FROM || env.SMTP_FROM || username || "").trim(),
+    fromName: String(env.CLOUD_AUTH_EMAIL_FROM_NAME || env.SMTP_FROM_NAME || "").trim(),
+  };
+}
+
+function buildAuthEmailConfig(data = {}, env = process.env) {
+  const envEmail = buildEnvAuthEmailConfig(env);
+  if (envEmail) {
+    const missing = [];
+    if (!envEmail.smtpHost) missing.push("CLOUD_SMTP_HOST");
+    if (!envEmail.smtpPort) missing.push("CLOUD_SMTP_PORT");
+    if (!envEmail.username) missing.push("CLOUD_SMTP_USERNAME");
+    if (!envEmail.smtpPassword) missing.push("CLOUD_SMTP_PASSWORD");
+    if (!envEmail.from) missing.push("CLOUD_AUTH_EMAIL_FROM");
+    return { email: envEmail, missing, source: "env" };
+  }
   const profile = normalizeProfile(data.profile || {});
   const email = profile.email || {};
   const missing = [];
@@ -13937,11 +17865,293 @@ function buildAuthEmailConfig(data = {}) {
   if (!email.smtpPort) missing.push("email.smtpPort");
   if (!email.username) missing.push("email.username");
   if (!email.smtpPassword) missing.push("email.smtpPassword");
-  return { email, missing };
+  return { email, missing, source: "profile" };
+}
+
+function ensureAdminControlCollections(data = {}) {
+  data.adminControl = data.adminControl || {};
+  data.adminControl.users = Array.isArray(data.adminControl.users) ? data.adminControl.users : [];
+  data.adminControl.subscriptions = Array.isArray(data.adminControl.subscriptions) ? data.adminControl.subscriptions : [];
+  data.adminControl.auditEvents = Array.isArray(data.adminControl.auditEvents) ? data.adminControl.auditEvents : [];
+  data.adminControl.tokenGrants = Array.isArray(data.adminControl.tokenGrants) ? data.adminControl.tokenGrants : [];
+  data.adminControl.tokenUsage = Array.isArray(data.adminControl.tokenUsage) ? data.adminControl.tokenUsage : [];
+  return data.adminControl;
+}
+
+function authPlanDefinition(planId = "free") {
+  const normalized = String(planId || "free").trim().toLowerCase();
+  return SUBSCRIPTION_PLANS[normalized] || SUBSCRIPTION_PLANS.free;
+}
+
+function positiveNumberOrFallback(values = [], fallback = 0) {
+  for (const value of values) {
+    const number = Number(value);
+    if (Number.isFinite(number) && number > 0) return number;
+  }
+  const fallbackNumber = Number(fallback);
+  return Number.isFinite(fallbackNumber) && fallbackNumber > 0 ? fallbackNumber : 0;
+}
+
+function findEmailLoginUser(data = {}, email = "") {
+  const normalizedEmail = String(email || "").trim().toLowerCase();
+  if (!normalizedEmail) return null;
+  const admin = ensureAdminControlCollections(data);
+  const index = admin.users.findIndex((user) => String(user.email || "").trim().toLowerCase() === normalizedEmail);
+  if (index >= 0) return { user: admin.users[index], index, source: "adminControl" };
+  const account = data.accountControl?.account || {};
+  if (String(account.email || "").trim().toLowerCase() === normalizedEmail && account.accountId) {
+    return {
+      user: {
+        accountId: account.accountId,
+        email: account.email,
+        displayName: account.displayName,
+        workspaceName: account.workspaceName,
+        plan: data.accountControl?.subscription?.plan,
+        planLabel: data.accountControl?.subscription?.label,
+        subscriptionStatus: data.accountControl?.subscription?.status,
+        monthlyTokens: data.accountControl?.subscription?.monthlyTokens,
+        seats: data.accountControl?.subscription?.seats,
+        devices: Array.isArray(data.accountControl?.devices) ? data.accountControl.devices : [],
+        sessions: Array.isArray(data.accountControl?.sessions) ? data.accountControl.sessions : [],
+      },
+      index: -1,
+      source: "accountControl",
+    };
+  }
+  return null;
+}
+
+function emailLoginPlanPayload(existing = null) {
+  if (!existing?.user) {
+    return {
+      plan: "free",
+      planLabel: "Free",
+      subscriptionStatus: "active",
+      monthlyTokens: authPlanDefinition("free").monthlyTokens,
+      seats: authPlanDefinition("free").seats,
+    };
+  }
+  const plan = authPlanDefinition(existing.user.plan || existing.user.data?.accountControl?.subscription?.plan || "free");
+  return {
+    accountId: existing.user.accountId || "",
+    plan: plan.id,
+    planLabel: existing.user.planLabel || existing.user.data?.accountControl?.subscription?.label || plan.label,
+    subscriptionStatus: existing.user.subscriptionStatus || "active",
+    monthlyTokens: positiveNumberOrFallback([
+      existing.user.monthlyTokens,
+      existing.user.data?.accountControl?.subscription?.monthlyTokens,
+    ], plan.monthlyTokens),
+    seats: positiveNumberOrFallback([
+      existing.user.seats,
+      existing.user.data?.accountControl?.subscription?.seats,
+    ], plan.seats || 1),
+    devices: Array.isArray(existing.user.devices) ? existing.user.devices : [],
+    sessions: activeAccountSessionsFromUser(existing.user),
+  };
+}
+
+function writeEmailAuthAudit(data = {}, event = {}) {
+  const admin = ensureAdminControlCollections(data);
+  admin.auditEvents.unshift({
+    id: `auth_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 8)}`,
+    actor: "auth_system",
+    action: event.action || "email_login",
+    accountId: event.accountId || "",
+    detail: event.detail || {},
+    createdAt: new Date().toISOString(),
+  });
+  admin.auditEvents = admin.auditEvents.slice(0, 300);
+}
+
+function upsertAdminSubscriptionForAccount(data = {}, accountControl = {}, options = {}) {
+  const admin = ensureAdminControlCollections(data);
+  const account = accountControl.account || {};
+  const subscription = accountControl.subscription || {};
+  const accountId = String(options.accountId || account.accountId || "").trim();
+  if (!accountId) return null;
+  const timestamp = options.updatedAt || new Date().toISOString();
+  const existingIndex = admin.subscriptions.findIndex((item) => item.accountId === accountId || item.id === `sub_${accountId}`);
+  const existing = existingIndex >= 0 ? admin.subscriptions[existingIndex] : {};
+  const plan = authPlanDefinition(options.plan || subscription.plan || existing.plan || "free");
+  const record = {
+    id: existing.id || `sub_${accountId}`,
+    accountId,
+    plan: plan.id,
+    planLabel: options.planLabel || subscription.label || existing.planLabel || plan.label,
+    status: options.status || subscription.status || existing.status || "active",
+    monthlyTokens: Number(options.monthlyTokens || subscription.monthlyTokens || existing.monthlyTokens || plan.monthlyTokens || 0),
+    seats: Number(options.seats || subscription.seats || existing.seats || plan.seats || 1),
+    cycleStart: subscription.cycleStart || existing.cycleStart || "",
+    cycleEnd: subscription.cycleEnd || existing.cycleEnd || "",
+    activatedAt: subscription.activatedAt || existing.activatedAt || "",
+    activatedByOrderId: options.activatedByOrderId || subscription.activatedByOrderId || existing.activatedByOrderId || "",
+    paymentProvider: options.paymentProvider || subscription.paymentProvider || existing.paymentProvider || "",
+    source: options.source || existing.source || "email_login",
+    createdAt: existing.createdAt || timestamp,
+    updatedAt: timestamp,
+    data: {
+      ...(existing.data || {}),
+      account: {
+        accountId,
+        email: account.email || options.email || "",
+        displayName: account.displayName || "",
+        workspaceName: account.workspaceName || "",
+      },
+      subscription: {
+        ...subscription,
+        plan: plan.id,
+        label: subscription.label || plan.label,
+      },
+      order: options.order ? {
+        id: options.order.id || "",
+        provider: options.order.provider || options.paymentProvider || "",
+        plan: options.order.plan || plan.id,
+        status: options.order.status || "",
+        paidAt: options.order.paidAt || "",
+      } : undefined,
+    },
+  };
+  if (existingIndex >= 0) {
+    admin.subscriptions[existingIndex] = record;
+  } else {
+    admin.subscriptions.unshift(record);
+  }
+  return record;
+}
+
+function findAccountUserByOrder(data = {}, order = {}) {
+  const admin = ensureAdminControlCollections(data);
+  const accountId = String(order.accountId || "").trim();
+  const email = String(order.customerEmail || data.accountControl?.account?.email || "").trim().toLowerCase();
+  const index = admin.users.findIndex((user) => {
+    const sameAccount = accountId && user.accountId === accountId;
+    const sameEmail = email && String(user.email || "").trim().toLowerCase() === email;
+    return sameAccount || sameEmail;
+  });
+  if (index >= 0) return { user: admin.users[index], index, source: "adminControl" };
+  return email ? findEmailLoginUser(data, email) : null;
+}
+
+function upsertEmailLoginUser(data = {}, email = "", existing = null, options = {}) {
+  const admin = ensureAdminControlCollections(data);
+  const accountControl = options.accountControl || data.accountControl || {};
+  const account = accountControl.account || {};
+  const subscription = accountControl.subscription || {};
+  const timestamp = new Date().toISOString();
+  const normalizedEmail = String(email || account.email || "").trim().toLowerCase();
+  const plan = authPlanDefinition(subscription.plan || existing?.user?.plan || existing?.user?.data?.accountControl?.subscription?.plan || "free");
+  const existingIndex = existing?.source === "adminControl"
+    ? existing.index
+    : admin.users.findIndex((user) => String(user.email || "").trim().toLowerCase() === normalizedEmail || user.accountId === account.accountId);
+  const subscriptionRecord = upsertAdminSubscriptionForAccount(data, accountControl, {
+    source: options.subscriptionSource || options.auditAction || (existing ? "email_login" : "email_signup"),
+    email: normalizedEmail || account.email || existing?.user?.email || "",
+    order: options.order,
+    activatedByOrderId: options.activatedByOrderId,
+    paymentProvider: options.paymentProvider,
+    updatedAt: timestamp,
+  });
+  const base = {
+    accountId: account.accountId || existing?.user?.accountId || "",
+    email: normalizedEmail || account.email || existing?.user?.email || "",
+    displayName: account.displayName || existing?.user?.displayName || normalizedEmail || "Customer",
+    workspaceName: account.workspaceName || existing?.user?.workspaceName || data.tenant?.name || "Customer Workspace",
+    status: existing?.user?.status === "banned" ? "banned" : "active",
+    plan: plan.id,
+    planLabel: subscription.label || existing?.user?.planLabel || plan.label,
+    subscriptionStatus: subscription.status || existing?.user?.subscriptionStatus || "active",
+    monthlyTokens: positiveNumberOrFallback([
+      subscription.monthlyTokens,
+      existing?.user?.monthlyTokens,
+      existing?.user?.data?.accountControl?.subscription?.monthlyTokens,
+    ], plan.monthlyTokens),
+    seats: positiveNumberOrFallback([
+      subscription.seats,
+      existing?.user?.seats,
+      existing?.user?.data?.accountControl?.subscription?.seats,
+    ], plan.seats || 1),
+    subscriptionId: subscriptionRecord?.id || existing?.user?.subscriptionId || "",
+    subscription: subscriptionRecord || existing?.user?.subscription || null,
+    usedTokens: Number(accountControl.usage?.monthlyTokensUsed ?? existing?.user?.usedTokens ?? 0),
+    devices: Array.isArray(accountControl.devices) ? accountControl.devices : (existing?.user?.devices || []),
+    sessions: Array.isArray(accountControl.sessions) ? accountControl.sessions : activeAccountSessionsFromUser(existing?.user || {}),
+    lastLoginAt: account.lastLoginAt || timestamp,
+    updatedAt: timestamp,
+    data: {
+      ...(existing?.user?.data || {}),
+      accountControl: {
+        account,
+        subscription,
+        usage: accountControl.usage || {},
+        devices: Array.isArray(accountControl.devices) ? accountControl.devices : [],
+        sessions: Array.isArray(accountControl.sessions) ? accountControl.sessions : [],
+      },
+    },
+  };
+  const isNew = existingIndex < 0;
+  if (isNew) {
+    admin.users.unshift({ ...base, createdAt: timestamp });
+  } else {
+    admin.users[existingIndex] = {
+      ...admin.users[existingIndex],
+      ...base,
+      createdAt: admin.users[existingIndex].createdAt || timestamp,
+    };
+  }
+  writeEmailAuthAudit(data, {
+    action: options.auditAction || (isNew ? "email_signup" : "email_login"),
+    accountId: base.accountId,
+    detail: {
+      emailMasked: maskEmail(base.email),
+      plan: base.plan,
+      subscriptionId: base.subscriptionId,
+      source: existing?.source || "new_email",
+      ...(options.auditDetail || {}),
+    },
+  });
+  return {
+    isNew,
+    user: isNew ? admin.users[0] : admin.users[existingIndex],
+  };
+}
+
+function applyPaidSubscriptionUpgrade(data = {}, paymentResult = {}, paymentProvider = "", options = {}) {
+  const result = paymentResult || {};
+  const order = result.order || {};
+  let accountControl = publicAccountControlState(data, options);
+  const alreadyApplied = Boolean(order.subscriptionAppliedAt);
+  if (result.activated && !alreadyApplied) {
+    accountControl = updateSubscriptionPlan(data, {
+      plan: order.plan,
+      activatedByOrderId: order.id,
+      paymentProvider,
+    }, options);
+    const appliedAt = new Date().toISOString();
+    order.subscriptionAppliedAt = appliedAt;
+    order.updatedAt = appliedAt;
+    const existing = findAccountUserByOrder(data, order);
+    const email = order.customerEmail || data.accountControl?.account?.email || existing?.user?.email || "";
+    upsertEmailLoginUser(data, email, existing, {
+      auditAction: "subscription_upgraded",
+      auditDetail: {
+        orderId: order.id || "",
+        provider: paymentProvider,
+        paidAt: order.paidAt || "",
+      },
+      subscriptionSource: "billing_payment",
+      order,
+      activatedByOrderId: order.id,
+      paymentProvider,
+    });
+  } else if (result.activated && alreadyApplied) {
+    result.idempotent = true;
+    result.activated = false;
+  }
+  return { accountControl, result };
 }
 
 async function sendAuthCodeEmail(data = {}, challenge = {}, code = "") {
-  const { email, missing } = buildAuthEmailConfig(data);
+  const { email, missing } = buildAuthEmailConfig(data, process.env);
   if (missing.length) {
     const error = new Error("Login email is not configured");
     error.statusCode = 400;
@@ -13951,12 +18161,12 @@ async function sendAuthCodeEmail(data = {}, challenge = {}, code = "") {
   }
   return smtpSendMail(email, {
     to: [challenge.email],
-    fromName: email.fromName || "lamboo",
-    subject: "lamboo login code",
+    fromName: email.fromName || "lamboo科技",
+    subject: "lamboo 登录验证码",
     text: [
-      `Your lamboo login code is: ${code}`,
+      `您的 lamboo 登录验证码是：${code}`,
       "",
-      "It expires in 10 minutes. If you did not request this code, ignore this email.",
+      "验证码 10 分钟内有效。若不是您本人操作，请忽略这封邮件。",
     ].join("\n"),
   });
 }
@@ -15260,6 +19470,18 @@ async function buildRealArtifact(stageKey, mission, data) {
       user: JSON.stringify({ stageKey, mission, context }),
       schema: stageArtifactSchema(stageKey),
     }, () => callGeminiStructured(stageKey, mission, context));
+  } else if (AI_PROVIDER === "deepseek") {
+    provider = "deepseek";
+    model = DEEPSEEK_MODEL;
+    raw = await withModelGateway(data, {
+      provider,
+      model,
+      label: `${stageKey}_artifact`,
+      reason: `worker_${stageKey}`,
+      missionId: mission.id,
+      user: JSON.stringify({ stageKey, mission, context }),
+      schema: stageArtifactSchema(stageKey),
+    }, () => callDeepSeekStructured(stageKey, mission, context));
   } else if (AI_PROVIDER === "openai") {
     provider = "openai";
     model = OPENAI_MODEL;
@@ -15275,7 +19497,12 @@ async function buildRealArtifact(stageKey, mission, data) {
   } else if (AI_PROVIDER === "codex-cli" && CODEX_CLI_STAGES.has(stageKey)) {
     provider = "codex-cli";
     model = CODEX_MODEL || "codex-default";
-    raw = await callCodexCliStructured(stageKey, mission, context);
+    try {
+      raw = await callCodexCliStructured(stageKey, mission, context);
+    } catch (error) {
+      console.warn(`Codex CLI ${stageKey} worker is unavailable; using the local stage executor: ${error.message || error}`);
+      return null;
+    }
   } else {
     return null;
   }
@@ -15495,15 +19722,19 @@ async function buildStageArtifact(stageKey, mission, data) {
 
 function parseJson(req) {
   return new Promise((resolve, reject) => {
-    let body = "";
+    const chunks = [];
+    let length = 0;
     req.on("data", (chunk) => {
-      body += chunk;
-      if (body.length > 12_000_000) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      chunks.push(buffer);
+      length += buffer.length;
+      if (length > 12_000_000) {
         reject(new Error("Request body too large"));
         req.destroy();
       }
     });
     req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
       if (!body) return resolve({});
       try {
         resolve(JSON.parse(body));
@@ -15516,15 +19747,18 @@ function parseJson(req) {
 
 function parseRawBody(req) {
   return new Promise((resolve, reject) => {
-    let body = "";
+    const chunks = [];
+    let length = 0;
     req.on("data", (chunk) => {
-      body += chunk;
-      if (body.length > 12_000_000) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      chunks.push(buffer);
+      length += buffer.length;
+      if (length > 12_000_000) {
         reject(new Error("Request body too large"));
         req.destroy();
       }
     });
-    req.on("end", () => resolve(body));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });
 }
@@ -15534,12 +19768,33 @@ function parseUrlEncodedBody(text = "") {
 }
 
 function sendJson(res, status, payload, headers = {}) {
+  let body;
+  try {
+    body = JSON.stringify(payload);
+  } catch (error) {
+    const fallback = {
+      error: "Response serialization failed",
+      code: "RESPONSE_SERIALIZATION_FAILED",
+      message: error?.message || "Unable to serialize response payload.",
+    };
+    status = 500;
+    body = JSON.stringify(fallback);
+  }
   res.writeHead(status, {
     ...headers,
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
   });
-  res.end(JSON.stringify(payload));
+  res.end(body);
+}
+
+function sendText(res, status, text = "", headers = {}) {
+  res.writeHead(status, {
+    ...headers,
+    "Content-Type": "text/plain; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(String(text || ""));
 }
 
 function sendError(res, status, message, details = {}) {
@@ -17756,6 +22011,7 @@ async function executeCeoCommand(data, {
   currentMissionId = "",
   autoRun = false,
   attachments = [],
+  industryPackId = "",
   plannedOverride = null,
 } = {}) {
   const currentIndex = currentMissionId
@@ -17773,6 +22029,7 @@ async function executeCeoCommand(data, {
       mode: currentMission ? "command_with_context" : "command_new",
       currentMission,
       attachments: commandAttachments,
+      industryPackId,
       profile: sanitizeProfileForModel(data.profile || {}),
       recentMissions: (data.missions || []).slice(0, 5).map((mission) => ({
         id: mission.id,
@@ -18303,6 +22560,11 @@ function normalizeMission(mission = {}) {
 function normalizeRuntimeData(data) {
   const normalized = {
     ...data,
+    conversations: Array.isArray(data.conversations) ? data.conversations : [],
+    messages: Array.isArray(data.messages) ? data.messages : [],
+    tickets: Array.isArray(data.tickets) ? data.tickets : [],
+    workflowRuns: Array.isArray(data.workflowRuns) ? data.workflowRuns : [],
+    workflowSteps: Array.isArray(data.workflowSteps) ? data.workflowSteps : [],
     knowledgeDocuments: (data.knowledgeDocuments || []).map(normalizeKnowledgeDocument),
     missions: (data.missions || []).map(normalizeMission),
     agentRuns: (data.agentRuns || []).map(normalizeAgentRun),
@@ -18317,8 +22579,10 @@ function normalizeRuntimeData(data) {
     customerService: normalizeCustomerServiceState(data.customerService || {}),
     profile: normalizeProfile(data.profile || {}),
   };
-  ensureCustomerServiceKnowledgeDocuments(normalized);
-  syncCustomerServiceKnowledgeFromDocs(normalized);
+  if (!normalized.customerService?.emptyWorkspace) {
+    ensureCustomerServiceKnowledgeDocuments(normalized);
+    syncCustomerServiceKnowledgeFromDocs(normalized);
+  }
   ensureAgentRunsForAllMissions(normalized);
   if (Array.isArray(data.evaluationCases)) {
     normalized.evaluationCases = data.evaluationCases.map(normalizeEvalCase);
@@ -19790,6 +24054,10 @@ function buildClientState(data) {
   const redactedData = redactSecrets(normalizedData);
   const clientState = { ...redactedData, summary: summarize(normalizedData), evalCases: getEvaluationCases(normalizedData) };
   clientState.profile = sanitizeProfileForClient(normalizedData.profile || {});
+  clientState.industryPacks = getIndustryPacks();
+  clientState.selectedIndustryPack = getIndustryPack(clientState.profile.industryPackId) || getIndustryPack("commerce");
+  clientState.industryCeoContext = buildIndustryCeoContext(clientState.selectedIndustryPack);
+  clientState.industryProductBlueprint = buildIndustryProductBlueprint(clientState.selectedIndustryPack);
   clientState.enterpriseSecurityConfig = sanitizeEnterpriseSecurityConfigForClient(normalizedData.enterpriseSecurity || {});
   clientState.dataSources = (normalizedData.dataSources || []).map(sanitizeDataSourceForClient);
   clientState.documentSources = (normalizedData.documentSources || []).map(compactDocumentSourceForMemory);
@@ -19805,6 +24073,9 @@ function buildClientState(data) {
   clientState.artifactRegistry = buildArtifactRegistry(clientState);
   clientState.agentCapabilities = capabilityRegistryForModel();
   clientState.skillCapabilities = buildSkillCapabilitiesForClient(normalizedData);
+  clientState.skillInstallApprovals = listSkillInstallApprovals(normalizedData)
+    .slice(0, 20)
+    .map(sanitizeSkillInstallApprovalForClient);
   clientState.hybridRuntime = buildHybridRuntimeState(normalizedData, {
     env: process.env,
     paths: {
@@ -19943,9 +24214,11 @@ async function buildClientStateWithControlPlane(data, req = {}, options = {}) {
 }
 
 async function handleApi(req, res, url) {
-  const data = loadData();
   const method = req.method;
   const pathname = url.pathname;
+  if (await handleFastWecomCallback(req, res, url)) return;
+  const rootData = loadData();
+  let data = rootData;
 
   if (shouldProxyToCloudControlPlane(pathname)) {
     try {
@@ -19962,8 +24235,57 @@ async function handleApi(req, res, url) {
     }
   }
 
+  if (!isRootScopedApiPath(pathname)) {
+    try {
+      data = await resolveRequestWorkspaceData(rootData, req, {
+        allowGuest: method === "GET" && pathname === "/api/state",
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 401, error.message || "Account login is required", {
+        code: error.code || "ACCOUNT_LOGIN_REQUIRED",
+      });
+    }
+  }
+
   if (method === "GET" && pathname === "/api/state") {
     return sendJson(res, 200, await buildClientStateWithControlPlane(data, req));
+  }
+
+  if (method === "GET" && pathname === "/api/industry-packs") {
+    const queryText = url.searchParams.get("q") || url.searchParams.get("query") || "";
+    const resolved = queryText ? resolveIndustryPackFromText(queryText) : null;
+    return sendJson(res, 200, {
+      industryPacks: getIndustryPacks(),
+      resolved,
+    });
+  }
+
+  const industryPackMatch = pathname.match(/^\/api\/industry-packs\/([^/]+)$/);
+  if (method === "GET" && industryPackMatch) {
+    const pack = getIndustryPack(decodeURIComponent(industryPackMatch[1]));
+    if (!pack) {
+      return sendError(res, 404, "Industry pack not found", {
+        code: "INDUSTRY_PACK_NOT_FOUND",
+      });
+    }
+    return sendJson(res, 200, {
+      industryPack: pack,
+      ceoContext: buildIndustryCeoContext(pack),
+    });
+  }
+
+  if (method === "POST" && pathname === "/api/industry-packs/resolve") {
+    try {
+      const body = await parseJson(req);
+      const text = body?.text || body?.request || body?.prompt || "";
+      return sendJson(res, 200, {
+        resolved: resolveIndustryPackFromText(text, body?.fallbackId),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 400, error.message || "Industry pack resolve failed", {
+        code: "INDUSTRY_PACK_RESOLVE_FAILED",
+      });
+    }
   }
 
   if (method === "GET" && pathname === "/api/hybrid/status") {
@@ -20006,16 +24328,26 @@ async function handleApi(req, res, url) {
   }
 
   if (method === "GET" && pathname === "/api/account/status") {
+    const scopedData = await resolveRequestWorkspaceData(data, req, { allowGuest: true });
+    const state = await buildClientStateWithControlPlane(scopedData, req);
     return sendJson(res, 200, {
-      accountControl: publicAccountControlState(data, { env: process.env }),
-      state: buildClientState(data),
+      accountControl: state.accountControl,
+      state,
     });
   }
 
   if (method === "GET" && pathname === "/api/billing/status") {
+    const scopedData = await resolveRequestWorkspaceData(data, req, { allowGuest: true });
+    const state = await buildClientStateWithControlPlane(scopedData, req);
     return sendJson(res, 200, {
-      billingGateway: buildBillingGatewayState(data, { env: process.env }),
-      state: buildClientState(data),
+      billingGateway: state.billingGateway,
+      state,
+    });
+  }
+
+  if (method === "GET" && pathname === "/api/public/pricing") {
+    return sendJson(res, 200, {
+      pricing: buildPublicPricingState(data),
     });
   }
 
@@ -20209,7 +24541,7 @@ async function handleApi(req, res, url) {
       saveData(data);
       return sendJson(res, 200, {
         challenge: challengeResult.publicChallenge,
-        state: buildClientState(data),
+        state: buildClientState(createGuestWorkspaceData(data)),
       });
     } catch (error) {
       return sendError(res, error.statusCode || 400, error.message || "Login code request failed", {
@@ -20223,18 +24555,36 @@ async function handleApi(req, res, url) {
     try {
       const body = await parseJson(req);
       const verified = verifyEmailAuthChallenge(data, body || {}, { env: process.env });
+      const existingEmailUser = findEmailLoginUser(data, verified.email);
+      const loginPlan = emailLoginPlanPayload(existingEmailUser);
+      const loginIdentity = emailAccountIdentity(data, existingEmailUser?.user || {}, verified.email);
+      const loginDisplayName = loginIdentity.displayName;
+      const loginWorkspaceName = loginIdentity.workspaceName;
       const accountControl = loginAccount(data, {
         email: verified.email,
-        displayName: data.profile?.ownerName || data.tenant?.name || "Owner",
-        workspaceName: data.tenant?.name || "Founder Workspace",
+        displayName: loginDisplayName,
+        workspaceName: loginWorkspaceName,
         sessionHash: verified.sessionHash,
         loginMethod: "email_otp",
+        ...loginPlan,
       }, { env: process.env });
+      const registration = upsertEmailLoginUser(data, verified.email, existingEmailUser);
+      const workspaceResult = ensureAccountWorkspaceData(
+        data,
+        data.accountControl?.account?.accountId || registration.user.accountId,
+        data.accountControl,
+        registration.user,
+      );
       saveData(data);
       return sendJson(res, 200, {
         challenge: verified.challenge,
         accountControl,
-        state: buildClientState(data),
+        registration: {
+          isNew: registration.isNew,
+          accountId: registration.user.accountId,
+          plan: registration.user.plan,
+        },
+        state: buildClientState(workspaceResult.data || data),
       }, {
         "Set-Cookie": authCookieHeader(verified.sessionToken),
       });
@@ -20250,10 +24600,16 @@ async function handleApi(req, res, url) {
     try {
       const body = await parseJson(req);
       const accountControl = loginAccount(data, body || {}, { env: process.env });
+      const workspaceResult = ensureAccountWorkspaceData(
+        data,
+        data.accountControl?.account?.accountId || accountControl.account?.accountId,
+        data.accountControl,
+        { email: data.accountControl?.account?.email, displayName: data.accountControl?.account?.displayName },
+      );
       saveData(data);
       return sendJson(res, 200, {
         accountControl,
-        state: buildClientState(data),
+        state: buildClientState(workspaceResult.data || data),
       });
     } catch (error) {
       return sendError(res, error.statusCode || 400, error.message || "Account login failed", {
@@ -20264,11 +24620,12 @@ async function handleApi(req, res, url) {
 
   if (method === "POST" && pathname === "/api/account/logout") {
     try {
+      revokeLocalSessionForRequest(data, req, process.env);
       const accountControl = logoutAccount(data, { env: process.env });
       saveData(data);
       return sendJson(res, 200, {
         accountControl,
-        state: buildClientState(data),
+        state: buildClientState(createGuestWorkspaceData(data)),
       }, {
         "Set-Cookie": clearAuthCookieHeader(),
       });
@@ -20282,11 +24639,21 @@ async function handleApi(req, res, url) {
   if (method === "POST" && pathname === "/api/account/device/bind") {
     try {
       const body = await parseJson(req);
-      const accountControl = bindCurrentDevice(data, body || {}, { env: process.env });
-      saveData(data);
+      const scopedData = await resolveRequestWorkspaceData(data, req);
+      const accountControl = bindCurrentDevice(scopedData, body || {}, { env: process.env });
+      const accountEmail = scopedData.accountControl?.account?.email || accountControl.account?.email || "";
+      if (accountEmail) {
+        const existingEmailUser = findEmailLoginUser(data, accountEmail);
+        upsertEmailLoginUser(data, accountEmail, existingEmailUser, {
+          accountControl: scopedData.accountControl,
+          auditAction: "device_bind",
+          auditDetail: { deviceId: body?.deviceId || body?.id || "" },
+        });
+      }
+      saveData(scopedData);
       return sendJson(res, 200, {
         accountControl,
-        state: buildClientState(data),
+        state: buildClientState(scopedData),
       });
     } catch (error) {
       return sendError(res, error.statusCode || 400, error.message || "Device binding failed", {
@@ -20298,11 +24665,21 @@ async function handleApi(req, res, url) {
   if (method === "POST" && pathname === "/api/account/plan") {
     try {
       const body = await parseJson(req);
-      const accountControl = updateSubscriptionPlan(data, body || {}, { env: process.env });
-      saveData(data);
+      const scopedData = await resolveRequestWorkspaceData(data, req);
+      const accountControl = updateSubscriptionPlan(scopedData, body || {}, { env: process.env });
+      const accountEmail = scopedData.accountControl?.account?.email || accountControl.account?.email || "";
+      if (accountEmail) {
+        upsertEmailLoginUser(data, accountEmail, findEmailLoginUser(data, accountEmail), {
+          accountControl: scopedData.accountControl,
+          subscriptionSource: "account_plan_update",
+          auditAction: "account_plan_update",
+          auditDetail: { plan: body?.plan || body?.planId || "" },
+        });
+      }
+      saveData(scopedData);
       return sendJson(res, 200, {
         accountControl,
-        state: buildClientState(data),
+        state: buildClientState(scopedData),
       });
     } catch (error) {
       return sendError(res, error.statusCode || 400, error.message || "Subscription update failed", {
@@ -20348,21 +24725,7 @@ async function handleApi(req, res, url) {
       const rawBody = await parseRawBody(req);
       const params = parseUrlEncodedBody(rawBody);
       const result = applyPaymentNotification(data, "alipay", params, { env: process.env });
-      let accountControl = publicAccountControlState(data, { env: process.env });
-      const alreadyApplied = Boolean(result.order?.subscriptionAppliedAt);
-      if (result.activated && !alreadyApplied) {
-        accountControl = updateSubscriptionPlan(data, {
-          plan: result.order.plan,
-          activatedByOrderId: result.order.id,
-          paymentProvider: "alipay",
-        }, { env: process.env });
-        const appliedAt = new Date().toISOString();
-        result.order.subscriptionAppliedAt = appliedAt;
-        result.order.updatedAt = appliedAt;
-      } else if (result.activated && alreadyApplied) {
-        result.idempotent = true;
-        result.activated = false;
-      }
+      applyPaidSubscriptionUpgrade(data, result, "alipay", { env: process.env });
       saveData(data);
       res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
       return res.end("success");
@@ -20381,21 +24744,7 @@ async function handleApi(req, res, url) {
         headers: req.headers,
         rawBody,
       });
-      let accountControl = publicAccountControlState(data, { env: process.env });
-      const alreadyApplied = Boolean(result.order?.subscriptionAppliedAt);
-      if (result.activated && !alreadyApplied) {
-        accountControl = updateSubscriptionPlan(data, {
-          plan: result.order.plan,
-          activatedByOrderId: result.order.id,
-          paymentProvider: "wechat_pay",
-        }, { env: process.env });
-        const appliedAt = new Date().toISOString();
-        result.order.subscriptionAppliedAt = appliedAt;
-        result.order.updatedAt = appliedAt;
-      } else if (result.activated && alreadyApplied) {
-        result.idempotent = true;
-        result.activated = false;
-      }
+      const { accountControl } = applyPaidSubscriptionUpgrade(data, result, "wechat_pay", { env: process.env });
       saveData(data);
       return sendJson(res, 200, {
         code: "SUCCESS",
@@ -20413,11 +24762,24 @@ async function handleApi(req, res, url) {
   if (method === "POST" && pathname === "/api/account/tokens/consume") {
     try {
       const body = await parseJson(req);
-      const accountControl = consumeAccountTokens(data, body || {}, { env: process.env });
-      saveData(data);
+      const scopedData = await resolveRequestWorkspaceData(data, req);
+      const accountControl = consumeAccountTokens(scopedData, body || {}, { env: process.env });
+      const accountEmail = scopedData.accountControl?.account?.email || accountControl.account?.email || "";
+      if (accountEmail) {
+        upsertEmailLoginUser(data, accountEmail, findEmailLoginUser(data, accountEmail), {
+          accountControl: scopedData.accountControl,
+          auditAction: "token_consume",
+          auditDetail: {
+            tokens: body?.tokens || body?.estimatedTotalTokens || 0,
+            reason: body?.reason || "",
+            missionId: body?.missionId || "",
+          },
+        });
+      }
+      saveData(scopedData);
       return sendJson(res, 200, {
         accountControl,
-        state: buildClientState(data),
+        state: buildClientState(scopedData),
       });
     } catch (error) {
       return sendError(res, error.statusCode || 400, error.message || "Token quota check failed", {
@@ -20429,6 +24791,36 @@ async function handleApi(req, res, url) {
 
   if (method === "GET" && pathname === "/api/skills") {
     return sendJson(res, 200, { skills: buildSkillCapabilitiesForClient(data), state: buildClientState(data) });
+  }
+
+  if (method === "GET" && pathname === "/api/skills/production-readiness") {
+    return sendJson(res, 200, {
+      report: buildSkillProductionReadinessReport(data),
+      state: buildClientState(data),
+    });
+  }
+
+  if (method === "POST" && pathname === "/api/skills/resolution-report") {
+    try {
+      const body = await parseJson(req);
+      const reportPath = resolveCapabilityResolutionReportPath(data, body || {});
+      if (!isAllowedCapabilityResolutionReportPath(reportPath)) {
+        return sendError(res, 403, "Capability resolution report path is not allowed.", {
+          code: "CAPABILITY_REPORT_PATH_NOT_ALLOWED",
+        });
+      }
+      if (!fs.existsSync(reportPath) || !fs.statSync(reportPath).isFile()) {
+        return sendError(res, 404, "Capability resolution report was not found.", {
+          code: "CAPABILITY_REPORT_NOT_FOUND",
+        });
+      }
+      const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+      return sendJson(res, 200, { reportPath, report });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Capability resolution report read failed.", {
+        code: error.code || "CAPABILITY_REPORT_READ_FAILED",
+      });
+    }
   }
 
   if (method === "POST" && pathname === "/api/skills/acquire") {
@@ -20606,6 +24998,9 @@ async function handleApi(req, res, url) {
     } catch (error) {
       return sendError(res, error.statusCode || 500, error.message || "Customer service channel config failed", {
         code: error.code || "CUSTOMER_SERVICE_CHANNEL_CONFIG_FAILED",
+        missing: error.missing || [],
+        invalid: error.invalid || [],
+        details: error.details || {},
       });
     }
   }
@@ -20620,6 +25015,8 @@ async function handleApi(req, res, url) {
         status: result.status,
         code: result.code,
         missing: result.missing || [],
+        invalid: result.invalid || [],
+        details: result.details || {},
       });
       saveData(data);
       await persistCustomerServiceProduction(data, "channel_connection_tested");
@@ -20627,11 +25024,230 @@ async function handleApi(req, res, url) {
       return sendJson(res, result.status === "blocked" ? 409 : 200, {
         result,
         customerService: sanitizeCustomerServiceForClient(data.customerService),
-        state: buildClientState(data),
       });
     } catch (error) {
       return sendError(res, error.statusCode || 500, error.message || "Customer service channel test failed", {
         code: error.code || "CUSTOMER_SERVICE_CHANNEL_TEST_FAILED",
+      });
+    }
+  }
+
+  const customerServiceWecomServicerDiagnoseMatch = pathname.match(/^\/api\/customer-service\/channels\/([^/]+)\/servicers\/diagnose$/);
+  if (method === "POST" && customerServiceWecomServicerDiagnoseMatch) {
+    try {
+      const platform = decodeURIComponent(customerServiceWecomServicerDiagnoseMatch[1]).trim().toLowerCase();
+      if (platform !== "wechat") {
+        return sendError(res, 404, "Customer service servicer diagnostics are only implemented for Enterprise WeChat.", {
+          code: "CUSTOMER_SERVICE_SERVICER_DIAGNOSTIC_UNSUPPORTED",
+        });
+      }
+      const body = await parseJson(req);
+      const customerService = ensureCustomerServiceState(data);
+      const channel = findWecomCustomerServiceChannel(customerService, body?.storeId);
+      const validation = validateCustomerServiceChannelConfig("wechat", channel?.config || {});
+      if (!channel || !validation.ok || validation.mode !== "wecom_callback") {
+        return sendError(res, 409, "Enterprise WeChat callback config is incomplete", {
+          code: "WECOM_CALLBACK_CONFIG_MISSING",
+          missing: validation.missing,
+          invalid: validation.invalid || [],
+        });
+      }
+      const config = channel.config || {};
+      const accessToken = await getWecomCustomerServiceAccessToken(config);
+      const openKfidResolution = await resolveWecomCustomerServiceOpenKfid(data, config, body?.openKfid || config.openKfid || config.externalStoreId || "");
+      const openKfid = openKfidResolution.openKfid;
+      const sanitizeAccount = (account = {}) => ({
+        openKfid: String(account.open_kfid || account.openKfid || ""),
+        name: String(account.name || ""),
+        managePrivilege: account.manage_privilege,
+      });
+      const sanitizeServicer = (servicer = {}) => ({
+        keys: Object.keys(servicer || {}),
+        userid: String(servicer.userid || servicer.userId || servicer.user_id || servicer.open_userid || servicer.openUserid || ""),
+        name: String(servicer.name || servicer.user_name || servicer.userName || ""),
+        status: servicer.status,
+        departmentId: servicer.department_id,
+      });
+      const sanitizeDepartment = (department = {}) => ({
+        id: department.id,
+        name: String(department.name || ""),
+        parentid: department.parentid,
+        order: department.order,
+      });
+      const sanitizeUser = (user = {}) => ({
+        userid: String(user.userid || user.userId || ""),
+        name: String(user.name || ""),
+        department: Array.isArray(user.department) ? user.department : undefined,
+      });
+      const capture = async (fn) => {
+        try {
+          return { ok: true, value: await fn() };
+        } catch (error) {
+          return {
+            ok: false,
+            error: {
+              code: error.code || "",
+              errcode: error.wecomErrcode,
+              message: error.message || "Enterprise WeChat diagnostic request failed.",
+            },
+          };
+        }
+      };
+      const accountsResult = await capture(() => listWecomCustomerServiceAccounts(config, { timeoutMs: 15000 }));
+      const servicersResult = await capture(() => listWecomCustomerServiceServicers(config, accessToken, openKfid, { timeoutMs: 15000 }));
+      const departmentsResult = await capture(() => listWecomDepartments(config, accessToken, body?.departmentId ?? "", { timeoutMs: 15000 }));
+      const rawDepartments = Array.isArray(departmentsResult.value?.department) ? departmentsResult.value.department : [];
+      const requestedDepartmentIds = Array.isArray(body?.departmentIds)
+        ? body.departmentIds.map((item) => Number(item)).filter((item) => Number.isInteger(item) && item > 0)
+        : [];
+      const departmentIds = (requestedDepartmentIds.length ? requestedDepartmentIds : rawDepartments.map((item) => Number(item.id)).filter((item) => Number.isInteger(item) && item > 0))
+        .slice(0, Number(body?.departmentLimit || 5) || 5);
+      const usersByDepartment = [];
+      for (const departmentId of departmentIds) {
+        const usersResult = await capture(() => listWecomDepartmentUsers(config, accessToken, departmentId, {
+          fetchChild: body?.fetchChild !== false,
+          timeoutMs: 15000,
+        }));
+        usersByDepartment.push({
+          departmentId,
+          ok: usersResult.ok,
+          errcode: usersResult.value?.errcode,
+          errmsg: usersResult.value?.errmsg,
+          error: usersResult.error || null,
+          users: Array.isArray(usersResult.value?.userlist) ? usersResult.value.userlist.map(sanitizeUser) : [],
+        });
+      }
+      return sendJson(res, 200, {
+        result: {
+          platform,
+          storeId: String(config.storeId || ""),
+          openKfid,
+          accounts: accountsResult.ok ? accountsResult.value.map(sanitizeAccount) : [],
+          accountError: accountsResult.error || null,
+          servicerList: {
+            errcode: servicersResult.value?.errcode,
+            errmsg: servicersResult.value?.errmsg,
+            error: servicersResult.error || null,
+            servicers: Array.isArray(servicersResult.value?.servicer_list) ? servicersResult.value.servicer_list.map(sanitizeServicer) : [],
+          },
+          departments: {
+            errcode: departmentsResult.value?.errcode,
+            errmsg: departmentsResult.value?.errmsg,
+            error: departmentsResult.error || null,
+            items: rawDepartments.map(sanitizeDepartment),
+          },
+          usersByDepartment,
+        },
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Enterprise WeChat servicer diagnostic failed", {
+        code: error.code || "WECOM_SERVICER_DIAGNOSTIC_FAILED",
+        wecomErrcode: error.wecomErrcode,
+      });
+    }
+  }
+
+  const customerServiceWecomServicerAddMatch = pathname.match(/^\/api\/customer-service\/channels\/([^/]+)\/servicers\/add$/);
+  if (method === "POST" && customerServiceWecomServicerAddMatch) {
+    try {
+      const platform = decodeURIComponent(customerServiceWecomServicerAddMatch[1]).trim().toLowerCase();
+      if (platform !== "wechat") {
+        return sendError(res, 404, "Customer service servicer add is only implemented for Enterprise WeChat.", {
+          code: "CUSTOMER_SERVICE_SERVICER_ADD_UNSUPPORTED",
+        });
+      }
+      const body = await parseJson(req);
+      if (body?.confirm !== true) {
+        return sendError(res, 400, "Adding Enterprise WeChat servicers requires confirm: true.", {
+          code: "WECOM_SERVICER_ADD_CONFIRM_REQUIRED",
+        });
+      }
+      const customerService = ensureCustomerServiceState(data);
+      const channel = findWecomCustomerServiceChannel(customerService, body?.storeId);
+      const validation = validateCustomerServiceChannelConfig("wechat", channel?.config || {});
+      if (!channel || !validation.ok || validation.mode !== "wecom_callback") {
+        return sendError(res, 409, "Enterprise WeChat callback config is incomplete", {
+          code: "WECOM_CALLBACK_CONFIG_MISSING",
+          missing: validation.missing,
+          invalid: validation.invalid || [],
+        });
+      }
+      const config = channel.config || {};
+      const accessToken = await getWecomCustomerServiceAccessToken(config);
+      const openKfidResolution = await resolveWecomCustomerServiceOpenKfid(data, config, body?.openKfid || config.openKfid || config.externalStoreId || "");
+      const targetOpenKfid = String(body?.rawOpenKfid || "").trim() || openKfidResolution.openKfid;
+      const addResponse = await addWecomCustomerServiceServicers(config, accessToken, targetOpenKfid, {
+        userIds: body?.userIds,
+        departmentIds: body?.departmentIds,
+      });
+      const servicerResponse = await listWecomCustomerServiceServicers(config, accessToken, openKfidResolution.openKfid, { timeoutMs: 15000 });
+      const event = recordCustomerServiceEvent(data, "wecom_servicer_added", {
+        platform,
+        storeId: String(config.storeId || ""),
+        openKfid: targetOpenKfid,
+        userCount: Array.isArray(body?.userIds) ? body.userIds.length : 0,
+        departmentCount: Array.isArray(body?.departmentIds) ? body.departmentIds.length : 0,
+      });
+      saveData(data);
+      await persistCustomerServiceProduction(data, "wecom_servicer_added");
+      broadcastCustomerServiceEvent(data, event);
+      return sendJson(res, 200, {
+        result: {
+          status: "completed",
+          code: "WECOM_SERVICER_ADD_COMPLETED",
+          response: addResponse,
+          openKfid: targetOpenKfid,
+          servicers: Array.isArray(servicerResponse?.servicer_list)
+            ? servicerResponse.servicer_list.map((item) => ({ userid: String(item.userid || ""), status: item.status }))
+            : [],
+        },
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Enterprise WeChat servicer add failed", {
+        code: error.code || "WECOM_SERVICER_ADD_FAILED",
+        wecomErrcode: error.wecomErrcode,
+      });
+    }
+  }
+
+  const customerServiceChannelSyncMatch = pathname.match(/^\/api\/customer-service\/channels\/([^/]+)\/sync$/);
+  if (method === "POST" && customerServiceChannelSyncMatch) {
+    try {
+      const platform = decodeURIComponent(customerServiceChannelSyncMatch[1]).trim().toLowerCase();
+      if (platform !== "wechat") {
+        return sendError(res, 404, "Customer service active sync is only implemented for Enterprise WeChat.", {
+          code: "CUSTOMER_SERVICE_ACTIVE_SYNC_UNSUPPORTED",
+        });
+      }
+      const body = await parseJson(req);
+      const result = await syncWecomCustomerServiceMessages(data, body || {});
+      const event = recordCustomerServiceEvent(data, "channel_active_sync_completed", {
+        platform,
+        status: result.status,
+        code: result.code,
+        storeId: result.storeId,
+        pulled: result.pulled,
+        ingested: result.ingested,
+        duplicateCount: result.duplicateCount,
+      });
+      saveData(data);
+      await persistCustomerServiceProduction(data, "channel_active_sync_completed");
+      broadcastCustomerServiceEvent(data, event);
+      const safeCustomerService = sanitizeCustomerServiceForClient(data.customerService);
+      return sendJson(res, 200, {
+        result,
+        customerService: safeCustomerService,
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      saveData(data);
+      return sendError(res, error.statusCode || 500, error.message || "Customer service active sync failed", {
+        code: error.code || "CUSTOMER_SERVICE_ACTIVE_SYNC_FAILED",
+        wecomErrcode: error.wecomErrcode,
+        customerService: sanitizeCustomerServiceForClient(data.customerService),
+        state: buildClientState(data),
       });
     }
   }
@@ -20666,6 +25282,210 @@ async function handleApi(req, res, url) {
     } catch (error) {
       return sendError(res, error.statusCode || 500, error.message || "Customer service quick action failed", {
         code: error.code || "CUSTOMER_SERVICE_QUICK_ACTION_FAILED",
+      });
+    }
+  }
+
+  if ((method === "GET" || method === "POST") && pathname === "/api/customer-service/wecom/callback") {
+    try {
+      const customerService = ensureCustomerServiceState(data);
+      const query = Object.fromEntries(url.searchParams.entries());
+      const channel = findWecomCustomerServiceChannel(customerService, query.storeId);
+      const validation = validateCustomerServiceChannelConfig("wechat", channel?.config || {});
+      if (!channel || !validation.ok || validation.mode !== "wecom_callback") {
+        if (channel) {
+          recordCustomerServiceChannelCallbackFailure(data, "wechat", {
+            method,
+            storeId: String(query.storeId || channel.config?.storeId || ""),
+            code: "WECOM_CALLBACK_CONFIG_MISSING",
+            message: "企业微信回调到达，但 lamboo 当前企微通道配置不完整。",
+          });
+        }
+        return sendError(res, 409, "Enterprise WeChat callback config is incomplete", {
+          code: "WECOM_CALLBACK_CONFIG_MISSING",
+          missing: validation.missing,
+          invalid: validation.invalid || [],
+          details: validation.details || {},
+          mode: validation.mode,
+        });
+      }
+      const config = channel.config || {};
+      const token = coerceCustomerServiceConfigValue(config.token);
+      const encodingAesKey = coerceCustomerServiceConfigValue(config.encodingAesKey);
+      const corpId = coerceCustomerServiceConfigValue(config.corpId);
+      const timestamp = String(query.timestamp || "");
+      const nonce = String(query.nonce || "");
+      const signature = String(query.msg_signature || query.signature || "");
+      if (method === "GET") {
+        const encryptedEcho = String(query.echostr || "");
+        if (!verifyWecomCallbackSignature(token, timestamp, nonce, encryptedEcho, signature)) {
+          recordCustomerServiceChannelCallbackFailure(data, "wechat", {
+            method: "GET",
+            storeId: String(query.storeId || config.storeId || ""),
+            code: "WECOM_CALLBACK_SIGNATURE_INVALID",
+            message: "企业微信 URL 验证签名失败，请确认回调 Token 与企业微信后台完全一致。",
+          });
+          return sendText(res, 401, "signature invalid");
+        }
+        let decryptedEcho;
+        try {
+          decryptedEcho = decryptWecomCallbackMessage(encodingAesKey, encryptedEcho, corpId);
+        } catch (error) {
+          recordCustomerServiceChannelCallbackFailure(data, "wechat", {
+            method: "GET",
+            storeId: String(query.storeId || config.storeId || ""),
+            code: error.code || "WECOM_CALLBACK_DECRYPT_FAILED",
+            message: "企业微信 URL 验证解密失败，请确认 EncodingAESKey 与企业微信后台完全一致。",
+          });
+          throw error;
+        }
+        const verifiedStoreId = String(query.storeId || config.storeId || "").trim();
+        setImmediate(() => {
+          try {
+            const verifiedChannel = markCustomerServiceChannelPlatformVerified(data, "wechat", {
+              storeId: verifiedStoreId,
+              source: "wecom_url_verification",
+              method: "GET",
+            });
+            const event = recordCustomerServiceEvent(data, "wecom_callback_verified", {
+              platform: "wechat",
+              storeId: verifiedStoreId,
+              channelStatus: verifiedChannel.status,
+              verifiedAt: verifiedChannel.platformVerifiedAt,
+            });
+            saveData(data);
+            persistCustomerServiceProduction(data, "wecom_callback_verified").catch(() => {});
+            broadcastCustomerServiceEvent(data, event);
+          } catch (diagnosticError) {
+            console.warn("Enterprise WeChat callback verification diagnostic failed", diagnosticError);
+          }
+        });
+        return sendText(res, 200, decryptedEcho.xml);
+      }
+
+      const rawBody = await parseRawBody(req);
+      const encryptedMessage = xmlValue(rawBody, "Encrypt");
+      if (!encryptedMessage) {
+        recordCustomerServiceChannelCallbackFailure(data, "wechat", {
+          method: "POST",
+          storeId: String(query.storeId || config.storeId || ""),
+          code: "WECOM_CALLBACK_ENCRYPT_MISSING",
+          message: "企业微信回调体缺少 Encrypt 字段。",
+        });
+        return sendError(res, 400, "Enterprise WeChat callback payload is missing Encrypt", {
+          code: "WECOM_CALLBACK_ENCRYPT_MISSING",
+        });
+      }
+      if (!verifyWecomCallbackSignature(token, timestamp, nonce, encryptedMessage, signature)) {
+        console.warn("Enterprise WeChat callback signature invalid", {
+          storeId: String(query.storeId || ""),
+          channelId: String(channel.id || ""),
+          configStoreId: String(config.storeId || ""),
+          tokenLength: token.length,
+          encodingAesKeyLength: encodingAesKey.length,
+          encryptedMessageLength: encryptedMessage.length,
+        });
+        recordCustomerServiceChannelCallbackFailure(data, "wechat", {
+          method: "POST",
+          storeId: String(query.storeId || config.storeId || ""),
+          code: "WECOM_CALLBACK_SIGNATURE_INVALID",
+          message: "企业微信消息回调签名失败，请确认回调 Token 与企业微信后台完全一致。",
+        });
+        return sendText(res, 401, "signature invalid");
+      }
+      let decrypted;
+      try {
+        decrypted = decryptWecomCallbackMessage(encodingAesKey, encryptedMessage, corpId);
+      } catch (error) {
+        recordCustomerServiceChannelCallbackFailure(data, "wechat", {
+          method: "POST",
+          storeId: String(query.storeId || config.storeId || ""),
+          code: error.code || "WECOM_CALLBACK_DECRYPT_FAILED",
+          message: "企业微信消息回调解密失败：URL 验证可通过但 POST 解不开。请确认企业微信「自建应用 lamboo / 接收消息 / API 接收消息」页面里的 Token、EncodingAESKey，与 lamboo 当前保存的是同一组；如果刚重新保存过，请发送一条新的真实客户消息复测。",
+        });
+        return sendText(res, 200, "success");
+      }
+      const payload = parseWecomCallbackPayload(decrypted.xml);
+      if (payload.token && (!payload.content || payload.event === "kf_msg_or_event")) {
+        const syncStoreId = String(query.storeId || config.storeId || "");
+        setImmediate(() => {
+          (async () => {
+            try {
+              const syncResult = await syncWecomCustomerServiceMessages(data, {
+                storeId: syncStoreId,
+                token: payload.token,
+                openKfid: payload.openKfid || config.openKfid || config.externalStoreId || "",
+              });
+              markCustomerServiceChannelCallbackDiagnostic(data, "wechat", {
+                method: "POST",
+                storeId: syncStoreId,
+                status: "received",
+                code: "WECOM_CALLBACK_SYNCED",
+                message: syncResult.message || "",
+              });
+              const event = recordCustomerServiceEvent(data, "wecom_callback_synced", {
+                platform: "wechat",
+                storeId: syncStoreId,
+                pulled: syncResult.pulled,
+                ingested: syncResult.ingested,
+                duplicateCount: syncResult.duplicateCount,
+                hasMore: syncResult.hasMore,
+              });
+              saveData(data);
+              await persistCustomerServiceProduction(data, "wecom_callback_synced");
+              broadcastCustomerServiceEvent(data, event);
+            } catch (syncError) {
+              markCustomerServiceChannelCallbackDiagnostic(data, "wechat", {
+                method: "POST",
+                storeId: syncStoreId,
+                status: "failed",
+                code: syncError.code || "WECOM_SYNC_FAILED",
+                message: syncError.message || "企业微信主动同步失败。",
+              });
+              const event = recordCustomerServiceEvent(data, "wecom_callback_sync_failed", {
+                platform: "wechat",
+                storeId: syncStoreId,
+                code: syncError.code || "WECOM_SYNC_FAILED",
+                wecomErrcode: syncError.wecomErrcode,
+                message: syncError.message || "企业微信主动同步失败。",
+              });
+              saveData(data);
+              await persistCustomerServiceProduction(data, "wecom_callback_sync_failed");
+              broadcastCustomerServiceEvent(data, event);
+            }
+          })().catch((syncError) => {
+            console.warn("Enterprise WeChat callback async sync failed", syncError);
+          });
+        });
+        return sendText(res, 200, "success");
+      }
+      const inbound = normalizeWecomCallbackInbound(payload, config, query);
+      const result = await ingestCustomerServiceInboundMessage(data, inbound);
+      markCustomerServiceChannelCallbackDiagnostic(data, "wechat", {
+        method: "POST",
+        storeId: result.store.id,
+        status: result.duplicate ? "duplicate" : "received",
+        code: result.duplicate ? "WECOM_CALLBACK_DUPLICATE" : "WECOM_CALLBACK_RECEIVED",
+        message: "",
+      });
+      const event = recordCustomerServiceEvent(data, result.duplicate ? "wecom_callback_duplicate" : "wecom_callback_received", {
+        platform: "wechat",
+        storeId: result.store.id,
+        conversationId: result.conversation?.id || "",
+        messageIds: result.messages.map((message) => message.id),
+        externalMessageId: inbound.externalMessageId,
+        duplicate: Boolean(result.duplicate),
+      });
+      saveData(data);
+      await persistCustomerServiceProduction(data, result.duplicate ? "wecom_callback_duplicate" : "wecom_callback_received");
+      broadcastCustomerServiceEvent(data, event);
+      return sendText(res, 200, "success");
+    } catch (error) {
+      if (method === "POST" && (error.code || "").startsWith("WECOM_")) {
+        return sendText(res, error.statusCode || 500, error.message || "wecom callback failed");
+      }
+      return sendError(res, error.statusCode || 500, error.message || "Enterprise WeChat callback failed", {
+        code: error.code || "WECOM_CALLBACK_FAILED",
       });
     }
   }
@@ -20800,7 +25620,7 @@ async function handleApi(req, res, url) {
   if (method === "POST" && pathname === "/api/customer-service/messages") {
     try {
       const body = await parseJson(req);
-      const result = appendCustomerServiceOperatorMessage(data, body || {});
+      const result = await appendCustomerServiceOperatorMessage(data, body || {});
       const event = recordCustomerServiceEvent(data, "message_created", {
         storeId: result.store.id,
         conversationId: result.conversation.id,
@@ -21234,6 +26054,7 @@ async function handleApi(req, res, url) {
         currentMissionId: String(body.currentMissionId || "").trim(),
         autoRun: body.autoRun === true,
         attachments: body.attachments || [],
+        industryPackId: body.industryPackId || "",
       });
       saveData(data);
       return sendJson(res, result.commandMode === "new_mission" ? 201 : 200, {
@@ -21267,6 +26088,7 @@ async function handleApi(req, res, url) {
         currentMissionId: "",
         autoRun: body.autoRun === true,
         attachments: body.attachments || [],
+        industryPackId: body.industryPackId || "",
       });
       saveData(data);
       return sendJson(res, result.commandMode === "new_mission" ? 201 : 200, {
@@ -21620,6 +26442,71 @@ function serveStatic(req, res, url) {
   fs.createReadStream(filePath).pipe(res);
 }
 
+function publicPricingFeatures(plan = {}) {
+  const id = String(plan.id || "").toLowerCase();
+  const common = {
+    free: [
+      "50,000 Token / 月",
+      "基础聊天与本地文件处理",
+      "适合个人体验和功能验证",
+    ],
+    plus: [
+      "500,000 Token / 月",
+      "邮件投递与轻量应用生成",
+      "适合单人工作流试点",
+    ],
+    pro: [
+      "3,000,000 Token / 月",
+      "长任务、公开部署和外部连接器",
+      "适合真实业务系统上线",
+    ],
+    business: [
+      "12,000,000 Token / 月",
+      "10 个席位与团队工作区",
+      "企业审计、文档 AI 和运营风控",
+    ],
+    enterprise: [
+      "50,000,000 Token / 月",
+      "50 个席位、BYOK 与私有化部署",
+      "适合企业级安全和专属交付",
+    ],
+  };
+  return common[id] || [
+    `${Number(plan.monthlyTokens || 0).toLocaleString("zh-CN")} Token / 月`,
+    `${Number(plan.seats || 1).toLocaleString("zh-CN")} 个席位`,
+    "按需开通对应能力",
+  ];
+}
+
+function buildPublicPricingState(data = {}) {
+  const billingGateway = buildBillingGatewayState(data, { env: process.env });
+  const visibleOrder = ["free", "plus", "pro", "business", "enterprise"];
+  const plans = (billingGateway.plans || [])
+    .filter((plan) => visibleOrder.includes(String(plan.id || "").toLowerCase()))
+    .sort((left, right) => visibleOrder.indexOf(left.id) - visibleOrder.indexOf(right.id))
+    .map((plan) => {
+      const amountCny = Number(plan.amount || 0) / 100;
+      return {
+        id: plan.id,
+        label: plan.label,
+        monthlyTokens: Number(plan.monthlyTokens || 0),
+        seats: Number(plan.seats || 1),
+        amountCny,
+        currency: plan.currency || "cny",
+        interval: plan.interval || "month",
+        featured: plan.id === "pro",
+        ctaLabel: amountCny > 0 ? "下载桌面端" : (plan.id === "enterprise" ? "联系开通" : "开始体验"),
+        ctaHref: amountCny > 0 ? "/downloads/lamboo-windows-x64.exe" : "/app",
+        features: publicPricingFeatures(plan),
+      };
+    });
+  return {
+    currency: billingGateway.currency || "cny",
+    plans,
+    updatedAt: now(),
+  };
+}
+
 function serveDesktopDownload(req, res, url) {
   if (url.pathname !== "/downloads/lamboo-windows-x64.exe") {
     res.writeHead(404);
@@ -21630,31 +26517,49 @@ function serveDesktopDownload(req, res, url) {
     return res.end("Method not allowed");
   }
 
-  const installerPath = path.resolve(__dirname, "dist-desktop", "lamboo-Setup-0.1.0-x64.exe");
+  const installerDir = path.resolve(__dirname, "dist-desktop");
+  const installerName = fs.existsSync(installerDir)
+    ? fs.readdirSync(installerDir)
+      .filter((name) => /^lamboo-Setup-.+-x64\.exe$/i.test(name))
+      .map((name) => {
+        const candidatePath = path.join(installerDir, name);
+        const stat = fs.statSync(candidatePath);
+        return { name, path: candidatePath, mtimeMs: stat.mtimeMs };
+      })
+      .sort((left, right) => right.mtimeMs - left.mtimeMs)[0]?.name
+    : "";
+  const installerPath = installerName ? path.join(installerDir, installerName) : "";
   if (!fs.existsSync(installerPath) || !fs.statSync(installerPath).isFile()) {
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-    return res.end("Desktop installer has not been built yet. Run npm run desktop:pack first.");
+    return res.end("Desktop installer has not been built yet. Run npm run desktop:dist first.");
   }
 
   const stat = fs.statSync(installerPath);
   res.writeHead(200, {
     "Content-Type": "application/vnd.microsoft.portable-executable",
     "Content-Length": stat.size,
-    "Content-Disposition": 'attachment; filename="lamboo-Setup-0.1.0-x64.exe"',
+    "Content-Disposition": `attachment; filename="${installerName}"`,
     "Cache-Control": "no-store",
   });
   if (req.method === "HEAD") return res.end();
   fs.createReadStream(installerPath).pipe(res);
 }
 
-function serveMissionOutput(req, res, url) {
+async function serveMissionOutput(req, res, url) {
   const match = url.pathname.match(/^\/outputs\/([^/]+)(?:\/(.*))?$/);
   if (!match) {
     res.writeHead(404);
     return res.end("Not found");
   }
 
-  const data = buildClientState(loadData());
+  let scopedData;
+  try {
+    scopedData = await resolveRequestWorkspaceData(loadData(), req);
+  } catch (error) {
+    res.writeHead(error.statusCode || 401, { "Content-Type": "text/plain; charset=utf-8" });
+    return res.end(error.message || "请先登录后再查看交付产物");
+  }
+  const data = buildClientState(scopedData);
   const missionId = decodeURIComponent(match[1]);
   const mission = (data.missions || []).find((item) => item.id === missionId);
   if (!mission?.delivery?.outputDir) {
@@ -21866,24 +26771,39 @@ function parseWebSocketFrames(buffer) {
 
 function broadcastCustomerServiceEvent(data, event) {
   if (!customerServiceSockets.size) return;
-  const state = buildClientState(data);
+  const accountId = workspaceAccountId(data)
+    || String(event?.accountId || "").trim()
+    || legacyWorkspaceOwnerAccountId(data);
+  if (!accountId) return;
   for (const client of [...customerServiceSockets]) {
     if (client.socket.destroyed) {
       customerServiceSockets.delete(client);
       continue;
     }
+    if (client.accountId !== accountId) continue;
     sendWebSocketJson(client, {
       type: "customer_service_event",
       event,
-      state,
     });
   }
 }
 
-function handleCustomerServiceWebSocket(req, socket) {
+async function handleCustomerServiceWebSocket(req, socket) {
   const key = req.headers["sec-websocket-key"];
   if (!key) {
     socket.end("HTTP/1.1 400 Bad Request\r\n\r\n");
+    return;
+  }
+  let scopedData;
+  let accountId = "";
+  try {
+    const rootData = loadData();
+    scopedData = await resolveRequestWorkspaceData(rootData, req);
+    accountId = workspaceAccountId(scopedData)
+      || String(scopedData.accountControl?.account?.accountId || "").trim();
+    if (!accountId) throw Object.assign(new Error("Account login is required"), { statusCode: 401 });
+  } catch (error) {
+    socket.end(`HTTP/1.1 ${error.statusCode === 401 ? "401 Unauthorized" : "503 Service Unavailable"}\r\nConnection: close\r\n\r\n`);
     return;
   }
   const accept = crypto
@@ -21898,11 +26818,11 @@ function handleCustomerServiceWebSocket(req, socket) {
     "\r\n",
   ].join("\r\n"));
 
-  const client = { id: id("cs_ws"), socket, connectedAt: now() };
+  const client = { id: id("cs_ws"), socket, accountId, connectedAt: now() };
   customerServiceSockets.add(client);
   sendWebSocketJson(client, {
     type: "customer_service_connected",
-    state: buildClientState(loadData()),
+    accountId,
     connectedAt: client.connectedAt,
   });
 
@@ -21929,7 +26849,7 @@ const server = http.createServer(async (req, res) => {
       return await handleApi(req, res, url);
     }
     if (url.pathname.startsWith("/outputs/")) {
-      return serveMissionOutput(req, res, url);
+      return await serveMissionOutput(req, res, url);
     }
     if (url.pathname.startsWith("/uploads/")) {
       return serveUploadedAttachment(req, res, url);
@@ -21950,7 +26870,9 @@ const server = http.createServer(async (req, res) => {
 server.on("upgrade", (req, socket) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
   if (url.pathname === "/ws/customer-service") {
-    handleCustomerServiceWebSocket(req, socket);
+    handleCustomerServiceWebSocket(req, socket).catch(() => {
+      if (!socket.destroyed) socket.end("HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n");
+    });
     return;
   }
   socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
@@ -22165,9 +27087,15 @@ if (require.main === module) {
       });
   } else {
     ensureDataFile();
+    try {
+      const startupData = loadData();
+      workflowPostgresMirror.schedule(protectSecrets(startupData, { baseDir: DATA_DIR, scope: "runtime-data" }), { reason: "startup" });
+    } catch (error) {
+      console.warn("Failed to warm Enterprise WeChat callback cache", error);
+    }
     startWatchScheduler();
-    server.listen(PORT, "127.0.0.1", () => {
-      console.log(`lamboo running at http://127.0.0.1:${PORT}`);
+    server.listen(PORT, HOST, () => {
+      console.log(`lamboo running at http://${HOST}:${PORT}`);
     });
   }
 }
@@ -22203,6 +27131,7 @@ module.exports = {
   rollbackSkillRuntimeInstall,
   resolveCapabilitySourcesForMission,
   buildSkillCapabilityRegistry,
+  buildSkillProductionReadinessReport,
   buildSkillCapabilitiesForModel,
   buildSkillCapabilitiesForClient,
   testSkillCapability,
@@ -22231,6 +27160,13 @@ module.exports = {
   executeMissionStage,
   missionNeedsDocumentUnderstanding,
   parseFetchedEmail,
+  emailLoginPlanPayload,
+  ensureLegacyRootOwnerAccountRecord,
+  findEmailLoginUser,
+  repairInheritedEmailUserUsageRecords,
+  applyPaidSubscriptionUpgrade,
+  upsertAdminSubscriptionForAccount,
+  upsertEmailLoginUser,
   storeUploadedAttachment,
   storeAttachmentBuffer,
   indexAttachmentAsDocumentSource,
@@ -22241,4 +27177,9 @@ module.exports = {
   runEvaluations,
   searchKnowledge,
   summarize,
+  ensureCustomerServiceState,
+  normalizeCustomerServiceState,
+  ingestCustomerServiceInboundMessage,
+  executeCustomerServiceQuickAction,
+  generateCustomerServiceAiDecision,
 };

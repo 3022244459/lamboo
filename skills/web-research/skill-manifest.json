@@ -1,7 +1,7 @@
 {
   "id": "web_research",
   "name": "Web Research",
-  "provider": "brave/bing/tavily/serper + url-fetch",
+  "provider": "brave/bing/tavily/serper + GitHub public API + url-fetch",
   "category": "research",
   "owner": "Code Agent",
   "ownedBy": ["CEO Agent", "Code Agent", "QA Agent"],
@@ -14,11 +14,13 @@
     "url fetch",
     "webpage reading",
     "source citation",
-    "current information lookup"
+    "current information lookup",
+    "public GitHub repository and Agent Skill search fallback"
   ],
   "configSchema": [
     "BRAVE_SEARCH_API_KEY or BING_SEARCH_API_KEY or TAVILY_API_KEY or SERPER_API_KEY for search",
-    "Direct URL fetch works without a search provider"
+    "Direct URL fetch works without a search provider",
+    "Public GitHub repository search falls back to the read-only GitHub REST API"
   ],
   "envKeysAny": [
     "BRAVE_SEARCH_API_KEY",
@@ -28,7 +30,8 @@
   ],
   "actions": {
     "search": "Search the web through a configured legal search provider.",
-    "fetch_url": "Read a provided URL and return title/text preview/citations."
+    "fetch_url": "Read a provided URL and return title/text preview/citations.",
+    "github_public_search": "Search public GitHub repositories without requiring a general web-search provider."
   },
   "inputSchema": {
     "query": "string",

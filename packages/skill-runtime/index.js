@@ -10,6 +10,7 @@ const SKILL_ROLLBACK_DIR = ".rollback";
 const SKILL_ISOLATED_RUNTIME_DIR = ".runtime";
 const SKILL_INSTALL_PLAN_FILE = "skill-install-plan.json";
 const SKILL_INSTALL_LOG_FILE = "skill-install-log.json";
+const SKILL_RESOLUTION_REPORT_DIR = "_reports";
 
 function normalizeSkillId(value = "") {
   return String(value || "")
@@ -58,6 +59,21 @@ function writeJsonFile(filePath = "", value = {}) {
 
 function hashJson(value = {}) {
   return crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function hashFileSha256(filePath = "") {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+function sha256HexFromIntegrity(integrity = "") {
+  const value = String(integrity || "").trim();
+  const match = value.match(/^sha256-([A-Za-z0-9+/=]+)$/);
+  if (!match) return "";
+  try {
+    return Buffer.from(match[1], "base64").toString("hex");
+  } catch {
+    return "";
+  }
 }
 
 function normalizeSkillManifest(raw = {}, sourceDir = "") {
@@ -118,10 +134,18 @@ function findSkillManifestFiles(rootDir = "") {
 }
 
 function loadSkillManifests({ rootDir = "" } = {}) {
-  return findSkillManifestFiles(rootDir).map((manifestPath) => {
-    const raw = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    return normalizeSkillManifest(raw, path.dirname(manifestPath));
-  });
+  const manifests = [];
+  for (const manifestPath of findSkillManifestFiles(rootDir)) {
+    try {
+      if (!fs.existsSync(manifestPath)) continue;
+      const raw = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      manifests.push(normalizeSkillManifest(raw, path.dirname(manifestPath)));
+    } catch (error) {
+      if (error && ["ENOENT", "ENOTDIR"].includes(error.code)) continue;
+      throw error;
+    }
+  }
+  return manifests;
 }
 
 function skillManifestToCatalogEntry(manifest = {}) {
@@ -359,6 +383,7 @@ function sourceTypeFromUrl(url = "") {
 function candidateRiskForSource(sourceType = "") {
   if (sourceType === "official_docs") return "external_read_only";
   if (sourceType === "web_source") return "external_read_only";
+  if (sourceType === "skill_package") return "requires_approval";
   if (sourceType === "github_repo" || sourceType === "npm_package") return "requires_approval";
   return "unknown";
 }
@@ -469,14 +494,142 @@ function isPinnedCommitSha(value = "") {
   return /^[a-f0-9]{40}$/i.test(String(value || "").trim());
 }
 
+function isSha256Hex(value = "") {
+  return /^[a-f0-9]{64}$/i.test(String(value || "").trim());
+}
+
+const SUPPORTED_SKILL_PACKAGE_FORMATS = new Set([
+  "skill-bundle-json",
+  "skill-manifest-json",
+]);
+
+function normalizeSkillPackageProtocol(candidate = {}) {
+  const source = candidate.source && typeof candidate.source === "object" ? candidate.source : {};
+  const sha256 = String(candidate.sha256 || candidate.digest || source.sha256 || source.digest || "").trim();
+  const integrity = String(candidate.integrity || source.integrity || "").trim();
+  const signature = String(candidate.signature || source.signature || "").trim();
+  return {
+    protocolVersion: String(candidate.protocolVersion || source.protocolVersion || "skill-package.v1").trim(),
+    packageUrl: String(candidate.packageUrl || candidate.artifactUrl || candidate.url || source.packageUrl || source.artifactUrl || source.url || "").trim(),
+    sha256,
+    integrity,
+    signature,
+    signatureProvider: String(candidate.signatureProvider || source.signatureProvider || "").trim(),
+    publisher: String(candidate.publisher || source.publisher || candidate.provider || source.provider || "").trim(),
+    trustedPublisher: Boolean(candidate.trustedPublisher ?? source.trustedPublisher ?? false),
+    packageFormat: String(candidate.packageFormat || source.packageFormat || "skill-bundle-json").trim(),
+    verified: Boolean(candidate.verified ?? source.verified ?? false),
+  };
+}
+
+function validateSkillPackageProtocol(candidate = {}) {
+  const normalized = normalizeSourceCandidate(candidate, candidate.capability);
+  if (normalized.sourceType !== "skill_package") return [];
+  const protocol = normalized.packageProtocol;
+  const issues = [];
+  if (!protocol.packageUrl) {
+    issues.push({
+      code: "SKILL_PACKAGE_URL_REQUIRED",
+      message: "Third-party skill packages require a package URL.",
+    });
+  }
+  if (!isSha256Hex(protocol.sha256) && !/^sha256-[A-Za-z0-9+/=]+$/.test(protocol.integrity)) {
+    issues.push({
+      code: "SKILL_PACKAGE_DIGEST_REQUIRED",
+      message: "Third-party skill packages require a SHA-256 digest or sha256 integrity string.",
+    });
+  }
+  if (!protocol.publisher) {
+    issues.push({
+      code: "SKILL_PACKAGE_PUBLISHER_REQUIRED",
+      message: "Third-party skill packages require a publisher identity.",
+    });
+  }
+  if (!protocol.signature) {
+    issues.push({
+      code: "SKILL_PACKAGE_SIGNATURE_REQUIRED",
+      message: "Third-party skill packages require a signature before production installation.",
+    });
+  }
+  if (!SUPPORTED_SKILL_PACKAGE_FORMATS.has(protocol.packageFormat)) {
+    issues.push({
+      code: "SKILL_PACKAGE_FORMAT_UNSUPPORTED",
+      message: `Unsupported skill package format: ${protocol.packageFormat}.`,
+    });
+  }
+  return issues;
+}
+
+function verifySkillPackageArtifact({
+  packagePath = "",
+  sha256 = "",
+  integrity = "",
+  signature = "",
+  publisher = "",
+} = {}) {
+  const resolvedPackagePath = String(packagePath || "").trim();
+  const expectedSha256 = String(sha256 || "").trim() || sha256HexFromIntegrity(integrity);
+  if (!resolvedPackagePath || !fs.existsSync(resolvedPackagePath)) {
+    return {
+      status: "blocked",
+      code: "SKILL_PACKAGE_ARTIFACT_MISSING",
+      reason: "Skill package artifact must exist in the isolated runtime before promotion.",
+      packagePath: resolvedPackagePath,
+    };
+  }
+  if (!expectedSha256) {
+    return {
+      status: "blocked",
+      code: "SKILL_PACKAGE_DIGEST_REQUIRED",
+      reason: "Skill package verification requires a SHA-256 digest.",
+      packagePath: resolvedPackagePath,
+    };
+  }
+  const actualSha256 = hashFileSha256(resolvedPackagePath);
+  if (actualSha256 !== expectedSha256) {
+    return {
+      status: "blocked",
+      code: "SKILL_PACKAGE_DIGEST_MISMATCH",
+      reason: "Downloaded skill package digest does not match the approved protocol.",
+      packagePath: resolvedPackagePath,
+      expectedSha256,
+      actualSha256,
+    };
+  }
+  if (!signature || !publisher) {
+    return {
+      status: "blocked",
+      code: "SKILL_PACKAGE_SIGNATURE_METADATA_REQUIRED",
+      reason: "Skill package promotion requires signature and publisher metadata.",
+      packagePath: resolvedPackagePath,
+      expectedSha256,
+      actualSha256,
+      signatureStatus: signature ? "recorded" : "missing",
+      publisher: publisher || "",
+    };
+  }
+  return {
+    status: "verified",
+    code: "SKILL_PACKAGE_ARTIFACT_VERIFIED",
+    packagePath: resolvedPackagePath,
+    expectedSha256,
+    actualSha256,
+    signatureStatus: "recorded",
+    publisher,
+    verifiedAt: new Date().toISOString(),
+  };
+}
+
 function normalizeSourceCandidate(candidate = {}, capability = "") {
   const normalizedCapability = normalizeSkillId(candidate.capability || capability);
-  const url = String(candidate.url || candidate.sourceUrl || candidate.repoUrl || "").trim();
-  const sourceType = normalizeSkillId(candidate.sourceType || sourceTypeFromUrl(url));
-  const packageName = String(candidate.packageName || candidate.package || parseNpmPackageNameFromUrl(url)).trim();
-  const githubRepo = String(candidate.githubRepo || candidate.repo || parseGithubRepoFromUrl(url)).trim();
-  const version = String(candidate.version || candidate.packageVersion || "").trim();
-  const commitSha = String(candidate.commitSha || candidate.commit || candidate.revision || "").trim();
+  const source = candidate.source && typeof candidate.source === "object" ? candidate.source : {};
+  const url = String(candidate.url || candidate.sourceUrl || candidate.repoUrl || candidate.packageUrl || source.url || source.packageUrl || "").trim();
+  const sourceType = normalizeSkillId(candidate.sourceType || source.type || sourceTypeFromUrl(url));
+  const packageName = String(candidate.packageName || candidate.package || source.packageName || parseNpmPackageNameFromUrl(url)).trim();
+  const githubRepo = String(candidate.githubRepo || candidate.repo || source.githubRepo || parseGithubRepoFromUrl(url)).trim();
+  const version = String(candidate.version || candidate.packageVersion || source.version || "").trim();
+  const commitSha = String(candidate.commitSha || candidate.commit || candidate.revision || source.commitSha || "").trim();
+  const packageProtocol = normalizeSkillPackageProtocol({ ...candidate, url });
   return {
     id: normalizeSkillId(candidate.id || `${normalizedCapability}_${sourceType}_${packageName || githubRepo || url || "candidate"}`),
     capability: normalizedCapability,
@@ -490,9 +643,22 @@ function normalizeSourceCandidate(candidate = {}, capability = "") {
     installMode: String(candidate.installMode || sourceType || "external_manifest").trim(),
     requiresApproval: candidate.requiresApproval !== undefined
       ? Boolean(candidate.requiresApproval)
-      : sourceType === "github_repo" || sourceType === "npm_package",
+      : sourceType === "github_repo" || sourceType === "npm_package" || sourceType === "skill_package",
     riskLevel: String(candidate.riskLevel || candidateRiskForSource(sourceType)).trim(),
     snippet: String(candidate.snippet || candidate.description || "").trim(),
+    packageUrl: packageProtocol.packageUrl,
+    sha256: packageProtocol.sha256,
+    integrity: packageProtocol.integrity,
+    signature: packageProtocol.signature,
+    signatureProvider: packageProtocol.signatureProvider,
+    publisher: packageProtocol.publisher,
+    trustedPublisher: packageProtocol.trustedPublisher,
+    packageFormat: packageProtocol.packageFormat,
+    packageProtocol,
+    packageFilePath: String(candidate.packageFilePath || source.packageFilePath || "").trim(),
+    packageVerification: candidate.packageVerification && typeof candidate.packageVerification === "object"
+      ? candidate.packageVerification
+      : undefined,
     raw: candidate.raw || undefined,
   };
 }
@@ -528,6 +694,7 @@ function installPinIssues(candidate = {}) {
       });
     }
   }
+  issues.push(...validateSkillPackageProtocol(normalized));
   if (!normalized.capability) {
     issues.push({
       code: "CAPABILITY_ID_REQUIRED",
@@ -555,7 +722,9 @@ function createSkillInstallApprovalRequest({
     candidate: normalizedCandidate,
     requirements: {
       approvalRequired: true,
+      realInstallApprovalRequired: true,
       versionPinRequired: ["npm_package", "npm", "github_repo", "github"].includes(normalizedCandidate.sourceType),
+      packageProtocolRequired: normalizedCandidate.sourceType === "skill_package",
       smokeTestRequired: true,
       rollbackRequiredBeforeOverwrite: true,
       isolatedRuntimeRequired: true,
@@ -594,6 +763,280 @@ function validateSkillInstallApproval({ approval = {}, candidate = {}, capabilit
   return {
     status: issues.length ? "blocked" : "ready",
     candidate: normalizedCandidate,
+    issues,
+  };
+}
+
+function validateRealInstallExecutionApproval({ approval = {}, candidate = {}, capability = "" } = {}) {
+  const base = validateSkillInstallApproval({ approval, candidate, capability });
+  const issues = [...base.issues];
+  if (!approval.realInstallApproved) {
+    issues.push({
+      code: "SKILL_REAL_INSTALL_APPROVAL_REQUIRED",
+      message: "Real external skill installation requires explicit real-install approval; dry-run plan approval is not enough.",
+    });
+  }
+  return {
+    status: issues.length ? "blocked" : "ready",
+    candidate: base.candidate,
+    issues,
+  };
+}
+
+const MARKETPLACE_SOURCE_TYPES = new Set([
+  "first_party",
+  "official_docs",
+  "github_repo",
+  "npm_package",
+  "skill_package",
+  "api_provider",
+  "local_scaffold",
+]);
+
+const DANGEROUS_SKILL_PERMISSIONS = new Set([
+  "filesystem_write",
+  "filesystem_delete",
+  "network_write",
+  "native_binary",
+  "shell_exec",
+  "browser_automation",
+  "account_automation",
+  "payment_write",
+  "secret_read",
+]);
+
+function normalizeSkillPermissions(value = []) {
+  return uniqueList([
+    ...normalizeList(value),
+    ...normalizeList(value?.permissions || []),
+  ]).map(normalizeSkillId).filter(Boolean);
+}
+
+function normalizeSkillMarketplaceEntry(entry = {}) {
+  const source = entry.source && typeof entry.source === "object" ? entry.source : {};
+  const manifest = entry.manifest && typeof entry.manifest === "object" ? entry.manifest : {};
+  const id = normalizeSkillId(entry.id || manifest.id || entry.name);
+  const capabilities = uniqueList([
+    ...(entry.capabilities || []),
+    ...(manifest.capabilities || []),
+  ]).map(normalizeSkillId).filter(Boolean);
+  const sourceType = normalizeSkillId(source.type || entry.sourceType || "api_provider");
+  const packageProtocol = normalizeSkillPackageProtocol({
+    ...entry,
+    source,
+    url: source.url || entry.url || source.packageUrl || entry.packageUrl || "",
+  });
+  return {
+    id,
+    name: String(entry.name || manifest.name || id || "Skill").trim(),
+    description: String(entry.description || manifest.description || "").trim(),
+    provider: String(entry.provider || manifest.provider || source.provider || "unknown").trim(),
+    category: normalizeSkillId(entry.category || manifest.category || "custom"),
+    version: String(entry.version || manifest.version || source.version || "").trim(),
+    owner: String(entry.owner || manifest.owner || "Code Agent").trim(),
+    capabilities,
+    actions: entry.actions && typeof entry.actions === "object" ? entry.actions : manifest.actions || {},
+    inputSchema: entry.inputSchema && typeof entry.inputSchema === "object" ? entry.inputSchema : manifest.inputSchema || {},
+    outputSchema: entry.outputSchema && typeof entry.outputSchema === "object" ? entry.outputSchema : manifest.outputSchema || {},
+    deliverableTypes: uniqueList(entry.deliverableTypes || manifest.deliverableTypes || []),
+    configSchema: normalizeList(entry.configSchema || manifest.configSchema || []),
+    adapterModes: uniqueList(entry.adapterModes || manifest.adapterModes || ["mock"]),
+    riskLevel: String(entry.riskLevel || manifest.riskLevel || candidateRiskForSource(sourceType)).trim(),
+    permissions: normalizeSkillPermissions(entry.permissions || manifest.runtime?.permissions || manifest.permissions || []),
+    requiresApproval: entry.requiresApproval !== undefined
+      ? Boolean(entry.requiresApproval)
+      : ["github_repo", "npm_package"].includes(sourceType),
+    source: {
+      type: sourceType,
+      url: String(source.url || entry.url || "").trim(),
+      packageName: String(source.packageName || entry.packageName || "").trim(),
+      version: String(source.version || entry.version || "").trim(),
+      githubRepo: String(source.githubRepo || entry.githubRepo || "").trim(),
+      commitSha: String(source.commitSha || entry.commitSha || "").trim(),
+      docsUrl: String(source.docsUrl || entry.docsUrl || "").trim(),
+      packageUrl: packageProtocol.packageUrl,
+      sha256: packageProtocol.sha256,
+      integrity: packageProtocol.integrity,
+      signature: packageProtocol.signature,
+      signatureProvider: packageProtocol.signatureProvider,
+      publisher: packageProtocol.publisher,
+      trustedPublisher: packageProtocol.trustedPublisher,
+      packageFormat: packageProtocol.packageFormat,
+      packageProtocol,
+    },
+    manifest,
+  };
+}
+
+function validateSkillMarketplaceEntry(entry = {}) {
+  const normalized = normalizeSkillMarketplaceEntry(entry);
+  const issues = [];
+  if (!normalized.id) {
+    issues.push({ code: "MARKETPLACE_SKILL_ID_REQUIRED", message: "Marketplace skill requires a stable id." });
+  }
+  if (!normalized.name) {
+    issues.push({ code: "MARKETPLACE_SKILL_NAME_REQUIRED", message: "Marketplace skill requires a user-visible name." });
+  }
+  if (!normalized.capabilities.length) {
+    issues.push({ code: "MARKETPLACE_CAPABILITIES_REQUIRED", message: "Marketplace skill must declare reusable capabilities." });
+  }
+  if (!MARKETPLACE_SOURCE_TYPES.has(normalized.source.type)) {
+    issues.push({
+      code: "MARKETPLACE_SOURCE_TYPE_UNSUPPORTED",
+      message: `Unsupported marketplace source type: ${normalized.source.type}`,
+    });
+  }
+  if (normalized.source.type === "npm_package" && !isExactNpmVersion(normalized.source.version || normalized.version)) {
+    issues.push({
+      code: "MARKETPLACE_NPM_VERSION_PIN_REQUIRED",
+      message: "npm marketplace skills must pin an exact semver version.",
+    });
+  }
+  if (normalized.source.type === "github_repo" && !isPinnedCommitSha(normalized.source.commitSha)) {
+    issues.push({
+      code: "MARKETPLACE_GITHUB_COMMIT_PIN_REQUIRED",
+      message: "GitHub marketplace skills must pin a 40-character commit SHA.",
+    });
+  }
+  if (normalized.source.type === "skill_package") {
+    issues.push(...validateSkillPackageProtocol({
+      capability: normalized.capabilities[0] || normalized.id,
+      sourceType: "skill_package",
+      ...normalized.source,
+    }).map((issue) => ({
+      code: `MARKETPLACE_${issue.code}`,
+      message: issue.message,
+    })));
+  }
+  if (!normalized.actions.execute || !normalized.actions.validate) {
+    issues.push({
+      code: "MARKETPLACE_SKILL_INTERFACE_INCOMPLETE",
+      message: "Marketplace skill must expose execute and validate actions.",
+    });
+  }
+  if (!Object.keys(normalized.outputSchema || {}).length) {
+    issues.push({
+      code: "MARKETPLACE_OUTPUT_SCHEMA_REQUIRED",
+      message: "Marketplace skill must declare an output schema for QA and UI rendering.",
+    });
+  }
+  if (!normalized.adapterModes.includes("mock")) {
+    issues.push({
+      code: "MARKETPLACE_MOCK_MODE_REQUIRED",
+      message: "Marketplace skill must support mock mode for repeatable regression tests.",
+    });
+  }
+  if (/_handler$|_handler_/.test(normalized.id)) {
+    issues.push({
+      code: "BUSINESS_SPECIFIC_HANDLER_FORBIDDEN",
+      message: "Marketplace skills must be reusable capabilities, not request-specific business handlers.",
+    });
+  }
+  return {
+    status: issues.length ? "blocked" : "ready",
+    entry: normalized,
+    issues,
+  };
+}
+
+function buildSkillMarketplaceIndex({ entries = [], registry = [] } = {}) {
+  const registryIds = new Set((registry || []).map((item) => normalizeSkillId(item.id)).filter(Boolean));
+  const normalizedEntries = (entries || []).map((entry) => {
+    const validation = validateSkillMarketplaceEntry(entry);
+    return {
+      ...validation.entry,
+      status: validation.status,
+      issues: validation.issues,
+      installed: registryIds.has(validation.entry.id),
+      installable: validation.status === "ready" && !registryIds.has(validation.entry.id),
+    };
+  });
+  return {
+    status: normalizedEntries.some((entry) => entry.status === "blocked") ? "needs_review" : "ready",
+    generatedAt: new Date().toISOString(),
+    entries: normalizedEntries,
+    summary: {
+      total: normalizedEntries.length,
+      ready: normalizedEntries.filter((entry) => entry.status === "ready").length,
+      blocked: normalizedEntries.filter((entry) => entry.status === "blocked").length,
+      installed: normalizedEntries.filter((entry) => entry.installed).length,
+    },
+    policy: {
+      sourcePinningRequired: true,
+      packageProtocolRequired: true,
+      mockModeRequired: true,
+      noBusinessSpecificHandlers: true,
+      dangerousPermissionsRequireApproval: true,
+    },
+  };
+}
+
+function buildSkillSecurityReview({ manifest = {}, candidate = {}, approval = {} } = {}) {
+  const normalizedManifest = normalizeSkillManifest(manifest || deriveSkillManifestFromCapability(candidate.capability || ""), "");
+  const normalizedCandidate = normalizeSourceCandidate(candidate || normalizedManifest.install?.externalCandidate || {}, normalizedManifest.id);
+  const permissions = normalizeSkillPermissions(normalizedManifest.runtime?.permissions || normalizedManifest.permissions || []);
+  const dangerousPermissions = permissions.filter((permission) => DANGEROUS_SKILL_PERMISSIONS.has(permission));
+  const issues = [];
+  if (!normalizedManifest.adapterModes.includes("mock")) {
+    issues.push({ code: "SECURITY_MOCK_MODE_REQUIRED", message: "Skill must support mock mode before promotion." });
+  }
+  if (!normalizedManifest.actions?.execute || !normalizedManifest.actions?.validate) {
+    issues.push({ code: "SECURITY_SKILL_INTERFACE_INCOMPLETE", message: "Skill must expose execute and validate actions." });
+  }
+  if (!Object.keys(normalizedManifest.outputSchema || {}).length) {
+    issues.push({ code: "SECURITY_OUTPUT_SCHEMA_REQUIRED", message: "Skill output schema is required for deliverable QA." });
+  }
+  if (dangerousPermissions.length && approval.status !== "approved") {
+    issues.push({
+      code: "DANGEROUS_PERMISSION_APPROVAL_REQUIRED",
+      message: `Dangerous permissions require explicit approval: ${dangerousPermissions.join(", ")}`,
+    });
+  }
+  if (["npm_package", "npm", "github_repo", "github", "skill_package"].includes(normalizedCandidate.sourceType)) {
+    issues.push(...installPinIssues(normalizedCandidate).map((issue) => ({
+      code: `SECURITY_${issue.code}`,
+      message: issue.message,
+    })));
+  }
+  if (/_handler$|_handler_/.test(normalizedManifest.id)) {
+    issues.push({
+      code: "BUSINESS_SPECIFIC_HANDLER_FORBIDDEN",
+      message: "Skill ids must represent reusable capabilities, not one-off request handlers.",
+    });
+  }
+  return {
+    status: issues.length ? "blocked" : "passed",
+    reviewedAt: new Date().toISOString(),
+    skillId: normalizedManifest.id,
+    sourceCandidate: normalizedCandidate,
+    packageProtocol: normalizedCandidate.packageProtocol,
+    permissions,
+    dangerousPermissions,
+    issues,
+    policy: {
+      sourcePinningRequired: true,
+      packageProtocolRequired: true,
+      dangerousPermissionsRequireApproval: true,
+      noBusinessSpecificHandlers: true,
+      mockModeRequired: true,
+    },
+  };
+}
+
+function validateSkillRuntimePolicy({ manifest = {}, candidate = {}, approval = {} } = {}) {
+  const securityReview = buildSkillSecurityReview({ manifest, candidate, approval });
+  const smoke = runSkillManifestSmokeTest(manifest);
+  const issues = [
+    ...(securityReview.issues || []),
+    ...(smoke.issues || []).map((issue) => ({
+      code: `SMOKE_${issue.code}`,
+      message: issue.message,
+    })),
+  ];
+  return {
+    status: issues.length ? "blocked" : "ready",
+    securityReview,
+    smoke,
     issues,
   };
 }
@@ -668,6 +1111,46 @@ function installExternalSkillManifest({
     }),
     "",
   );
+  const runtimePolicy = validateSkillRuntimePolicy({
+    manifest: normalizedManifest,
+    candidate: normalizedCandidate,
+    approval,
+  });
+  if (runtimePolicy.status !== "ready") {
+    return {
+      status: "blocked",
+      code: "SKILL_RUNTIME_POLICY_BLOCKED",
+      capability: normalizedCandidate.capability,
+      candidate: normalizedCandidate,
+      issues: runtimePolicy.issues,
+      securityReview: runtimePolicy.securityReview,
+      smoke: runtimePolicy.smoke,
+    };
+  }
+  const packageVerification = normalizedCandidate.sourceType === "skill_package"
+    ? verifySkillPackageArtifact({
+        packagePath: normalizedCandidate.packageFilePath || normalizedCandidate.packageVerification?.packagePath || "",
+        sha256: normalizedCandidate.sha256,
+        integrity: normalizedCandidate.integrity,
+        signature: normalizedCandidate.signature,
+        publisher: normalizedCandidate.publisher,
+      })
+    : null;
+  if (packageVerification && packageVerification.status !== "verified") {
+    return {
+      status: "blocked",
+      code: packageVerification.code || "SKILL_PACKAGE_VERIFICATION_REQUIRED",
+      capability: normalizedCandidate.capability,
+      candidate: normalizedCandidate,
+      issues: [{
+        code: packageVerification.code || "SKILL_PACKAGE_VERIFICATION_REQUIRED",
+        message: packageVerification.reason || "Skill package artifact verification failed.",
+      }],
+      packageVerification,
+      securityReview: runtimePolicy.securityReview,
+      smoke: runtimePolicy.smoke,
+    };
+  }
   const skillDir = safeSkillDir(rootDir, normalizedManifest.id);
   const manifestPath = path.join(skillDir, SKILL_MANIFEST_FILE);
   const lockPath = path.join(skillDir, SKILL_LOCK_FILE);
@@ -709,12 +1192,15 @@ function installExternalSkillManifest({
     version: normalizedCandidate.version,
     githubRepo: normalizedCandidate.githubRepo,
     commitSha: normalizedCandidate.commitSha,
+    packageProtocol: normalizedCandidate.packageProtocol,
     approvalId: approval.id || "",
     installedAt: new Date().toISOString(),
     installedBy,
     installMode: normalizedCandidate.installMode || normalizedCandidate.sourceType,
     manifestSha256: hashJson(persistedManifest),
+    packageVerification,
     rollbackId: rollback?.id || "",
+    securityReview: runtimePolicy.securityReview,
   };
   const record = {
     installId: `skill_install_${crypto.randomUUID().slice(0, 8)}`,
@@ -727,6 +1213,9 @@ function installExternalSkillManifest({
       approvedBy: approval.approvedBy || "",
     },
     candidate: normalizedCandidate,
+    packageProtocol: normalizedCandidate.packageProtocol,
+    packageVerification,
+    securityReview: runtimePolicy.securityReview,
     rollback,
     manifestPath,
     lockPath,
@@ -793,6 +1282,211 @@ function rollbackSkillInstall({ rootDir = "", skillId = "", rollbackId = "" } = 
   };
 }
 
+function readSkillAuditJson(filePath = "", missingCode = "", invalidCode = "") {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return {
+      value: null,
+      issue: {
+        code: missingCode,
+        message: `${path.basename(filePath || "metadata")} is required before a skill can be marked production-ready.`,
+      },
+    };
+  }
+  try {
+    return {
+      value: readJsonFile(filePath),
+      issue: null,
+    };
+  } catch (error) {
+    return {
+      value: null,
+      issue: {
+        code: invalidCode,
+        message: `${path.basename(filePath)} must be valid JSON: ${error.message}`,
+      },
+    };
+  }
+}
+
+function isExternalSkillSourceType(sourceType = "") {
+  return ["npm_package", "npm", "github_repo", "github", "skill_package"].includes(normalizeSkillId(sourceType));
+}
+
+function auditInstalledSkillProductionReadiness({ rootDir = "", skillId = "" } = {}) {
+  const manifests = [];
+  if (skillId) {
+    const skillDir = safeSkillDir(rootDir, skillId);
+    const manifestPath = path.join(skillDir, SKILL_MANIFEST_FILE);
+    if (fs.existsSync(manifestPath)) {
+      manifests.push(normalizeSkillManifest(readJsonFile(manifestPath), skillDir));
+    }
+  } else {
+    manifests.push(...loadSkillManifests({ rootDir }));
+  }
+
+  const skills = manifests.map((manifest) => {
+    const skillDir = manifest.sourceDir || safeSkillDir(rootDir, manifest.id);
+    const manifestPath = path.join(skillDir, SKILL_MANIFEST_FILE);
+    const lockPath = path.join(skillDir, SKILL_LOCK_FILE);
+    const recordPath = path.join(skillDir, SKILL_INSTALL_RECORD_FILE);
+    const issues = [];
+
+    const rawManifest = fs.existsSync(manifestPath) ? readJsonFile(manifestPath) : manifest;
+    const lockRead = readSkillAuditJson(lockPath, "SKILL_LOCK_MISSING", "SKILL_LOCK_INVALID");
+    const recordRead = readSkillAuditJson(recordPath, "SKILL_INSTALL_RECORD_MISSING", "SKILL_INSTALL_RECORD_INVALID");
+    if (lockRead.issue) issues.push(lockRead.issue);
+    if (recordRead.issue) issues.push(recordRead.issue);
+
+    const lock = lockRead.value || {};
+    const record = recordRead.value || {};
+    const candidate = record.candidate || lock.sourceCandidate || manifest.install?.externalCandidate || {
+      capability: manifest.capabilities?.[0] || manifest.id,
+      sourceType: lock.sourceType || manifest.install?.source || "local_manifest",
+      packageName: lock.packageName || "",
+      version: lock.version || "",
+      githubRepo: lock.githubRepo || "",
+      commitSha: lock.commitSha || "",
+      packageUrl: lock.packageProtocol?.packageUrl || "",
+      sha256: lock.packageProtocol?.sha256 || "",
+      integrity: lock.packageProtocol?.integrity || "",
+      signature: lock.packageProtocol?.signature || "",
+      publisher: lock.packageProtocol?.publisher || "",
+      packageFormat: lock.packageProtocol?.packageFormat || "",
+    };
+    const normalizedCandidate = normalizeSourceCandidate(candidate, candidate.capability || manifest.capabilities?.[0] || manifest.id);
+    const sourceType = normalizeSkillId(lock.sourceType || normalizedCandidate.sourceType || manifest.install?.source || "local_manifest");
+    const externalSource = isExternalSkillSourceType(sourceType);
+
+    if (/_handler$|_handler_/.test(manifest.id)) {
+      issues.push({
+        code: "BUSINESS_SPECIFIC_HANDLER_FORBIDDEN",
+        message: "Installed skill ids must represent reusable capabilities, not one-off request handlers.",
+      });
+    }
+
+    const smoke = runSkillManifestSmokeTest(manifest);
+    if (smoke.status !== "passed") {
+      issues.push({
+        code: "SKILL_SMOKE_FAILED",
+        message: "Installed skill smoke test must pass before production promotion.",
+        details: smoke.issues || [],
+      });
+    }
+
+    if (lock.manifestSha256) {
+      const actualManifestSha256 = hashJson(rawManifest);
+      if (actualManifestSha256 !== lock.manifestSha256) {
+        issues.push({
+          code: "SKILL_MANIFEST_LOCK_MISMATCH",
+          message: "Installed skill manifest no longer matches the recorded lock hash.",
+          expected: lock.manifestSha256,
+          actual: actualManifestSha256,
+        });
+      }
+    }
+
+    const securityReview = record.securityReview || lock.securityReview || null;
+    if (!securityReview) {
+      issues.push({
+        code: "SKILL_SECURITY_REVIEW_MISSING",
+        message: "Installed skill must keep the security review in its install record or lock file.",
+      });
+    } else if (securityReview.status !== "passed") {
+      issues.push({
+        code: "SKILL_SECURITY_REVIEW_BLOCKED",
+        message: "Installed skill security review must pass before production promotion.",
+        details: securityReview.issues || [],
+      });
+    }
+
+    if (externalSource) {
+      if (!record.approval?.id && !lock.approvalId) {
+        issues.push({
+          code: "SKILL_APPROVAL_RECORD_MISSING",
+          message: "External skill installs must record the operator approval id.",
+        });
+      }
+      for (const pinIssue of installPinIssues({
+        ...normalizedCandidate,
+        sourceType,
+        packageName: lock.packageName || normalizedCandidate.packageName,
+        version: lock.version || normalizedCandidate.version,
+        githubRepo: lock.githubRepo || normalizedCandidate.githubRepo,
+        commitSha: lock.commitSha || normalizedCandidate.commitSha,
+      })) {
+        issues.push({
+          code: `SKILL_EXTERNAL_${pinIssue.code}`,
+          message: pinIssue.message,
+        });
+      }
+      if (!Object.prototype.hasOwnProperty.call(lock, "rollbackId") || !Object.prototype.hasOwnProperty.call(record, "rollback")) {
+        issues.push({
+          code: "SKILL_ROLLBACK_METADATA_MISSING",
+          message: "External installs must record rollback metadata, even when the first install has no previous snapshot.",
+        });
+      }
+    }
+
+    if (sourceType === "skill_package") {
+      const packageVerification = record.packageVerification || lock.packageVerification || null;
+      if (!packageVerification || packageVerification.status !== "verified") {
+        issues.push({
+          code: "SKILL_PACKAGE_VERIFICATION_MISSING",
+          message: "skill_package installs must record verified package artifact metadata.",
+        });
+      } else if (
+        packageVerification.expectedSha256
+        && packageVerification.actualSha256
+        && packageVerification.expectedSha256 !== packageVerification.actualSha256
+      ) {
+        issues.push({
+          code: "SKILL_PACKAGE_VERIFICATION_MISMATCH",
+          message: "skill_package verification digest must match the approved artifact digest.",
+          expected: packageVerification.expectedSha256,
+          actual: packageVerification.actualSha256,
+        });
+      }
+      const protocol = lock.packageProtocol || record.packageProtocol || normalizedCandidate.packageProtocol || {};
+      if (!protocol.packageUrl || !(protocol.sha256 || protocol.integrity) || !protocol.signature || !protocol.publisher) {
+        issues.push({
+          code: "SKILL_PACKAGE_PROTOCOL_INCOMPLETE",
+          message: "skill_package installs must retain package URL, digest, signature, and publisher metadata.",
+        });
+      }
+    }
+
+    const status = issues.length ? "blocked" : "ready";
+    return {
+      skillId: manifest.id,
+      name: manifest.name,
+      sourceType,
+      productionReady: status === "ready",
+      status,
+      issues,
+      paths: {
+        skillDir,
+        manifestPath,
+        lockPath,
+        recordPath,
+      },
+      smoke,
+      securityReview,
+      auditedAt: new Date().toISOString(),
+    };
+  });
+
+  return {
+    status: skills.some((skill) => skill.status === "blocked") ? "blocked" : "ready",
+    auditedAt: new Date().toISOString(),
+    summary: {
+      total: skills.length,
+      ready: skills.filter((skill) => skill.status === "ready").length,
+      blocked: skills.filter((skill) => skill.status === "blocked").length,
+    },
+    skills,
+  };
+}
+
 function safeRuntimeInstallDir(rootDir = "", skillId = "", installId = "") {
   const skillDir = safeSkillDir(rootDir, skillId);
   const runtimeRoot = path.resolve(skillDir, SKILL_ISOLATED_RUNTIME_DIR);
@@ -817,6 +1511,55 @@ function commandProgramForNpm() {
   return process.platform === "win32" ? "npm.cmd" : "npm";
 }
 
+function commandProgramForNode() {
+  return process.platform === "win32" ? "node.exe" : "node";
+}
+
+function skillPackageFileName(candidate = {}) {
+  const parsed = (() => {
+    try {
+      return new URL(candidate.packageUrl || candidate.url || "");
+    } catch {
+      return null;
+    }
+  })();
+  const fromUrl = parsed ? path.basename(parsed.pathname || "") : "";
+  const safeName = normalizeSkillId(fromUrl.replace(/\.[^.]+$/g, "")) || normalizeSkillId(candidate.capability || candidate.id || "skill_package");
+  return `${safeName}.skill-package.json`;
+}
+
+const DOWNLOAD_SKILL_PACKAGE_SCRIPT = [
+  "const fs=require('fs');",
+  "const path=require('path');",
+  "const {fileURLToPath}=require('url');",
+  "const source=process.argv[1];",
+  "const target=process.argv[2];",
+  "async function main(){",
+  "fs.mkdirSync(path.dirname(target),{recursive:true});",
+  "if(/^file:/i.test(source)){fs.copyFileSync(fileURLToPath(source),target);return;}",
+  "if(!/^https?:/i.test(source)){fs.copyFileSync(source,target);return;}",
+  "if(typeof fetch!=='function') throw new Error('Node fetch is required for http skill package downloads.');",
+  "const response=await fetch(source);",
+  "if(!response.ok) throw new Error(`Download failed: ${response.status} ${response.statusText}`);",
+  "const buffer=Buffer.from(await response.arrayBuffer());",
+  "fs.writeFileSync(target,buffer);",
+  "}",
+  "main().catch((error)=>{console.error(error.message||error);process.exit(1);});",
+].join("");
+
+const EXTRACT_SKILL_PACKAGE_MANIFEST_SCRIPT = [
+  "const fs=require('fs');",
+  "const path=require('path');",
+  "const packagePath=process.argv[1];",
+  "const sourceDir=process.argv[2];",
+  "const raw=fs.readFileSync(packagePath,'utf8');",
+  "const parsed=JSON.parse(raw);",
+  "const manifest=parsed.manifest||parsed.skillManifest||parsed['skill-manifest']||parsed;",
+  "if(!manifest||typeof manifest!=='object'||Array.isArray(manifest)) throw new Error('skill package must contain a manifest object');",
+  "fs.mkdirSync(sourceDir,{recursive:true});",
+  "fs.writeFileSync(path.join(sourceDir,'skill-manifest.json'),`${JSON.stringify(manifest,null,2)}\\n`,'utf8');",
+].join("");
+
 function buildIsolatedSkillInstallPlan({
   rootDir = "",
   capability = "",
@@ -838,12 +1581,22 @@ function buildIsolatedSkillInstallPlan({
       issues: approvalValidation.issues,
     };
   }
+  const protocolIssues = installPinIssues(normalizedCandidate);
+  if (protocolIssues.length) {
+    return {
+      status: "blocked",
+      code: "SKILL_INSTALL_PROTOCOL_BLOCKED",
+      candidate: normalizedCandidate,
+      issues: protocolIssues,
+    };
+  }
   const dirs = safeRuntimeInstallDir(
     rootDir,
     normalizedCandidate.capability,
     installId || `install_${crypto.randomUUID().slice(0, 8)}`,
   );
   const commands = [];
+  let packageArtifact = null;
   if (["npm_package", "npm"].includes(normalizedCandidate.sourceType)) {
     commands.push({
       id: "npm_pack_pinned_package",
@@ -875,6 +1628,34 @@ function buildIsolatedSkillInstallPlan({
       network: false,
       purpose: "Checkout the approved commit pin.",
     });
+  } else if (normalizedCandidate.sourceType === "skill_package") {
+    const packagePath = path.join(dirs.packageDir, skillPackageFileName(normalizedCandidate));
+    packageArtifact = {
+      packagePath,
+      packageUrl: normalizedCandidate.packageUrl,
+      sha256: normalizedCandidate.sha256,
+      integrity: normalizedCandidate.integrity,
+      signature: normalizedCandidate.signature,
+      signatureProvider: normalizedCandidate.signatureProvider,
+      publisher: normalizedCandidate.publisher,
+      packageFormat: normalizedCandidate.packageFormat,
+    };
+    commands.push({
+      id: "download_skill_package",
+      program: commandProgramForNode(),
+      args: ["-e", DOWNLOAD_SKILL_PACKAGE_SCRIPT, normalizedCandidate.packageUrl, packagePath],
+      cwd: dirs.workspaceDir,
+      network: /^https?:\/\//i.test(normalizedCandidate.packageUrl),
+      purpose: "Download or copy the approved signed skill package into the isolated runtime.",
+    });
+    commands.push({
+      id: "extract_skill_package_manifest",
+      program: commandProgramForNode(),
+      args: ["-e", EXTRACT_SKILL_PACKAGE_MANIFEST_SCRIPT, packagePath, dirs.sourceDir],
+      cwd: dirs.workspaceDir,
+      network: false,
+      purpose: "Extract the skill manifest from the verified package bundle.",
+    });
   }
   return {
     status: "ready",
@@ -888,6 +1669,7 @@ function buildIsolatedSkillInstallPlan({
     planPath: path.join(dirs.workspaceDir, SKILL_INSTALL_PLAN_FILE),
     logPath: path.join(dirs.workspaceDir, SKILL_INSTALL_LOG_FILE),
     commands,
+    packageArtifact,
     expectedManifestPaths: [
       path.join(dirs.sourceDir, SKILL_MANIFEST_FILE),
       path.join(dirs.workspaceDir, SKILL_MANIFEST_FILE),
@@ -1004,12 +1786,29 @@ function runIsolatedSkillInstallPlan(plan = {}, options = {}) {
       return log;
     }
   }
+  const packageVerification = executeRealInstall && plan.packageArtifact
+    ? verifySkillPackageArtifact(plan.packageArtifact)
+    : plan.packageArtifact ? { status: "dry_run", packagePath: plan.packageArtifact.packagePath } : null;
+  if (packageVerification && packageVerification.status === "blocked") {
+    const log = {
+      status: "failed",
+      code: packageVerification.code || "SKILL_PACKAGE_VERIFICATION_FAILED",
+      startedAt,
+      completedAt: new Date().toISOString(),
+      executeRealInstall,
+      commandResults,
+      packageVerification,
+    };
+    writeJsonFile(plan.logPath, log);
+    return log;
+  }
   const log = {
     status: executeRealInstall ? "completed" : "planned",
     startedAt,
     completedAt: new Date().toISOString(),
     executeRealInstall,
     commandResults,
+    packageVerification,
   };
   writeJsonFile(plan.logPath, log);
   return log;
@@ -1061,6 +1860,22 @@ function executeIsolatedSkillInstall({
       issues: plan.issues || [],
     };
   }
+  if (executeRealInstall) {
+    const realInstallValidation = validateRealInstallExecutionApproval({
+      approval,
+      candidate: plan.candidate,
+      capability: plan.capability,
+    });
+    if (realInstallValidation.status !== "ready") {
+      return {
+        status: "blocked",
+        code: "SKILL_REAL_INSTALL_APPROVAL_BLOCKED",
+        plan,
+        issues: realInstallValidation.issues,
+        message: "Real skill installation is blocked until the founder explicitly approves real execution.",
+      };
+    }
+  }
   const installLog = runIsolatedSkillInstallPlan(plan, { executeRealInstall, timeoutMs });
   if (!executeRealInstall) {
     return {
@@ -1092,7 +1907,11 @@ function executeIsolatedSkillInstall({
   const installResult = installExternalSkillManifest({
     rootDir,
     capability: plan.capability,
-    candidate: plan.candidate,
+    candidate: {
+      ...plan.candidate,
+      packageFilePath: plan.packageArtifact?.packagePath || plan.candidate.packageFilePath || "",
+      packageVerification: installLog.packageVerification || plan.candidate.packageVerification,
+    },
     approval,
     manifest: workspaceManifest.manifest,
     overwrite,
@@ -1404,6 +2223,207 @@ function executeCapabilityAcquisition({
   };
 }
 
+function summarizeSourceCandidate(candidate = {}) {
+  return {
+    id: candidate.id || "",
+    capability: normalizeSkillId(candidate.capability || ""),
+    title: candidate.title || candidate.name || "",
+    sourceType: candidate.sourceType || "",
+    installMode: candidate.installMode || "",
+    url: candidate.url || "",
+    packageName: candidate.packageName || "",
+    githubRepo: candidate.githubRepo || "",
+    requiresApproval: Boolean(candidate.requiresApproval),
+    riskLevel: candidate.riskLevel || "",
+    nextAction: candidate.nextAction || "",
+  };
+}
+
+function summarizeSourceResolution(resolution = {}) {
+  return {
+    capability: normalizeSkillId(resolution.capability || ""),
+    status: resolution.status || "",
+    query: resolution.query || "",
+    searchCapability: resolution.searchCapability || "web_research",
+    researchPlan: resolution.researchPlan ? {
+      id: resolution.researchPlan.id || "",
+      intent: resolution.researchPlan.intent || "",
+      capability: normalizeSkillId(resolution.researchPlan.capability || ""),
+      queries: normalizeList(resolution.researchPlan.queries || []),
+      urls: normalizeList(resolution.researchPlan.urls || []),
+      providerPolicy: resolution.researchPlan.providerPolicy || {},
+      safety: resolution.researchPlan.safety || {},
+      citationRequirements: normalizeList(resolution.researchPlan.citationRequirements || []),
+    } : null,
+    recommended: resolution.recommended ? summarizeSourceCandidate(resolution.recommended) : null,
+    candidates: Array.isArray(resolution.candidates)
+      ? resolution.candidates.map(summarizeSourceCandidate)
+      : [],
+    policy: resolution.policy || {},
+  };
+}
+
+function summarizeInstalledCapability(item = {}) {
+  return {
+    capability: normalizeSkillId(item.capability || ""),
+    skillId: normalizeSkillId(item.skillId || ""),
+    status: item.status || "",
+    action: item.action || "",
+    manifestPath: item.manifestPath || "",
+    lockPath: item.lockPath || "",
+    recordPath: item.recordPath || "",
+    smoke: item.smoke ? {
+      status: item.smoke.status || "",
+      checkedAt: item.smoke.checkedAt || "",
+      issues: Array.isArray(item.smoke.issues) ? item.smoke.issues : [],
+    } : null,
+    sourceResolution: item.sourceResolution ? summarizeSourceResolution(item.sourceResolution) : null,
+  };
+}
+
+function summarizeBlockedCapability(item = {}) {
+  return {
+    capability: normalizeSkillId(item.capability || ""),
+    code: item.code || "",
+    reason: item.reason || "",
+    issues: Array.isArray(item.issues) ? item.issues : [],
+  };
+}
+
+function summarizeGap(gap = {}) {
+  return {
+    status: gap.status || "",
+    missing: Array.isArray(gap.missing) ? gap.missing.map(normalizeSkillId).filter(Boolean) : [],
+    blocked: Array.isArray(gap.blocked)
+      ? gap.blocked.map((item) => ({
+          requested: item.requested || "",
+          reason: item.reason || "",
+          skillId: item.skillId || "",
+          status: item.status || "",
+        }))
+      : [],
+    ready: Array.isArray(gap.ready)
+      ? gap.ready.map((item) => ({
+          requested: item.requested || "",
+          skillId: item.skillId || "",
+          status: item.status || "",
+        }))
+      : [],
+  };
+}
+
+function buildCapabilityResolutionReport({
+  missionPlan = {},
+  gap = {},
+  acquisitionPlan = {},
+  sourceResolution = {},
+  acquisition = {},
+  postGap = {},
+  rootDir = "",
+  originalMissionResume = null,
+} = {}) {
+  const generatedAt = new Date().toISOString();
+  const resolutions = Array.isArray(sourceResolution.resolutions)
+    ? sourceResolution.resolutions.map(summarizeSourceResolution)
+    : [];
+  const installed = Array.isArray(acquisition.installed)
+    ? acquisition.installed.map(summarizeInstalledCapability)
+    : [];
+  const blocked = Array.isArray(acquisition.blocked)
+    ? acquisition.blocked.map(summarizeBlockedCapability)
+    : [];
+  const missingCapabilities = uniqueList([
+    ...(Array.isArray(gap.missing) ? gap.missing : []),
+    ...(Array.isArray(acquisitionPlan.missingCapabilities) ? acquisitionPlan.missingCapabilities : []),
+  ]).map(normalizeSkillId).filter(Boolean);
+  const reportSeed = {
+    mission: missionPlan.id || missionPlan.missionId || missionPlan.missionTitle || missionPlan.title || "",
+    missingCapabilities,
+    generatedAt,
+  };
+  const id = `capability_resolution_${crypto.createHash("sha1").update(JSON.stringify(reportSeed)).digest("hex").slice(0, 10)}`;
+  return {
+    id,
+    generatedAt,
+    rootDir,
+    mission: {
+      id: missionPlan.id || missionPlan.missionId || "",
+      title: missionPlan.missionTitle || missionPlan.title || "",
+      type: missionPlan.missionType || missionPlan.type || "",
+      relationToPrevious: missionPlan.relationToPrevious || missionPlan.previousMissionId || "",
+    },
+    initialGap: summarizeGap(gap),
+    acquisitionPlan: {
+      id: acquisitionPlan.id || "",
+      missionType: acquisitionPlan.missionType || "",
+      title: acquisitionPlan.missionTitle || acquisitionPlan.title || "",
+      missingCapabilities,
+      tasks: Array.isArray(acquisitionPlan.tasks)
+        ? acquisitionPlan.tasks.map((task) => ({
+            worker: task.worker || "",
+            stageKey: task.stageKey || "",
+            goal: task.goal || "",
+            requiredCapabilities: normalizeList(task.requiredCapabilities || []).map(normalizeSkillId).filter(Boolean),
+            acceptanceCriteria: normalizeList(task.acceptanceCriteria || []),
+          }))
+        : [],
+      deliverables: Array.isArray(acquisitionPlan.deliverables)
+        ? acquisitionPlan.deliverables.map((deliverable) => ({
+            type: deliverable.type || "",
+            title: deliverable.title || "",
+            requiredCapabilities: normalizeList(deliverable.requiredCapabilities || []).map(normalizeSkillId).filter(Boolean),
+          }))
+        : [],
+    },
+    sourceResolution: {
+      toolRunId: sourceResolution.toolRun?.id || sourceResolution.toolRunId || "",
+      resolutions,
+    },
+    acquisition: {
+      status: acquisition.status || "",
+      startedAt: acquisition.startedAt || "",
+      completedAt: acquisition.completedAt || "",
+      installed,
+      blocked,
+      registrySizeBefore: acquisition.registrySizeBefore,
+      registrySizeAfter: acquisition.registrySizeAfter,
+    },
+    postGap: summarizeGap(postGap),
+    originalMissionResume: originalMissionResume || {
+      status: postGap.status === "ready" ? "ready_to_resume" : "blocked",
+      shouldResumeOriginalMission: postGap.status === "ready",
+      strategy: "reexecute_original_mission_plan_after_capability_acquisition",
+      nextAction: postGap.status === "ready"
+        ? "executor_continue_original_mission"
+        : "resolve_remaining_capability_gap",
+    },
+    policy: {
+      noBusinessSpecificHandlers: true,
+      externalInstallRequiresApproval: true,
+      sourcePinningRequired: true,
+      qaSmokeTestRequired: true,
+      retryOriginalMissionWhenReady: postGap.status === "ready",
+      completedOnlyWithVerifiedCapability: postGap.status === "ready" && blocked.length === 0,
+    },
+  };
+}
+
+function writeCapabilityResolutionReport({ rootDir = "", report = {} } = {}) {
+  const resolvedRoot = path.resolve(rootDir || process.cwd());
+  ensureDir(resolvedRoot);
+  const safeId = normalizeSkillId(report.id || `capability_resolution_${Date.now()}`);
+  const reportPath = path.join(resolvedRoot, SKILL_RESOLUTION_REPORT_DIR, `${safeId}.json`);
+  const nextReport = {
+    ...report,
+    reportPath,
+  };
+  writeJsonFile(reportPath, nextReport);
+  return {
+    report: nextReport,
+    reportPath,
+  };
+}
+
 module.exports = {
   SKILL_MANIFEST_FILE,
   SKILL_LOCK_FILE,
@@ -1412,6 +2432,7 @@ module.exports = {
   SKILL_ISOLATED_RUNTIME_DIR,
   SKILL_INSTALL_PLAN_FILE,
   SKILL_INSTALL_LOG_FILE,
+  SKILL_RESOLUTION_REPORT_DIR,
   normalizeSkillId,
   normalizeList,
   normalizeSkillManifest,
@@ -1425,8 +2446,17 @@ module.exports = {
   buildWebResearchPlan,
   resolveCapabilitySources,
   normalizeSourceCandidate,
+  normalizeSkillPackageProtocol,
+  validateSkillPackageProtocol,
+  verifySkillPackageArtifact,
+  normalizeSkillMarketplaceEntry,
+  validateSkillMarketplaceEntry,
+  buildSkillMarketplaceIndex,
+  buildSkillSecurityReview,
+  validateSkillRuntimePolicy,
   createSkillInstallApprovalRequest,
   validateSkillInstallApproval,
+  validateRealInstallExecutionApproval,
   buildIsolatedSkillInstallPlan,
   runIsolatedSkillInstallPlan,
   executeIsolatedSkillInstall,
@@ -1434,6 +2464,9 @@ module.exports = {
   installLocalSkillManifest,
   installExternalSkillManifest,
   rollbackSkillInstall,
+  auditInstalledSkillProductionReadiness,
   runSkillManifestSmokeTest,
   executeCapabilityAcquisition,
+  buildCapabilityResolutionReport,
+  writeCapabilityResolutionReport,
 };
