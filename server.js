@@ -5,7 +5,7 @@ const crypto = require("crypto");
 const os = require("os");
 const tls = require("tls");
 const net = require("net");
-const { spawn } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const { AsyncLocalStorage } = require("async_hooks");
 const {
   buildHybridRuntimeState,
@@ -13,12 +13,14 @@ const {
   checkPlanEntitlements,
   estimateMissionTokens,
   getPlanEntitlements,
+  SUBSCRIPTION_PLANS,
 } = require("./packages/hybrid-runtime");
 const {
   bindCurrentDevice,
   consumeAccountTokens,
   loginAccount,
   logoutAccount,
+  maskEmail,
   publicAccountControlState,
   updateSubscriptionPlan,
 } = require("./packages/account-control");
@@ -16469,6 +16471,16 @@ function repairSpacedLatinText(text = "") {
     .replace(/\s+([.,;:!?"])/g, "$1");
 }
 
+function cleanDocumentOutputText(value = "", fallback = "") {
+  const text = String(value || fallback || "")
+    .replace(/\uFFFD/g, "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
+    .replace(/\r?\n+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return repairSpacedLatinText(text);
+}
+
 function removeDocumentSummaryPlaceholders(summary = {}, fallback = {}) {
   const placeholderPattern = /鍦ㄦ鎻掑叆|placeholder|todo|寰呭～鍐檤濉厖涓昏绔犺妭|\[.*?鎬荤粨.*?姝ｆ枃.*?\]/i;
   const cleaned = { ...summary };
@@ -16489,36 +16501,36 @@ function removeDocumentSummaryPlaceholders(summary = {}, fallback = {}) {
 
 function documentSummaryToMarkdown(summary = {}, sources = []) {
   const lines = [];
-  lines.push(`# ${summary.title || "Document summary"}`);
+  lines.push(`# ${cleanDocumentOutputText(summary.title, "文档摘要")}`);
   lines.push("");
-  lines.push(`> ${summary.summary || ""}`);
+  lines.push(`> ${cleanDocumentOutputText(summary.summary)}`);
   lines.push("");
-  lines.push("## Read Documents");
+  lines.push("## 已读取文档");
   sources.forEach((source) => {
-    const pageText = source.pageCount ? `, ${source.pageCount} pages` : "";
-    lines.push(`- ${source.name}: ${source.status}, ${source.textLength} chars, ${source.chunkCount} chunks${pageText}`);
+    const pageText = source.pageCount ? `，${source.pageCount} 页` : "";
+    lines.push(`- ${cleanDocumentOutputText(source.name, "未命名文档")}：${cleanDocumentOutputText(source.status, "unknown")}，${source.textLength} 字符，${source.chunkCount} 个片段${pageText}`);
   });
   lines.push("");
   if (summary.keyPoints?.length) {
-    lines.push("## Key Points");
-    summary.keyPoints.forEach((item) => lines.push(`- ${item}`));
+    lines.push("## 关键要点");
+    summary.keyPoints.forEach((item) => lines.push(`- ${cleanDocumentOutputText(item)}`));
     lines.push("");
   }
   for (const section of summary.sections || []) {
-    lines.push(`## ${section.heading || "鍒嗘瀽"}`);
-    (section.bullets || []).forEach((item) => lines.push(`- ${item}`));
+    lines.push(`## ${cleanDocumentOutputText(section.heading, "分析")}`);
+    (section.bullets || []).forEach((item) => lines.push(`- ${cleanDocumentOutputText(item)}`));
     lines.push("");
   }
   if (summary.risksOrNotes?.length) {
-    lines.push("## 娉ㄦ剰浜嬮」");
-    summary.risksOrNotes.forEach((item) => lines.push(`- ${item}`));
+    lines.push("## 注意事项");
+    summary.risksOrNotes.forEach((item) => lines.push(`- ${cleanDocumentOutputText(item)}`));
     lines.push("");
   }
   if (summary.citations?.length) {
-    lines.push("## 寮曠敤鐗囨");
+    lines.push("## 引用片段");
     summary.citations.forEach((item, index) => {
-      lines.push(`${index + 1}. ${item.citation}`);
-      lines.push(`   ${item.excerpt || ""}`);
+      lines.push(`${index + 1}. ${cleanDocumentOutputText(item.citation)}`);
+      lines.push(`   ${cleanDocumentOutputText(item.excerpt)}`);
     });
     lines.push("");
   }
@@ -17208,54 +17220,29 @@ function createSimplePdf(filePath, { title, lines, watermark }) {
 }
 
 function createSimplePdfV2(filePath, { title, lines, watermark }) {
-  const safeLines = normalizeList(lines)
-    .flatMap((line) => wrapPdfLine(repairSpacedLatinText(line), 36));
-  const linesPerPage = 30;
-  const pages = [];
-  for (let cursor = 0; cursor < Math.max(safeLines.length, 1); cursor += linesPerPage) {
-    pages.push(safeLines.slice(cursor, cursor + linesPerPage));
-  }
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "",
-    "<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H /DescendantFonts [4 0 R] >>",
-    "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> /FontDescriptor 5 0 R >>",
-    "<< /Type /FontDescriptor /FontName /STSong-Light /Flags 4 /FontBBox [0 -120 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >>",
-    "<< /Type /ExtGState /ca 0.16 /CA 0.16 >>",
-  ];
-  const pageObjectIds = [];
-  for (const pageLines of pages) {
-    const contentParts = [];
-    contentParts.push("q\n/GS1 gs\n0.70 0.70 0.70 rg\n0.707 0.707 -0.707 0.707 145 310 cm\nBT\n/F1 54 Tf\n0 0 Td\n");
-    contentParts.push(`<${pdfHexText(repairSpacedLatinText(watermark || ""))}> Tj\nET\nQ\n`);
-    contentParts.push("BT\n/F1 20 Tf\n72 760 Td\n0 0 0 rg\n");
-    contentParts.push(`<${pdfHexText(repairSpacedLatinText(title || "Workflow 浠嬬粛"))}> Tj\n`);
-    contentParts.push("/F1 11 Tf\n0 -32 Td\n");
-    for (const line of pageLines) {
-      contentParts.push(`<${pdfHexText(line)}> Tj\n0 -20 Td\n`);
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), "lamboo-pdf-"));
+  const payloadPath = path.join(runDir, "payload.json");
+  try {
+    fs.writeFileSync(payloadPath, JSON.stringify({
+      outputPath: path.resolve(filePath),
+      title: cleanDocumentOutputText(title, "交付文档"),
+      lines: normalizeList(lines).map((line) => cleanDocumentOutputText(line)).filter(Boolean),
+      watermark: cleanDocumentOutputText(watermark),
+    }), "utf8");
+    const rendererPath = path.join(__dirname, "scripts", "render-pdf.js");
+    const result = spawnSync(process.execPath, [rendererPath, payloadPath], {
+      cwd: __dirname,
+      encoding: "utf8",
+      timeout: 90000,
+      windowsHide: true,
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0 || !fs.existsSync(filePath) || fs.statSync(filePath).size < 1024) {
+      throw new Error(`PDF renderer failed: ${tailText(result.stderr || result.stdout || `exit ${result.status}`)}`);
     }
-    contentParts.push("ET\n");
-    const stream = contentParts.join("");
-    const pageObjectId = objects.length + 1;
-    const contentObjectId = objects.length + 2;
-    pageObjectIds.push(pageObjectId);
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> /ExtGState << /GS1 6 0 R >> >> /Contents ${contentObjectId} 0 R >>`);
-    objects.push(`<< /Length ${Buffer.byteLength(stream, "binary")} >>\nstream\n${stream}endstream`);
+  } finally {
+    fs.rmSync(runDir, { recursive: true, force: true });
   }
-  objects[1] = `<< /Type /Pages /Kids [${pageObjectIds.map((item) => `${item} 0 R`).join(" ")}] /Count ${pageObjectIds.length} >>`;
-  let pdf = "%PDF-1.4\n";
-  const offsets = [0];
-  objects.forEach((object, index) => {
-    offsets.push(Buffer.byteLength(pdf, "binary"));
-    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
-  });
-  const xref = Buffer.byteLength(pdf, "binary");
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (let i = 1; i < offsets.length; i += 1) {
-    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
-  }
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
-  fs.writeFileSync(filePath, pdf, "binary");
 }
 
 function latestPdfAttachment(mission = {}) {
@@ -17496,36 +17483,36 @@ function buildMissionPlanDocumentLines(mission = {}, profile = {}) {
   const plan = getMissionPlanForExecution(mission);
   const deliverable = getMissionPlanDocumentDeliverable(mission) || {};
   const lines = [
-    `CEO 鐞嗚В锛?{plan.understanding || mission.goal || getActiveMissionPrompt(mission)}`,
-    plan.ceoReply ? `CEO 鍥炲锛?{plan.ceoReply}` : "",
-    deliverable.ownerVisibleResult ? `鑰佹澘鍙缁撴灉锛?{deliverable.ownerVisibleResult}` : "",
-    deliverable.channel ? `浜や粯娓犻亾锛?{deliverable.channel}` : "",
-    deliverable.recipient ? `鏀朵欢浜猴細${deliverable.recipient}` : "",
-    `鍘熷闇€姹傦細${getActiveMissionPrompt(mission)}`,
+    `CEO 理解：${cleanDocumentOutputText(plan.understanding || mission.goal || getActiveMissionPrompt(mission), "未提供任务说明")}`,
+    plan.ceoReply ? `CEO 回复：${cleanDocumentOutputText(plan.ceoReply)}` : "",
+    deliverable.ownerVisibleResult ? `老板可见结果：${cleanDocumentOutputText(deliverable.ownerVisibleResult)}` : "",
+    deliverable.channel ? `交付渠道：${cleanDocumentOutputText(deliverable.channel)}` : "",
+    deliverable.recipient ? `收件人：${cleanDocumentOutputText(deliverable.recipient)}` : "",
+    `原始需求：${cleanDocumentOutputText(getActiveMissionPrompt(mission), "未提供")}`,
   ];
   if (Array.isArray(plan.inputs) && plan.inputs.length) {
-    lines.push("杈撳叆鏉ユ簮锛?");
+    lines.push("输入来源：");
     plan.inputs.slice(0, 6).forEach((input) => {
-      lines.push(`- ${input.name || "杈撳叆"}锛?{input.source || "鏈鏄?"}锛岀姸鎬?"${input.status || "unknown"}`);
+      lines.push(`- ${cleanDocumentOutputText(input.name, "输入")}：${cleanDocumentOutputText(input.source, "未说明")}，状态：${cleanDocumentOutputText(input.status, "unknown")}`);
     });
   }
   if (Array.isArray(plan.tasks) && plan.tasks.length) {
-    lines.push("鍛樺伐浠诲姟锛?");
+    lines.push("员工任务：");
     plan.tasks.forEach((task) => {
-      lines.push(`- ${task.worker || task.stageKey}锛?{task.goal || task.expectedOutput || "鎸?CEO 璁″垝鎵ц"}`);
+      lines.push(`- ${cleanDocumentOutputText(task.worker || task.stageKey, "Worker")}：${cleanDocumentOutputText(task.goal || task.expectedOutput, "按 CEO 计划执行")}`);
     });
   }
   const criteria = (plan.tasks || []).flatMap((task) => task.acceptanceCriteria || []).filter(Boolean);
   if (criteria.length) {
-    lines.push("楠屾敹鏍囧噯锛?");
-    criteria.slice(0, 8).forEach((item) => lines.push(`- ${item}`));
+    lines.push("验收标准：");
+    criteria.slice(0, 8).forEach((item) => lines.push(`- ${cleanDocumentOutputText(item)}`));
   }
   if (Array.isArray(plan.contextUsed?.assumptions) && plan.contextUsed.assumptions.length) {
-    lines.push("涓婁笅鏂囧亣璁撅細");
-    plan.contextUsed.assumptions.slice(0, 6).forEach((item) => lines.push(`- ${item}`));
+    lines.push("上下文假设：");
+    plan.contextUsed.assumptions.slice(0, 6).forEach((item) => lines.push(`- ${cleanDocumentOutputText(item)}`));
   }
-  lines.push(`榛樿姘村嵃锛?{profile.watermark?.text || "鏈厤缃?"}`);
-  lines.push(`鐢熸垚鏃堕棿锛?{now()}`);
+  lines.push(`默认水印：${cleanDocumentOutputText(profile.watermark?.text, "未配置")}`);
+  lines.push(`生成时间：${now()}`);
   return lines.filter(Boolean);
 }
 
@@ -17545,7 +17532,7 @@ function getDocumentDeliveryTitle(mission = {}) {
   if (deliverable || plan) {
     return compactDocumentTitle(
       deliverable?.title || deliverable?.ownerVisibleResult || plan?.missionTitle || mission.title,
-      mission.title || "CEO Mission 鏂囨。",
+      mission.title || "CEO Mission 文档",
     );
   }
   if (isProjectIntroductionDocument(mission)) return "lamboo 浜у搧浠嬬粛";
@@ -17599,11 +17586,11 @@ function buildDocumentLines(mission, profile) {
 
 function documentLinesToMarkdown(title = "", lines = []) {
   const body = (lines || [])
-    .map((line) => String(line || "").trim())
+    .map((line) => cleanDocumentOutputText(line))
     .filter(Boolean)
     .map((line) => (line.startsWith("- ") || /^#{1,6}\s/.test(line) ? line : `- ${line}`))
     .join("\n");
-  return [`# ${title || "Document Deliverable"}`, "", body].join("\n").trim() + "\n";
+  return [`# ${cleanDocumentOutputText(title, "交付文档")}`, "", body].join("\n").trim() + "\n";
 }
 
 function generateDocumentDeliveryFiles(mission, data) {

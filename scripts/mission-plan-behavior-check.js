@@ -244,7 +244,10 @@ function runDocumentPlanCheck() {
       { stageKey: "code", worker: "Code Agent", goal: "Generate the PDF file." },
       { stageKey: "qa", worker: "QA Agent", goal: "Validate the generated PDF." },
     ],
-    deliverables: [{ type: "pdf", ownerVisibleResult: "A PDF file." }],
+    deliverables: [
+      { type: "pdf", ownerVisibleResult: "A PDF file." },
+      { type: "markdown", outputFormat: "markdown", ownerVisibleResult: "A readable Markdown companion file." },
+    ],
   };
   const mission = runMissionPipeline(createMissionShellFromPlan("Generate a PDF", plan), testData());
   try {
@@ -254,6 +257,10 @@ function runDocumentPlanCheck() {
     assert("Document plan uses document QA validation", Boolean(mission.qaArtifact?.documentValidation));
     assert("Document QA uses document deliverable handler", mission.qaArtifact.executorHandler === "document_deliverable");
     assert("Document plan does not invent a design artifact", !mission.designArtifact);
+    const markdown = fs.readFileSync(mission.codeArtifact.document.markdownPath, "utf8");
+    assert("Document Markdown contains readable Chinese labels", /CEO 理解：/.test(markdown) && /员工任务：/.test(markdown));
+    assert("Document Markdown does not leak source placeholders", !/\{plan\.|\{deliverable\.|\{task\./.test(markdown));
+    assert("Document Markdown does not contain known mojibake markers", !/锛|銆|鐞嗚В|鍥炲|鑰佹澘/.test(markdown));
   } finally {
     cleanupMissionOutput(mission);
   }

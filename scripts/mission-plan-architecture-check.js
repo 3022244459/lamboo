@@ -4,11 +4,13 @@ const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 const serverPath = path.join(root, "server.js");
 const appPath = path.join(root, "public", "app.js");
+const stylesPath = path.join(root, "public", "styles.css");
 const readmePath = path.join(root, "README.md");
 const setupPath = path.join(root, "REAL_API_SETUP.md");
 
 const server = fs.readFileSync(serverPath, "utf8");
 const app = fs.readFileSync(appPath, "utf8");
+const styles = fs.readFileSync(stylesPath, "utf8");
 const readme = fs.readFileSync(readmePath, "utf8");
 const setup = fs.readFileSync(setupPath, "utf8");
 
@@ -513,6 +515,13 @@ assert(
   "Legacy document prompt templates are disabled and cannot route by project/birthday keywords",
   /void mission;\s*return false;/.test(bodyOfFunction(server, "isProjectIntroductionDocument"))
     && /void mission;\s*return false;/.test(bodyOfFunction(server, "isBirthdayLyricsRequest")),
+);
+assert(
+  "CEO floating deliverable entry is rendered as a blue underlined text link",
+  /class="ceo-inline-delivery-link"/.test(app)
+    && /all:\s*unset/.test(styles)
+    && /\.ceo-inline-delivery-link[\s\S]*color:\s*#2563eb/.test(styles)
+    && /\.ceo-inline-delivery-link[\s\S]*text-decoration:\s*underline/.test(styles),
 );
 assert(
   "Handler resolver refuses artifact builds without MissionPlan and has no legacy fallback",

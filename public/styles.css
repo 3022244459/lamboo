@@ -24415,23 +24415,21 @@ body .enterprise-app .customer-service-page .cs-message-row.customer .cs-message
    the persistent deliverables drawer, while drawer-to-drawer switches reuse
    the existing compositor animation instead of snapping between panels. */
 body .enterprise-app .ceo-inline-delivery-link {
-  display: inline-flex;
-  align-items: center;
+  all: unset;
+  display: inline;
   margin: 0 0 0 4px;
-  padding: 2px 8px;
-  border: 1px solid #bfd2ff;
-  border-radius: 6px;
-  background: #eef4ff;
-  color: #1749c6;
+  color: #2563eb;
   font: inherit;
   font-weight: 700;
   letter-spacing: 0;
-  text-decoration: none;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
   cursor: pointer;
 }
 
 body .enterprise-app .ceo-inline-delivery-link:hover {
-  background: #e1ebff;
+  color: #1749c6;
 }
 
 body .enterprise-app .ceo-inline-delivery-link:focus-visible {
