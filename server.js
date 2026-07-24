@@ -866,9 +866,42 @@ function parseCookieHeader(header = "") {
     }));
 }
 
+function cookieValuesFromHeader(header = "", name = "") {
+  const expectedName = String(name || "").trim();
+  if (!expectedName) return [];
+  return String(header || "")
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .flatMap((part) => {
+      const index = part.indexOf("=");
+      if (index < 0 || part.slice(0, index).trim() !== expectedName) return [];
+      const encodedValue = part.slice(index + 1) || "";
+      try {
+        return [decodeURIComponent(encodedValue).trim()];
+      } catch {
+        return [encodedValue.trim()];
+      }
+    })
+    .filter(Boolean);
+}
+
+function localSessionTokenFromRequest(req = {}) {
+  const cookieTokens = cookieValuesFromHeader(req.headers?.cookie || "", "lamboo_session");
+  const headerToken = String(req.headers?.["x-session-token"] || "").trim();
+  const uniqueTokens = [...new Set([
+    ...cookieTokens,
+    ...(headerToken ? [headerToken] : []),
+  ])];
+  // A browser can temporarily carry both a legacy host-only cookie and the
+  // current shared-domain cookie. Never guess which account the user meant.
+  // An ambiguous request is treated as logged out until the stale cookies are
+  // cleared, which is safer than opening either customer's workspace.
+  return uniqueTokens.length === 1 ? uniqueTokens[0] : "";
+}
+
 function localSessionHashFromRequest(req = {}, env = process.env) {
-  const cookies = parseCookieHeader(req.headers?.cookie || "");
-  const token = String(cookies.lamboo_session || req.headers?.["x-session-token"] || "").trim();
+  const token = localSessionTokenFromRequest(req);
   if (!token) return "";
   const secret = env.APP_AUTH_SECRET || env.DEEPSEEK_API_KEY || env.GEMINI_API_KEY || "lamboo-local-auth-secret";
   return crypto.createHmac("sha256", secret).update(token).digest("hex");
@@ -32319,8 +32352,7 @@ async function handleApi(req, res, url) {
   }
 
   if (method === "POST" && pathname === "/api/auth/share-session") {
-    const cookies = parseCookieHeader(req.headers?.cookie || "");
-    const sessionToken = String(cookies.lamboo_session || "").trim();
+    const sessionToken = localSessionTokenFromRequest(req);
     const sessionHash = localSessionHashFromRequest(req, process.env);
     const sessionUser = findEmailLoginUserBySession(data, sessionHash);
     if (!sessionToken || !sessionUser?.user?.accountId) {
