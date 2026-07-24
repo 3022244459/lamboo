@@ -1,6 +1,10 @@
 const crypto = require("crypto");
+const fs = require("fs");
+const AlipaySdkModule = require("alipay-sdk");
 
 const { SUBSCRIPTION_PLANS, getPlanEntitlements } = require("../hybrid-runtime");
+
+const AlipaySdk = AlipaySdkModule.default || AlipaySdkModule.AlipaySdk || AlipaySdkModule;
 
 const PLAN_PRICES = {
   free: { amount: 0, currency: "cny", interval: "month" },
@@ -20,17 +24,21 @@ function safeString(value = "", fallback = "") {
   return text || fallback;
 }
 
+function usableCustomerEmail(...values) {
+  for (const value of values) {
+    const email = safeString(value, "").toLowerCase();
+    if (!email || email === "<configured>") continue;
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return email;
+  }
+  return "";
+}
+
 function stableHash(value = "") {
   return crypto.createHash("sha256").update(String(value || "")).digest("hex");
 }
 
 function nowIso() {
   return new Date().toISOString();
-}
-
-function formatAlipayTimestamp(date = new Date()) {
-  const pad = (value) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function formatYuan(amountFen = 0) {
@@ -78,11 +86,80 @@ function billingProvider(env = process.env, requestedProvider = "") {
   return String(requestedProvider || env.BILLING_PROVIDER || "alipay").trim().toLowerCase();
 }
 
-function normalizePrivateKey(value = "") {
+function firstEnvValue(env = {}, keys = []) {
+  for (const key of keys) {
+    const value = safeString(env[key], "");
+    if (value) return value;
+  }
+  return "";
+}
+
+function secretFromEnvOrFile(env = {}, valueKeys = [], fileKeys = []) {
+  const inline = firstEnvValue(env, valueKeys);
+  if (inline) return inline;
+  const filePath = firstEnvValue(env, fileKeys);
+  if (!filePath) return "";
+  try {
+    return fs.readFileSync(filePath, "utf8").trim();
+  } catch (error) {
+    const configError = new Error(`Unable to read payment key file: ${filePath}`);
+    configError.statusCode = 500;
+    configError.code = "PAYMENT_KEY_FILE_UNREADABLE";
+    configError.details = { filePath, cause: error.code || "read_failed" };
+    throw configError;
+  }
+}
+
+function resolveAlipayConfig(env = process.env) {
+  const gatewayUrl = firstEnvValue(env, ["AIPAY_GATEWAY_URL", "ALIPAY_GATEWAY_URL"])
+    || "https://openapi.alipay.com/gateway.do";
+  const privateKey = secretFromEnvOrFile(
+    env,
+    ["AIPAY_PRIVATE_PKCS_KEY", "AIPAY_PRIVATE_KEY", "ALIPAY_PRIVATE_KEY"],
+    ["AIPAY_PRIVATE_KEY_FILE", "ALIPAY_PRIVATE_KEY_FILE"],
+  );
+  return {
+    appId: firstEnvValue(env, ["AIPAY_APP_ID", "ALIPAY_APP_ID"]),
+    privateKey,
+    keyType: resolveAlipayPrivateKeyType(privateKey, firstEnvValue(env, ["AIPAY_KEY_TYPE", "ALIPAY_KEY_TYPE"])),
+    alipayPublicKey: secretFromEnvOrFile(
+      env,
+      ["AIPAY_ALIPAY_PUBLIC_KEY", "ALIPAY_PUBLIC_KEY"],
+      ["AIPAY_ALIPAY_PUBLIC_KEY_FILE", "ALIPAY_PUBLIC_KEY_FILE"],
+    ),
+    sellerId: firstEnvValue(env, ["AIPAY_SELLER_ID", "ALIPAY_SELLER_ID"]),
+    sellerEmail: firstEnvValue(env, ["AIPAY_SELLER_EMAIL", "ALIPAY_SELLER_EMAIL"]),
+    notifyUrl: firstEnvValue(env, ["AIPAY_NOTIFY_URL", "ALIPAY_NOTIFY_URL"]),
+    gatewayUrl,
+    timeoutExpress: firstEnvValue(env, ["AIPAY_TIMEOUT_EXPRESS", "ALIPAY_TIMEOUT_EXPRESS"]) || "30m",
+    verifySyncResponses: !/^(0|false|no|off)$/i.test(firstEnvValue(env, ["AIPAY_VERIFY_SYNC_RESPONSES", "ALIPAY_VERIFY_SYNC_RESPONSES"]) || "1"),
+    mode: gatewayUrl.includes("openapi-sandbox") ? "sandbox" : "merchant",
+  };
+}
+
+function normalizePrivateKey(value = "", keyType = "PKCS8") {
   const raw = safeString(value, "").replace(/\\n/g, "\n");
   if (!raw) return "";
   if (/BEGIN [A-Z ]*PRIVATE KEY/.test(raw)) return raw;
-  return `-----BEGIN PRIVATE KEY-----\n${raw.match(/.{1,64}/g)?.join("\n") || raw}\n-----END PRIVATE KEY-----`;
+  const label = String(keyType || "PKCS8").toUpperCase() === "PKCS1" ? "RSA PRIVATE KEY" : "PRIVATE KEY";
+  return `-----BEGIN ${label}-----\n${raw.match(/.{1,64}/g)?.join("\n") || raw}\n-----END ${label}-----`;
+}
+
+function resolveAlipayPrivateKeyType(value = "", configuredType = "") {
+  const explicit = safeString(configuredType, "").toUpperCase();
+  if (explicit === "PKCS1" || explicit === "PKCS8") return explicit;
+  const raw = safeString(value, "").replace(/\\n/g, "\n");
+  if (/BEGIN RSA PRIVATE KEY/.test(raw)) return "PKCS1";
+  if (/BEGIN PRIVATE KEY/.test(raw)) return "PKCS8";
+  for (const keyType of ["PKCS8", "PKCS1"]) {
+    try {
+      crypto.createPrivateKey(normalizePrivateKey(raw, keyType));
+      return keyType;
+    } catch {
+      // Try the other supported RSA private-key container.
+    }
+  }
+  return "PKCS8";
 }
 
 function normalizePublicKey(value = "") {
@@ -95,13 +172,18 @@ function normalizePublicKey(value = "") {
 function providerStatus(env = process.env, requestedProvider = "") {
   const provider = billingProvider(env, requestedProvider);
   if (provider === "alipay") {
-    const missing = ["ALIPAY_APP_ID", "ALIPAY_PRIVATE_KEY", "ALIPAY_PUBLIC_KEY", "ALIPAY_NOTIFY_URL"].filter((key) => !env[key]);
+    const config = resolveAlipayConfig(env);
+    const missing = [];
+    if (!config.appId) missing.push("AIPAY_APP_ID");
+    if (!config.privateKey) missing.push("AIPAY_PRIVATE_PKCS_KEY");
+    if (!config.alipayPublicKey) missing.push("AIPAY_ALIPAY_PUBLIC_KEY");
+    if (!config.notifyUrl) missing.push("AIPAY_NOTIFY_URL");
     return {
       provider,
       status: missing.length ? "needs_config" : "ready",
       missing,
       docsUrl: PROVIDER_DOCS.alipay,
-      mode: env.ALIPAY_GATEWAY_URL?.includes("openapi-sandbox") ? "sandbox" : "merchant",
+      mode: config.mode,
       checkoutModes: ["qr_code", "page_pay"],
     };
   }
@@ -204,6 +286,7 @@ function publicOrder(order = {}) {
     providerOrderId: order.providerOrderId ? "<created>" : "",
     subscriptionAppliedAt: order.subscriptionAppliedAt || "",
     paidAt: order.paidAt || "",
+    providerCheckedAt: order.providerCheckedAt || "",
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
   };
@@ -231,7 +314,12 @@ function blockedOrder(reason, details = {}) {
 }
 
 function createBaseOrder(data, payload, provider, plan, price) {
-  const customerEmail = safeString(payload.email || data.accountControl?.account?.email || data.profile?.contactEmail || data.profile?.email?.username, "");
+  const customerEmail = usableCustomerEmail(
+    payload.email,
+    data.accountControl?.account?.email,
+    data.profile?.contactEmail,
+    data.profile?.email?.username,
+  );
   const accountId = safeString(payload.accountId || data.accountControl?.account?.accountId, "");
   const timestamp = nowIso();
   return {
@@ -259,7 +347,7 @@ function alipaySignParams(params = {}, privateKey = "") {
   const sign = crypto.createSign("RSA-SHA256");
   sign.update(content, "utf8");
   sign.end();
-  return sign.sign(normalizePrivateKey(privateKey), "base64");
+  return sign.sign(normalizePrivateKey(privateKey, resolveAlipayPrivateKeyType(privateKey)), "base64");
 }
 
 function verifyAlipaySignature(params = {}, publicKey = "") {
@@ -276,31 +364,113 @@ function verifyAlipaySignature(params = {}, publicKey = "") {
   return verifier.verify(normalizePublicKey(publicKey), signature, "base64");
 }
 
-async function createAlipayCheckoutOrder({ order, plan, env, fetchImpl = fetch }) {
-  const gatewayUrl = env.ALIPAY_GATEWAY_URL || "https://openapi.alipay.com/gateway.do";
-  const params = {
-    app_id: env.ALIPAY_APP_ID,
+function fetchBackedUrllib(fetchImpl) {
+  return {
+    async request(url, options = {}) {
+      const requestUrl = new URL(url);
+      const body = new URLSearchParams(requestUrl.searchParams);
+      Object.entries(options.data || {}).forEach(([key, value]) => {
+        if (value !== undefined && value !== null) body.set(key, String(value));
+      });
+      requestUrl.search = "";
+      const response = await fetchImpl(requestUrl.toString(), {
+        method: options.method || "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
+          ...(options.headers || {}),
+        },
+        body: body.toString(),
+      });
+      const data = typeof response.text === "function"
+        ? await response.text()
+        : JSON.stringify(await response.json().catch(() => ({})));
+      return {
+        status: Number(response.status || (response.ok ? 200 : 500)),
+        data,
+        headers: response.headers || {},
+      };
+    },
+  };
+}
+
+function parseAlipaySdkFailure(error = {}, method = "") {
+  const serverResult = error.serverResult || {};
+  const rawPayload = typeof serverResult === "string"
+    ? serverResult
+    : safeString(serverResult.data, "");
+  if (!rawPayload) return null;
+  try {
+    const payload = JSON.parse(rawPayload);
+    const responseKey = `${method.replace(/\./g, "_")}_response`;
+    const result = payload[responseKey] || payload.error_response || payload.response || null;
+    if (!result) return null;
+    const status = Number(serverResult.status || serverResult.statusCode || 502);
+    return {
+      response: { ok: status >= 200 && status < 300, status },
+      payload,
+      result,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function invokeAlipayApi({ method, bizContent, config, fetchImpl, includeNotifyUrl = false }) {
+  const sdk = new AlipaySdk({
+    appId: config.appId,
+    privateKey: normalizePrivateKey(config.privateKey, config.keyType),
+    alipayPublicKey: normalizePublicKey(config.alipayPublicKey),
+    gateway: config.gatewayUrl,
+    signType: "RSA2",
+    keyType: config.keyType,
+    timeout: 15000,
+    camelcase: false,
+    ...(fetchImpl ? { urllib: fetchBackedUrllib(fetchImpl) } : {}),
+  });
+  const params = { bizContent: bizContent || {} };
+  if (includeNotifyUrl) params.notify_url = config.notifyUrl;
+  const maximumAttempts = 2;
+  let lastSdkError = null;
+  for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
+    try {
+      const result = await sdk.exec(method, params, { validateSign: config.verifySyncResponses });
+      return {
+        response: { ok: true, status: 200 },
+        payload: {},
+        result,
+      };
+    } catch (sdkError) {
+      const providerFailure = parseAlipaySdkFailure(sdkError, method);
+      if (providerFailure) return providerFailure;
+      lastSdkError = sdkError;
+      if (attempt < maximumAttempts) await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+  const error = new Error("Alipay API request failed");
+  error.statusCode = 502;
+  error.code = "ALIPAY_API_REQUEST_FAILED";
+  error.details = {
+    method,
+    attempts: maximumAttempts,
+    cause: safeString(lastSdkError?.code || lastSdkError?.message || lastSdkError?.errorMessage, "request_failed"),
+  };
+  throw error;
+}
+
+async function createAlipayCheckoutOrder({ order, plan, env, fetchImpl }) {
+  const config = resolveAlipayConfig(env);
+  const { response, result } = await invokeAlipayApi({
     method: "alipay.trade.precreate",
-    charset: "utf-8",
-    sign_type: "RSA2",
-    timestamp: formatAlipayTimestamp(),
-    version: "1.0",
-    notify_url: env.ALIPAY_NOTIFY_URL,
-    biz_content: JSON.stringify({
+    bizContent: {
       out_trade_no: order.id,
       total_amount: formatYuan(order.amount),
-      subject: `lamboo ${plan.label} 月度套餐`,
-      timeout_express: env.ALIPAY_TIMEOUT_EXPRESS || "30m",
-    }),
-  };
-  params.sign = alipaySignParams(params, env.ALIPAY_PRIVATE_KEY);
-  const response = await fetchImpl(gatewayUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" },
-    body: new URLSearchParams(params).toString(),
+      subject: `lamboo ${plan.label} 月度套餐升级`,
+      timeout_express: config.timeoutExpress,
+    },
+    config,
+    fetchImpl,
+    includeNotifyUrl: true,
   });
-  const payload = await response.json().catch(() => ({}));
-  const result = payload.alipay_trade_precreate_response || payload.response || payload;
   if (!response.ok || result.code !== "10000") {
     const error = new Error(result.sub_msg || result.msg || `Alipay precreate failed with HTTP ${response.status}`);
     error.statusCode = 502;
@@ -314,6 +484,114 @@ async function createAlipayCheckoutOrder({ order, plan, env, fetchImpl = fetch }
     checkoutUrl: result.qr_code || "",
     rawStatus: result.code || "",
   };
+}
+
+function assertAlipayMerchant(config = {}, values = {}, options = {}) {
+  const sellerId = safeString(values.seller_id, "");
+  const sellerEmail = safeString(values.seller_email, "").toLowerCase();
+  const requireIdentity = options.requireIdentity === true;
+  if (requireIdentity && (config.sellerId || config.sellerEmail) && !sellerId && !sellerEmail) {
+    const error = new Error("支付宝支付通知缺少收款方身份");
+    error.statusCode = 400;
+    error.code = "ALIPAY_SELLER_IDENTITY_MISSING";
+    throw error;
+  }
+  if (config.sellerId && sellerId && sellerId !== config.sellerId) {
+    const error = new Error("支付宝收款方与服务端配置不一致");
+    error.statusCode = 500;
+    error.code = "ALIPAY_SELLER_ID_MISMATCH";
+    throw error;
+  }
+  if (!config.sellerId && config.sellerEmail && sellerEmail && sellerEmail !== config.sellerEmail.toLowerCase()) {
+    const error = new Error("支付宝收款邮箱与服务端配置不一致");
+    error.statusCode = 500;
+    error.code = "ALIPAY_SELLER_EMAIL_MISMATCH";
+    throw error;
+  }
+}
+
+function updatePendingOrderProviderState(data = {}, orderId = "", providerStatusValue = "") {
+  const { orders, index, order } = findOrder(data, orderId);
+  if (!order) return null;
+  const checkedAt = nowIso();
+  orders[index] = {
+    ...order,
+    providerStatus: providerStatusValue || order.providerStatus || "",
+    providerCheckedAt: checkedAt,
+    updatedAt: checkedAt,
+  };
+  return orders[index];
+}
+
+async function queryAlipayOrder(data = {}, orderId = "", options = {}) {
+  const env = options.env || process.env;
+  const config = resolveAlipayConfig(env);
+  const provider = providerStatus(env, "alipay");
+  if (provider.status !== "ready") {
+    blockedOrder("Payment provider is not configured", {
+      code: "PAYMENT_PROVIDER_NOT_CONFIGURED",
+      statusCode: 400,
+      provider: "alipay",
+      missing: provider.missing,
+    });
+  }
+  const { order } = findOrder(data, orderId);
+  if (!order) {
+    const error = new Error("Billing order not found");
+    error.statusCode = 404;
+    error.code = "BILLING_ORDER_NOT_FOUND";
+    throw error;
+  }
+  if (order.provider !== "alipay") return { order, activated: false, providerStatus: order.providerStatus || "" };
+  if (order.status === "paid") return { order, activated: false, idempotent: true, providerStatus: order.providerStatus || "TRADE_SUCCESS" };
+  const minimumIntervalMs = Math.max(0, Number(options.minimumIntervalMs ?? 2500));
+  const previousCheck = Date.parse(order.providerCheckedAt || "");
+  if (Number.isFinite(previousCheck) && Date.now() - previousCheck < minimumIntervalMs) {
+    return { order, activated: false, throttled: true, providerStatus: order.providerStatus || "" };
+  }
+  const { response, result } = await invokeAlipayApi({
+    method: "alipay.trade.query",
+    bizContent: { out_trade_no: order.id },
+    config,
+    fetchImpl: options.fetchImpl,
+  });
+  if (!response.ok || result.code !== "10000") {
+    if (result.sub_code === "ACQ.TRADE_NOT_EXIST") {
+      const pendingOrder = updatePendingOrderProviderState(data, order.id, "TRADE_NOT_EXIST");
+      return { order: pendingOrder, activated: false, providerStatus: "TRADE_NOT_EXIST" };
+    }
+    const error = new Error(result.sub_msg || result.msg || `Alipay query failed with HTTP ${response.status}`);
+    error.statusCode = 502;
+    error.code = "ALIPAY_QUERY_FAILED";
+    error.details = { statusCode: response.status, alipayCode: result.code || "", alipaySubCode: result.sub_code || "" };
+    throw error;
+  }
+  if (safeString(result.out_trade_no, "") !== order.id) {
+    const error = new Error("Alipay query order number does not match");
+    error.statusCode = 400;
+    error.code = "ALIPAY_QUERY_ORDER_MISMATCH";
+    throw error;
+  }
+  assertOrderAmount(order, Math.round(Number(result.total_amount || 0) * 100));
+  assertAlipayMerchant(config, result);
+  const status = safeString(result.trade_status, "");
+  if (status === "TRADE_SUCCESS" || status === "TRADE_FINISHED") {
+    const wasPaid = order.status === "paid";
+    const paidOrder = markOrderPaid(data, order.id, {
+      providerStatus: status,
+      providerOrderId: result.trade_no,
+    });
+    paidOrder.providerCheckedAt = nowIso();
+    return { order: paidOrder, activated: !wasPaid, idempotent: wasPaid, providerStatus: status };
+  }
+  if (status === "TRADE_CLOSED") {
+    const { orders, index } = findOrder(data, order.id);
+    const closedAt = nowIso();
+    orders[index] = { ...orders[index], status: "closed", providerStatus: status, providerCheckedAt: closedAt, updatedAt: closedAt };
+    return { order: orders[index], activated: false, providerStatus: status };
+  }
+  const pendingOrder = updatePendingOrderProviderState(data, order.id, status || "WAIT_BUYER_PAY");
+  return { order: pendingOrder, activated: false, providerStatus: pendingOrder.providerStatus };
 }
 
 function buildWechatAuthorization({ method, urlPath, body, env, timestamp = Math.floor(Date.now() / 1000), nonce = crypto.randomBytes(16).toString("hex") }) {
@@ -336,7 +614,7 @@ async function createWechatNativeCheckoutOrder({ order, plan, env, fetchImpl = f
   const body = JSON.stringify({
     mchid: env.WECHAT_PAY_MCH_ID,
     appid: env.WECHAT_PAY_APP_ID,
-    description: `lamboo ${plan.label} 月度套餐`,
+    description: `lamboo ${plan.label} 月度套餐升级`,
     out_trade_no: order.id,
     notify_url: env.WECHAT_PAY_NOTIFY_URL,
     amount: {
@@ -517,18 +795,20 @@ function markOrderPaid(data = {}, orderId = "", details = {}) {
 
 function applyAlipayNotification(data = {}, params = {}, options = {}) {
   const env = options.env || process.env;
-  if (!verifyAlipaySignature(params, env.ALIPAY_PUBLIC_KEY)) {
+  const config = resolveAlipayConfig(env);
+  if (!verifyAlipaySignature(params, config.alipayPublicKey)) {
     const error = new Error("Alipay notification signature verification failed");
     error.statusCode = 401;
     error.code = "ALIPAY_NOTIFY_SIGNATURE_INVALID";
     throw error;
   }
-  if (params.app_id && params.app_id !== env.ALIPAY_APP_ID) {
+  if (safeString(params.app_id, "") !== config.appId) {
     const error = new Error("Alipay app_id does not match");
     error.statusCode = 400;
     error.code = "ALIPAY_NOTIFY_APP_ID_MISMATCH";
     throw error;
   }
+  assertAlipayMerchant(config, params, { requireIdentity: true });
   const orderId = safeString(params.out_trade_no, "");
   const { order } = findOrder(data, orderId);
   if (!order) {
@@ -644,6 +924,8 @@ module.exports = {
   providerStatus,
   publicCheckoutOrder,
   publicOrder,
+  queryAlipayOrder,
+  resolveAlipayConfig,
   verifyAlipaySignature,
   verifyWechatNotificationSignature,
 };

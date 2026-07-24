@@ -1,0 +1,63 @@
+{
+  "id": "alibabacloud_iqs_search",
+  "version": "1.0.0",
+  "name": "Alibaba Cloud IQS Search",
+  "provider": "Alibaba Cloud / Information Query Service",
+  "category": "research",
+  "owner": "Research Agent",
+  "ownedBy": ["Research Agent", "QA Agent"],
+  "capabilities": ["iqs search", "unified web search", "current information lookup", "source citation", "public web research"],
+  "configSchema": ["ALIYUN_IQS_API_KEY from the IQS console"],
+  "envKeys": ["ALIYUN_IQS_API_KEY"],
+  "actions": {
+    "execute": "Call IQS Unified Search over HTTPS with LiteAdvanced.",
+    "validate": "Require provider request id, traceable result URLs, and a real HTTP response."
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "query": { "type": "string", "minLength": 2, "maxLength": 100 },
+      "numResults": { "type": "integer", "minimum": 1, "maximum": 10 },
+      "timeRange": { "type": "string", "enum": ["OneDay", "OneWeek", "OneMonth", "OneYear", "NoLimit"] },
+      "includeMainText": { "type": "boolean" }
+    },
+    "required": ["query"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "enum": ["iqs_search_completed"] },
+      "status": { "type": "string" },
+      "requestId": { "type": "string" },
+      "sources": { "type": "array" },
+      "realProviderCall": { "type": "boolean" }
+    },
+    "required": ["result", "status", "requestId", "sources", "realProviderCall"]
+  },
+  "deliverableTypes": ["web_research", "source_list", "citation_report"],
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "external_read_only",
+  "requiresConfig": true,
+  "permissions": ["network_read", "public_web_search"],
+  "officialSkill": {
+    "id": "alibabacloud-iqs-search",
+    "portalUrl": "https://skills.aliyun.com/skills/alibabacloud-iqs-search",
+    "documentationUrl": "https://help.aliyun.com/en/document_detail/2987411.html",
+    "publisher": "Alibaba Cloud",
+    "integrationType": "official_skill_contract",
+    "retrievedAt": "2026-07-24"
+  },
+  "runtime": {
+    "minimumNodeMajor": 18,
+    "endpoint": "https://cloud-iqs.aliyuncs.com/search/unified",
+    "engineType": "LiteAdvanced",
+    "userAgent": "AlibabaCloud-Agent-Skills/alibabacloud-iqs-search"
+  },
+  "safetyBoundary": "Read-only public-web search. The adapter never follows result links into private networks and never performs an external write.",
+  "smokeTest": {
+    "mode": "mock",
+    "query": "Alibaba Cloud Agent Infra",
+    "numResults": 3,
+    "timeRange": "NoLimit"
+  }
+}

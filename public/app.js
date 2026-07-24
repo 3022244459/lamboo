@@ -89,6 +89,15 @@ let sidebarCollapsed = localStorage.getItem("sidebarCollapsed") === "true";
 let runtimeTick = Date.now();
 let runtimeTicker = null;
 let readmeModal = null;
+let selectedOfficeAgentId = "";
+let ceoWorkspaceView = ["office", "tasks"].includes(localStorage.getItem("ceoWorkspaceView"))
+  ? localStorage.getItem("ceoWorkspaceView")
+  : "office";
+let organizationEventSource = null;
+let organizationEventRetryTimer = null;
+let organizationEventRevision = "";
+let organizationAvatarAtlasPromise = null;
+let organizationAvatarAtlasSignature = "";
 let manifestModal = null;
 let capabilityReportModal = null;
 let videoModal = null;
@@ -122,6 +131,8 @@ let ceoBlueprintModal = false;
 let ceoPlanPreviewMission = null;
 let profileSection = localStorage.getItem("profileSection") || "overview";
 let settingsSection = localStorage.getItem("settingsSection") || "general";
+let startupPreferenceApplied = false;
+let settingsSaveNotice = "";
 let douyinReplyDraft = null;
 let expandedMissionGroups = new Set();
 let missionHistoryCollapsed = localStorage.getItem("missionHistoryCollapsed") !== "false";
@@ -141,6 +152,7 @@ let ceoOpsMotionTimer = null;
 let ceoOpsMotionStartedAt = 0;
 let ceoOpsSwitchTarget = "";
 let ceoOpsSwitchTimer = null;
+let ceoOpsCommandResetTimer = null;
 let ceoOpsAutoTimer = null;
 let ceoOpsAutoOpenedAt = 0;
 let ceoOpsAutoPendingPhase = "";
@@ -159,6 +171,8 @@ let skillMarketplaceFilter = localStorage.getItem("skillMarketplaceFilter") || "
 let skillMarketplaceSelectedId = localStorage.getItem("skillMarketplaceSelectedId") || "";
 let skillMarketplaceNotice = null;
 let ceoAssistantMessage = localStorage.getItem("ceoAssistantMessage") || "";
+let ceoAssistantMobileExpanded = false;
+let controlPlaneLastSyncedAt = 0;
 let ceoAssistantPosition = (() => {
   try {
     const saved = JSON.parse(localStorage.getItem("ceoAssistantPosition") || "null");
@@ -406,7 +420,7 @@ const mojibakeFinalTextFixes = [
   ["鏆傛棤鍘嗗彶浠诲姟", "暂无历史任务"],
   ["CEO 娲惧彂浠诲姟鍚庝細鍑虹幇鍦ㄨ繖閲屻€?", "CEO 派发任务后会出现在这里。"],
   ["鎷栧姩 CEO 灏忓姪鎵?", "拖动 CEO 小助手"],
-  ["鎴戞槸 lamboo 鐨?CEO Brain锛屽綋鍓嶆寜绯荤粺閰嶇疆鐨勬ā鍨嬬綉鍏宠繍琛屻€傛垜鐨勮亴璐ｆ槸鐞嗚В浣犵殑鐩爣銆佽鍙栦笂涓嬫枃鍜屽凡閰嶇疆鑳藉姏锛岀敓鎴?Mission Plan锛屽苟璋冨害鍥涗釜 Worker 鎵ц銆?", "我是 lamboo 的 CEO Brain，当前按系统配置的模型网关运行。我的职责是理解你的目标、读取上下文和已配置能力，生成 Mission Plan，并调度四个 Worker 执行。"],
+  ["鎴戞槸 lamboo 鐨?CEO Brain锛屽綋鍓嶆寜绯荤粺閰嶇疆鐨勬ā鍨嬬綉鍏宠繍琛屻€傛垜鐨勮亴璐ｆ槸鐞嗚В浣犵殑鐩爣銆佽鍙栦笂涓嬫枃鍜屽凡閰嶇疆鑳藉姏锛岀敓鎴?Mission Plan锛屽苟璋冨害鍥涗釜 Worker 鎵ц銆?", "我是 lamboo 的 CEO Brain，当前按系统配置的模型网关运行。我的职责是理解你的目标、读取上下文和已配置能力，生成 Mission Plan，并按任务需要动态组建跨部门项目团队。"],
   ["鏀惰捣渚ф爮", "收起侧栏"],
   ["灞曞紑瀵艰埅", "展开导航"],
   ["鏀惰捣瀵艰埅", "收起导航"],
@@ -713,6 +727,7 @@ function startRuntimeTicker() {
   if (runtimeTicker) return;
   runtimeTicker = setInterval(() => {
     runtimeTick = Date.now();
+    if (ceoOpsMotion || ceoOpsSwitchTarget) return;
     render({ preserveCeoScroll: activeTab === "ceo" && ceoOpsDrawers.length > 0 });
   }, 1000);
 }
@@ -1727,16 +1742,25 @@ function getArtifactPhase(mission, key) {
 }
 
 async function api(path, options = {}) {
+  const device = buildClientDevicePayload();
+  const requestHeaders = {
+    "Content-Type": "application/json",
+    "X-Lamboo-Device-Id": device.deviceId,
+    "X-Lamboo-Device-Name": device.deviceName,
+    "X-Lamboo-Device-Platform": device.devicePlatform,
+    "X-Lamboo-Device-Runtime": device.deviceRuntime,
+    ...(options.headers || {}),
+  };
   const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
     ...options,
+    headers: requestHeaders,
   });
   const text = await response.text();
   let payload = {};
   try {
     payload = text ? JSON.parse(text) : {};
   } catch {
-    payload = { error: text || "璇锋眰澶辫触" };
+    payload = { error: text || "请求失败" };
   }
   if (!response.ok) {
     const error = new Error(userFriendlyApiErrorMessage(payload, response.status));
@@ -1774,6 +1798,16 @@ function userFriendlyApiErrorMessage(payload = {}, status = 0) {
   if (code === "ACCOUNT_LOGIN_REQUIRED" || status === 401) return "需要先登录 lamboo 账号。";
   if (code === "DEVICE_LIMIT_REACHED") return "当前套餐的设备数量已达上限，请在运营后台解绑旧设备，或升级套餐后再绑定本机。";
   if (code === "ACCOUNT_BANNED" || code === "MODEL_GATEWAY_ACCOUNT_BANNED") return "当前账号已被运营后台封禁，无法继续调用。";
+  if (code === "ALIPAY_API_REQUEST_FAILED" || code === "ALIPAY_QUERY_FAILED") {
+    return "支付宝支付结果同步暂时延迟，系统会继续自动确认，请勿重复付款。";
+  }
+  if (code === "ALIPAY_SELLER_ID_MISMATCH" || code === "ALIPAY_SELLER_EMAIL_MISMATCH") {
+    return "支付宝支付结果正在同步，系统会继续自动确认，请勿重复付款。";
+  }
+  if (/Alipay seller_(?:id|email) does not match/i.test(raw)) {
+    return "支付宝支付结果正在同步，系统会继续自动确认，请勿重复付款。";
+  }
+  if (code === "ALIPAY_PRECREATE_FAILED") return "支付宝未能创建支付订单，请稍后重试。";
   if (code === "CEO_MODEL_NOT_CONFIGURED" || /DeepSeek CEO Mission Planner is not configured/i.test(raw)) {
     return "CEO 模型尚未配置。请在集成中心配置 DeepSeek API Key，或联系管理员配置云端模型网关。";
   }
@@ -1903,19 +1937,65 @@ async function uploadCeoFiles(files = [], source = "picker") {
 
 async function loadState() {
   state = await api("/api/state");
+  organizationEventRevision = String(state?.organization?.runtime?.revision || "");
   await refreshControlPlaneState({ silent: true });
   ensureStateSelections();
+  applyStartupPreferenceOnce();
+  applyProfilePreferences();
   maybeShowStartupAuthPrompt();
   liveStateLastSignature = buildLiveStateSignature(state);
   if (hasActiveLiveState(state)) {
     syncCeoOpsAutoDrawer(getMissionById(selectedMissionId) || state?.missions?.[0] || null, { renderNow: false });
   }
   connectCustomerServiceSocket();
+  connectOrganizationEvents();
   startCustomerServiceRealtimePolling();
   render();
+  void prepareOrganizationAvatarAtlases();
   if (hasActiveLiveState(state)) {
     startLiveStatePolling({ reason: "initial", durationMs: 2 * 60 * 1000 });
   }
+}
+
+function closeOrganizationEvents() {
+  if (organizationEventRetryTimer) {
+    clearTimeout(organizationEventRetryTimer);
+    organizationEventRetryTimer = null;
+  }
+  if (organizationEventSource) {
+    organizationEventSource.close();
+    organizationEventSource = null;
+  }
+}
+
+function connectOrganizationEvents() {
+  closeOrganizationEvents();
+  if (typeof EventSource !== "function") return;
+  const source = new EventSource("/api/organization/events");
+  organizationEventSource = source;
+  source.addEventListener("organization", (event) => {
+    try {
+      const payload = JSON.parse(event.data || "{}");
+      const organization = payload.organization;
+      const revision = String(organization?.runtime?.revision || "");
+      if (!organization || (revision && revision === organizationEventRevision)) return;
+      organizationEventRevision = revision;
+      state = { ...state, organization };
+      if (activeTab === "ceo") render({ preserveCeoScroll: true });
+      void prepareOrganizationAvatarAtlases();
+    } catch {
+      // A malformed event is ignored; the next authoritative snapshot will recover it.
+    }
+  });
+  source.addEventListener("organization_error", () => {
+    source.close();
+  });
+  source.onerror = () => {
+    if (organizationEventSource !== source) return;
+    source.close();
+    organizationEventSource = null;
+    organizationEventRetryTimer = setTimeout(connectOrganizationEvents, 2500);
+  };
 }
 
 function updateFromPayload(payload) {
@@ -1977,7 +2057,9 @@ function updateFromPayload(payload) {
     selectedWatchId = payload.watchMission.id;
   }
   const activeMissionForAssistant = getMissionById(selectedMissionId) || payload.mission || null;
-  syncCeoOpsAutoDrawer(activeMissionForAssistant, { renderNow: false });
+  if (payload.commandMode !== "direct_reply") {
+    syncCeoOpsAutoDrawer(activeMissionForAssistant, { renderNow: false });
+  }
   const finalAssistantMessage = getMissionVerifierCeoMessage(activeMissionForAssistant || {}) || getMissionFinalCeoMessage(activeMissionForAssistant || {});
   if (finalAssistantMessage) setCeoAssistantMessage(finalAssistantMessage);
   liveStateLastSignature = buildLiveStateSignature(state);
@@ -1988,18 +2070,29 @@ function updateFromPayload(payload) {
 }
 
 async function runMissionSequentially(missionId, stageKeys = agentStages.map((stage) => stage.key)) {
-  const stagesToRun = stageKeys
-    .map((key) => agentStages.find((stage) => stage.key === key))
-    .filter(Boolean);
-  for (const stage of stagesToRun) {
-    const ok = await runAgentStage(missionId, stage, { keepBusy: true });
-    if (!ok) return;
-  }
-  setMissionExecution(null);
-  busy = false;
-  const mission = state?.missions?.find((item) => item.id === missionId);
-  deliveryNoticeMissionId = mission?.delivery?.hasApp ? missionId : null;
+  if (!stageKeys.length) return;
+  setMissionExecution({ missionId, runningKey: "work_packages", startedAt: Date.now() });
+  busy = true;
   render();
+  try {
+    const payload = await api(`/api/missions/${missionId}/work-packages/run`, {
+      method: "POST",
+      body: JSON.stringify({ maxConcurrency: 2 }),
+    });
+    updateFromPayload(payload);
+    if (payload.workPackageExecution?.passed === false) {
+      const blockedCount = payload.workPackageExecution?.blocked?.length || payload.mission?.workPackageExecution?.blockedCount || 1;
+      setCeoAssistantMessage(`有 ${blockedCount} 个工作包未通过验收，系统已停止下游交付并保留失败证据与返工记录。`);
+    }
+  } catch (error) {
+    setCeoAssistantMessage(`工作包执行没有完成：${error.message || "执行服务异常"}`);
+  } finally {
+    setMissionExecution(null);
+    busy = false;
+    const mission = state?.missions?.find((item) => item.id === missionId);
+    deliveryNoticeMissionId = mission?.delivery?.hasApp ? missionId : null;
+    render({ preserveCeoScroll: true });
+  }
 }
 
 async function runAgentStage(missionId, stage, options = {}) {
@@ -2010,14 +2103,31 @@ async function runAgentStage(missionId, stage, options = {}) {
   setMissionExecution({ missionId, runningKey: stage.key, startedAt: Date.now() });
   busy = true;
   render();
-  await sleep(850);
   try {
     const payload = await api(`/api/missions/${missionId}/${stage.endpoint}`, {
       method: "POST",
     });
     setMissionExecution(null);
     updateFromPayload(payload);
-    await sleep(350);
+    const acceptanceReport = payload.qaArtifact?.acceptanceReport || payload.mission?.acceptanceReport || null;
+    const qaRejected = stage.key === "qa" && acceptanceReport?.passed === false;
+    if (qaRejected) {
+      const rework = payload.mission?.rework || {};
+      if (rework.status === "rework_required" && options.automaticRework !== false) {
+        setCeoAssistantMessage(`QA 发现 ${acceptanceReport.failed?.length || 1} 个未通过项，正在进行第 ${rework.attempt}/${rework.maxAttempts} 次自动返工。`);
+        render({ preserveCeoScroll: true });
+        const codeStage = agentStages.find((item) => item.key === "code");
+        const qaStage = agentStages.find((item) => item.key === "qa");
+        if (!codeStage || !qaStage) return false;
+        const codeOk = await runAgentStage(missionId, codeStage, { keepBusy: true, automaticRework: true });
+        if (!codeOk) return false;
+        return runAgentStage(missionId, qaStage, { keepBusy: true, automaticRework: true });
+      }
+      busy = false;
+      setCeoAssistantMessage("QA 未通过且已达到返工上限。系统已停止交付，并保留每个失败项的证据与修复建议。");
+      render({ preserveCeoScroll: true });
+      return false;
+    }
     if (!options.keepBusy) {
       setMissionExecution(null);
       busy = false;
@@ -3535,56 +3645,51 @@ function renderMissionDetailModal() {
 
 function renderGuideModal() {
   if (!guideModal) return "";
-  const guide = `
-# 鎿嶄綔鎵嬪唽
-
-## 1. 浠?CEO 宸ヤ綔鍙板彂璧蜂换鍔?
-- 鍋氬簲鐢細鐩存帴璇粹€滃仛涓€涓姇绁ㄥ皬绋嬪簭锛屽憳宸ヨ兘鎶曠エ锛岀鐞嗗憳鐪嬬粺璁♀€濄€?
-- 鍋氭枃妗ｏ細鐩存帴璇粹€滃啓涓€涓」鐩粙缁?PDF锛岄檮涓婇粯璁ゆ按鍗帮紝骞跺彂缁欐煇涓偖绠扁€濄€?
-- 鍋氱洃鎺э細鐩存帴璇粹€滄瘡澶╂棭涓?8 鐐瑰府鎴戠湅瀹㈡埛娴佸け椋庨櫓锛屾渶澶氱粰鎴?5 鏉★紝鍙戝埌閭鈥濄€?
-- CEO 浼氬垽鏂繖鏄?App銆丏ocument 杩樻槸 Watch Mission锛屽苟娲惧彂缁?Design / Code / QA / Craft銆?
-
-## 2. 閰嶇疆閭
-- 鎵撳紑闆嗘垚涓績锛岃繘鍏ラ偖绠遍厤缃紝鐐瑰嚮鈥滃～鍏?163 閭榛樿閰嶇疆鈥濄€?
-- 濉啓閭璐﹀彿銆?
-- 鎺堟潈鐮佷笉鏄櫥褰曞瘑鐮侊紝闇€瑕佸湪閭鍚庡彴寮€鍚?IMAP/SMTP 鍚庣敓鎴愩€?
-- SMTP 鎺堟潈鐮佸彸渚ф湁鈥滃幓鑾峰彇鈥濆叆鍙ｃ€?
-- 淇濆瓨鍚庯紝CS Agent 鎵嶈兘鍙戦€侀偖浠跺拰瀹氭湡鎵弿閭銆?
-
-## 3. 閰嶇疆鍏綉閮ㄧ讲
-- 鎵撳紑闆嗘垚涓績锛岃繘鍏ュ叕缃戦儴缃查厤缃紝濉啓鍙戝竷鏈嶅姟鍦板潃銆佸彂甯冭处鍙枫€佸彂甯冪洰褰曞拰鍏綉鍩熷悕銆?
-- 瀹㈡埛瑕佸湪寰俊缇ゆ垨閭欢閲岃闂皬绋嬪簭鏃讹紝蹇呴』閰嶇疆鍏綉閮ㄧ讲銆?
-- 褰撳墠绯荤粺浼氬厛鐢熸垚鍙戝竷璁″垝锛涙帴鍏ョ湡瀹炲彂甯冮€氶亾鍚庡彲鑷姩涓婁紶銆?
-
-## 4. 閰嶇疆鏁版嵁婧?
-- 閭锛氱敤浜庡鎵广€佸鎴峰弽棣堛€佸憳宸ヨ鍋囥€佸悎鍚屽拰闄勪欢銆?
-- Webhook锛氱敤浜庝紒涓氬井淇°€侀涔︺€侀拤閽夋帹閫併€?
-- 琛ㄦ牸/CRM/璁㈠崟琛?鎶栭煶鍚庡彴锛氬悗缁綔涓鸿繛鎺ュ櫒鎺ュ叆锛屼笉璁╄€佹澘鎵嬪姩濉妧鏈弬鏁般€?
-- 鑰佹澘鍙渶瑕佸湪 CEO 宸ヤ綔鍙拌鈥滅洴浠€涔堛€佸嚑鐐圭湅銆佹渶澶氬嚑鏉°€佸彂缁欒皝鈥濄€?
-
-## 5. 閰嶇疆绛惧悕鍜屾按鍗?
-- 鍦ㄩ泦鎴愪腑蹇冨～鍐欓粯璁ゆ按鍗版枃瀛椼€?
-- 濡傞渶瀹℃壒鏂囦欢锛屽～鍐欑數瀛愮鍚嶅浘鐗囪矾寰勩€?
-- 瀵瑰鍙戦€佸墠榛樿闇€瑕佺‘璁わ紝閬垮厤 Agent 鑷姩鍙戦敊鏂囦欢銆?
-
-## 6. 鐩戞帶浠诲姟鎬庝箞鐢?
-- 鐩戞帶浠诲姟椤靛彧鐢ㄤ簬鏌ョ湅浠诲姟鍒楄〃銆佽繍琛岀粨鏋滃拰涓€灞忔姤鍛娿€?
-- 鏂板缓鐩戞帶浠诲姟鐨勪富鍏ュ彛鏄?CEO 宸ヤ綔鍙般€?
-- Craft 浼氶暱鏈熸壂鎻忥紝QA 璐熻矗璇姤/婕忔姤楠岃瘉锛孋ode 璐熻矗杩炴帴鍣紝Design 璐熻矗鑰佹澘姣忓ぉ鐪嬬殑娓呭崟鏍峰紡銆?
-`;
   return `
     <div class="modal-backdrop" data-close-guide>
-      <article class="readme-modal" role="dialog" aria-modal="true" aria-label="鎿嶄綔鎵嬪唽">
+      <article class="readme-modal help-center-modal" role="dialog" aria-modal="true" aria-label="帮助中心">
         <div class="readme-modal-head">
           <div>
-            <span class="badge ok">Guide</span>
-            <h3>鎿嶄綔鎵嬪唽</h3>
-            <p>閰嶇疆鏁版嵁婧愩€侀偖绠便€佹湇鍔″櫒銆佺鍚嶆按鍗帮紝浠ュ強濡備綍閫氳繃 CEO 鍒涘缓鐩戞帶浠诲姟銆?/p>
+            <span class="badge ok">Help Center</span>
+            <h3>帮助中心</h3>
+            <p>CEO 常用指令、集成配置和各平台客服接入说明。</p>
           </div>
-          <button class="btn small" type="button" data-close-guide>鍏抽棴</button>
+          <button class="btn small" type="button" data-close-guide>关闭</button>
         </div>
         <div class="readme-modal-body">
-          <div class="readme-markdown">${renderMarkdownContent(guide)}</div>
+          <div class="help-center-grid">
+            <section class="help-section help-command-section">
+              <div class="help-section-head"><span>01</span><div><h4>CEO 常用指令</h4><p>直接说明结果、数据范围、时间和交付格式。</p></div></div>
+              <div class="help-command-list">
+                <button type="button" data-help-command="每天上午 9 点检查客服会话，把未回复超过 30 分钟的客户整理成一页清单。">每天检查未回复客户</button>
+                <button type="button" data-help-command="读取我上传的合同，列出付款、违约和自动续约风险，并生成 Markdown 和 PDF。">总结合同风险</button>
+                <button type="button" data-help-command="研究 GitHub 今日 Stars 最高的 10 个 Agent Skill 项目，必须包含项目名、Stars、说明和链接。">研究公开资料并交付</button>
+                <button type="button" data-help-command="把今天的客服异常整理成报告，经过 QA 验收后发送到默认联系邮箱。">生成并发送报告</button>
+              </div>
+              <button class="btn primary" type="button" data-help-tab="ceo">进入 CEO 工作台</button>
+            </section>
+            <section class="help-section">
+              <div class="help-section-head"><span>02</span><div><h4>集成中心</h4><p>先连接真实数据和发送通道，Agent 才能执行外部操作。</p></div></div>
+              <div class="help-step-list">
+                <article><strong>邮箱</strong><p>填写 SMTP 地址、端口、账号和授权码，用于验证码、报告和交付邮件。</p><button type="button" data-help-tab="integrations" data-help-section="email">打开邮箱配置</button></article>
+                <article><strong>模型与搜索</strong><p>配置模型网关和 web_research，研究任务会保留来源链接并进入 QA。</p><button type="button" data-help-tab="integrations" data-help-section="models">打开模型配置</button></article>
+                <article><strong>数据源与通知</strong><p>连接 Webhook、业务接口和通知目标，用于长期监控任务。</p><button type="button" data-help-tab="integrations" data-help-section="datasources">打开数据源</button></article>
+              </div>
+            </section>
+            <section class="help-section help-platform-section">
+              <div class="help-section-head"><span>03</span><div><h4>客服平台接入</h4><p>在智能客服页面为每个店铺单独保存授权和回调配置。</p></div></div>
+              <div class="help-platform-grid">
+                ${[
+                  ["企业微信 / 微信客服", "配置 CorpID、open_kfid、API Secret、回调 Token 与 EncodingAESKey；回调验证后发送真实消息完成 sync_msg。", "wecom"],
+                  ["抖音 / 抖店", "在抖店开放平台创建应用，取得 App Key/Secret 并授权店铺消息与订单权限。", "douyin"],
+                  ["淘宝 / 天猫", "通过淘宝开放平台授权店铺，配置消息服务、订单和售后权限。", "taobao"],
+                  ["京东", "在京东宙斯开放平台创建应用并授权咚咚消息、订单与售后接口。", "jd"],
+                  ["拼多多", "通过拼多多开放平台授权店铺，保存 Client ID/Secret 和消息回调。", "pdd"],
+                  ["快手小店", "在快手开放平台创建应用，授权客服消息、订单及售后能力。", "kuaishou"],
+                ].map(([name, description, platform]) => `<article><strong>${name}</strong><p>${description}</p><button type="button" data-help-customer-platform="${platform}">进入客服配置</button></article>`).join("")}
+              </div>
+            </section>
+          </div>
         </div>
       </article>
     </div>
@@ -3607,11 +3712,34 @@ function getMissionVerifierCeoMessage(mission = {}) {
     ? verification.blocking || []
     : verification.replan || verification.issues || [];
   const firstIssue = issuePool[0] || verification.issues?.[0] || {};
-  const reason = [firstIssue.code, firstIssue.message || firstIssue.target].filter(Boolean).join(" ");
+  const reason = localizeMissionVerifierIssue(firstIssue);
   if (status === "blocked") {
-    return `This mission has not executed yet. Plan Verifier blocked the current plan: ${reason || "missing required configuration or input"}. I will not show it as completed.`;
+    return `任务尚未开始。执行前检查发现：${reason}。请先完成相关配置，或让我调整为不依赖该能力的方案。`;
   }
-  return `This mission has not executed yet. Plan Verifier found that the plan needs revision: ${reason || "worker assignment or delivery promise is not consistent"}.`;
+  return `任务尚未开始。执行前检查发现：${reason}。我会先重新规划人员、工具和交付方式，再开始执行。`;
+}
+
+function localizeMissionVerifierIssue(issue = {}) {
+  const code = String(issue.code || "").trim().toUpperCase();
+  const raw = String(issue.message || issue.target || "").trim();
+  if (code === "FOUNDER_INTENT_REQUIRES_DIRECT_REPLY") return "这条请求只需要直接回答，不应创建任务或检查执行配置";
+  if (code === "FOUNDER_INTENT_REQUIRES_EXECUTION") return "这条请求要求实际执行或交付，不能只返回文字说明";
+  if (code === "FOUNDER_INTENT_ONE_TIME_ONLY") return "这是一项一次性任务，不应被规划成周期监控或定时通知";
+  if (code === "FOUNDER_INTENT_RECURRING_REQUIRED") return "这是一项明确的周期任务，当前方案缺少周期执行约定";
+  if (code === "WATCH_SOURCE_UNSPECIFIED") return "当前周期任务尚未明确要读取的数据来源";
+  if (code === "WATCH_WITHOUT_DELIVERABLE") return "当前周期任务缺少可持续执行和交付的约定";
+  if (code === "DATA_SOURCE_NOT_READY") return "当前任务所需的数据来源尚未连接或不可用";
+  if (code === "SKILL_CAPABILITY_NOT_READY" && /courier|notification|COURIER_AUTH_TOKEN/i.test(raw)) {
+    return "当前任务需要多渠道通知能力，但通知服务凭证尚未配置";
+  }
+  if (code === "SKILL_CAPABILITY_NOT_READY") return "当前任务需要的能力尚未完成配置";
+  if (code === "UNJUSTIFIED_NOTIFICATION_CAPABILITY") return "当前方案误挂载了通知能力，但没有明确的通知交付目标";
+  if (code === "UNJUSTIFIED_OPTIONAL_EXTERNAL_CAPABILITY") return "当前方案误挂载了用户没有要求的外部服务能力，需要按最小工具和最小权限重新规划";
+  if (/EMAIL|SMTP|RECIPIENT/.test(code) || /smtp|email|recipient/i.test(raw)) return "邮件发送配置或收件人信息不完整";
+  if (/DEPLOY|PUBLIC|DOMAIN|HOST/.test(code) || /deployment|domain|host/i.test(raw)) return "公开部署所需的服务器或域名配置不完整";
+  if (/INPUT|INFORMATION|CONTEXT/.test(code)) return "当前任务缺少开始执行所需的输入信息";
+  if (/PERMISSION|AUTH|ACCESS/.test(code)) return "当前任务缺少所需的授权或访问权限";
+  return "当前方案缺少必要配置或需要重新规划";
 }
 
 function getMissionFinalCeoMessage(mission = {}) {
@@ -3637,21 +3765,21 @@ function getMissionFinalCeoMessage(mission = {}) {
     const graphic = mission.codeArtifact?.graphic || {};
     const imageName = delivery.graphicImageFileName || graphic.fileName || delivery.graphicSvgFileName || graphic.svgFileName || delivery.graphicPngFileName || graphic.pngFileName || "image asset";
     const format = String(delivery.graphicPrimaryFormat || graphic.format || "").toUpperCase() || "IMAGE";
-    return `The visual asset has been generated and passed QA. You can open ${imageName} (${format}) from the deliverables.`;
+    return `图像交付物已生成并通过 QA：${imageName}（${format}）。点击`;
   }
   if (isVideoDeliveryReady(mission, mission?.delivery || {})) {
     const fileName = mission.delivery?.videoFileName || mission.codeArtifact?.video?.fileName || "MP4";
-    return `The video has been generated and added to deliverables: ${fileName}. You can play it from the deliverables.`;
+    return `视频交付物已生成并通过 QA：${fileName}。点击`;
   }
   if (document.documentKind === "document_intelligence" && (document.markdownPath || document.markdownUrl || document.markdownFileName)) {
     const keyPoints = Array.isArray(document.summary?.keyPoints) ? document.summary.keyPoints.slice(0, 4) : [];
     const title = document.documentTitle || mission.title || "document summary";
     const fileName = document.markdownFileName || fileNameFromPath(document.markdownPath) || "Markdown file";
     const pointText = keyPoints.length ? `Key points: ${keyPoints.join("; ")}` : (document.summary?.summary || "");
-    return `Completed ${title}. The promised Markdown deliverable has been generated: ${fileName}. ${pointText}`;
+    return `已完成「${title}」，并生成 ${fileName}。${pointText ? `要点：${pointText}` : ""} 点击`;
   }
   if (isAppDeliveryReady(mission, mission.delivery || {})) {
-    return `The app has been completed and has a delivery link ready for review: ${mission.delivery.appUrl}`;
+    return `应用已完成并通过 QA，可从交付产物中打开验收：${mission.delivery.appUrl}。点击`;
   }
   if (mission?.csArtifact?.emailDelivery?.status === "completed") {
     const delivery = mission.csArtifact.emailDelivery;
@@ -3670,6 +3798,7 @@ function getCeoAssistantMessage() {
   const previewReply = previewPlan?.ceoReply || ceoPlanPreviewMission?.ceoReply || "";
   if (previewReply) return previewReply;
   const mission = getCeoContextMission();
+  if (!mission) return "我在这里。直接告诉我你想完成的结果，我会先理解，再决定是否派发给员工。";
   const plan = getMissionPlan(mission || {});
   const verifierMessage = getMissionVerifierCeoMessage(mission || {});
   if (verifierMessage) return verifierMessage;
@@ -3801,7 +3930,19 @@ function sanitizeCeoAssistantMessage(message = "") {
   const raw = String(message || "");
   const text = cleanDisplayText(raw).trim();
   if (/涔嬪墠鍥炲|Claude 绯粅涓嶅噯纭畖QA 楠岃瘉纭|瀹為檯閰嶇疆|宸插畨鎺?QA/i.test(raw)) {
-    return "我是 lamboo 的 CEO Brain，当前按系统配置的模型网关运行。我的职责是理解你的目标、读取上下文和已配置能力，生成 Mission Plan，并调度四个 Worker 执行。";
+    return "我是 lamboo 的 CEO Brain，当前按系统配置的模型网关运行。我的职责是理解你的目标、读取上下文和已配置能力，生成 Mission Plan，并按任务需要动态组建跨部门项目团队。";
+  }
+  if (/This mission has not (?:executed|started execution)|Plan Verifier/i.test(raw)) {
+    const reason = /courier|notification|COURIER_AUTH_TOKEN/i.test(raw)
+      ? "当前任务需要多渠道通知能力，但通知服务凭证尚未配置"
+      : "当前方案缺少必要配置或需要重新规划";
+    return `任务尚未开始。执行前检查发现：${reason}。请先完成相关配置，或让我调整为不依赖该能力的方案。`;
+  }
+  if (/SKILL_CAPABILITY_NOT_READY|COURIER_AUTH_TOKEN|MISSION_PLAN_(?:BLOCKED|NEEDS_REPLAN)/i.test(raw)) {
+    const reason = /courier|notification|COURIER_AUTH_TOKEN/i.test(raw)
+      ? "当前任务需要多渠道通知能力，但通知服务凭证尚未配置"
+      : "当前方案缺少必要配置或需要重新规划";
+    return `任务尚未开始。执行前检查发现：${reason}。请先完成相关配置，或让我调整为不依赖该能力的方案。`;
   }
   if (
     containsMojibakeText(text)
@@ -3811,24 +3952,31 @@ function sanitizeCeoAssistantMessage(message = "") {
 }
 
 function renderCeoFloatingAssistant() {
-  if (activeTab === "integrations" || activeTab === "customerService") return "";
+  if (!getProfilePreferences().showCeoPet) return "";
+  if (["integrations", "customerService", "settings", "profile"].includes(activeTab)) return "";
   const mission = getCeoContextMission();
   const finalMessage = getMissionFinalCeoMessage(mission || {});
-  const message = finalMessage || sanitizeCeoAssistantMessage(getCeoAssistantMessage());
+  const assistantMessage = sanitizeCeoAssistantMessage(getCeoAssistantMessage());
+  const message = assistantMessage || finalMessage;
+  const showDeliveryLink = Boolean(finalMessage && message === finalMessage && !pendingCeoCommand);
   const capabilityActivity = renderCeoCapabilityActivity();
   const approvalCard = renderCeoSkillApprovalCard();
+  const animationState = pendingCeoCommand
+    ? "thinking"
+    : (/blocked|failed|error/i.test(String(mission?.status || "")) ? "blocked" : (finalMessage ? "done" : "idle"));
   const style = `left:${Math.round(ceoAssistantPosition.left)}px;top:${Math.round(ceoAssistantPosition.top)}px;`;
   return `
-    <aside class="ceo-floating-assistant ${pendingCeoCommand ? "thinking" : ""}" style="${style}" data-ceo-assistant>
-      <button class="ceo-floating-avatar" type="button" data-ceo-assistant-drag aria-label="拖动 CEO 小助手">
-        <span class="agent-avatar-sprite ceo" aria-hidden="true"></span>
+    <aside class="ceo-floating-assistant ${pendingCeoCommand ? "thinking" : ""} ${ceoAssistantMobileExpanded ? "mobile-expanded" : ""}" style="${style}" data-ceo-assistant>
+      <button class="ceo-floating-avatar" type="button" data-ceo-assistant-drag data-ceo-animation data-ceo-rive-contract="/assets/office/ceo-rive-contract.json" data-ceo-animation-state="${animationState}" aria-label="打开 CEO 小助手消息" aria-expanded="${ceoAssistantMobileExpanded ? "true" : "false"}">
+        <canvas class="ceo-rive-canvas" data-ceo-rive-canvas hidden aria-hidden="true"></canvas>
+        <span class="agent-avatar-sprite ceo" data-ceo-frame-fallback data-animation-state="${animationState}" aria-hidden="true"></span>
       </button>
       <div class="ceo-floating-bubble">
         <div class="ceo-floating-head">
           <strong>CEO</strong>
           <span>${pendingCeoCommand ? "思考中" : "在线"}</span>
         </div>
-        <p>${escapeHtml(message)}${finalMessage ? ` <button class="ceo-inline-delivery-link" type="button" data-open-ceo-deliverables="${escapeHtml(mission?.id || "")}">交付产物</button></p>` : "</p>"}
+        <p>${escapeHtml(message)}${showDeliveryLink ? ` <button class="ceo-inline-delivery-link" type="button" data-open-ceo-deliverables="${escapeHtml(mission?.id || "")}">交付产物</button></p>` : "</p>"}
         ${approvalCard}
         ${capabilityActivity}
       </div>
@@ -3927,6 +4075,8 @@ function getAccountControlView() {
   const quota = accountControl.quota || {};
   const device = accountControl.device || {};
   const blockers = accountControl.runtimeLicense?.blockers || [];
+  const monthlyTokens = Number(quota.monthlyTokens ?? subscription.monthlyTokens ?? 0);
+  const remainingTokens = Number(quota.remainingTokens ?? subscription.remainingTokens ?? 0);
   return {
     account,
     subscription,
@@ -3936,8 +4086,10 @@ function getAccountControlView() {
     isLoggedIn: account.status === "authenticated",
     isDeviceBound: device.status === "bound",
     planLabel: subscription.label || "Pro",
-    remainingTokens: Number(quota.remainingTokens ?? subscription.remainingTokens ?? 0),
-    monthlyTokens: Number(quota.monthlyTokens ?? subscription.monthlyTokens ?? 0),
+    remainingTokens,
+    monthlyTokens,
+    usedTokens: Number(quota.usedTokens ?? subscription.usedTokens ?? Math.max(0, monthlyTokens - remainingTokens)),
+    resetAt: quota.resetAt || subscription.cycleEnd || "",
   };
 }
 
@@ -4174,19 +4326,17 @@ function maybeShowStartupAuthPrompt() {
 async function refreshControlPlaneState({ silent = true } = {}) {
   const errors = [];
   let needsFullStateReload = false;
-  try {
-    const accountPayload = await api("/api/account/status");
-    needsFullStateReload = accountPayloadNeedsFullStateReload(accountPayload) || needsFullStateReload;
-    mergeControlPlanePayload(accountPayload);
-  } catch (error) {
-    if (error.status !== 401) errors.push(error.message || "账号状态同步失败");
-  }
-  try {
-    const billingPayload = await api("/api/billing/status");
-    needsFullStateReload = accountPayloadNeedsFullStateReload(billingPayload) || needsFullStateReload;
-    mergeControlPlanePayload(billingPayload);
-  } catch (error) {
-    if (error.status !== 401) errors.push(error.message || "套餐状态同步失败");
+  const [accountResult, billingResult] = await Promise.allSettled([
+    api("/api/account/status"),
+    api("/api/billing/status"),
+  ]);
+  for (const [result, fallback] of [[accountResult, "账号状态同步失败"], [billingResult, "套餐状态同步失败"]]) {
+    if (result.status === "fulfilled") {
+      needsFullStateReload = accountPayloadNeedsFullStateReload(result.value) || needsFullStateReload;
+      mergeControlPlanePayload(result.value);
+    } else if (result.reason?.status !== 401) {
+      errors.push(result.reason?.message || fallback);
+    }
   }
   if (needsFullStateReload) {
     try {
@@ -4196,6 +4346,7 @@ async function refreshControlPlaneState({ silent = true } = {}) {
     }
   }
   accountSyncError = errors.join("；");
+  if (!errors.length) controlPlaneLastSyncedAt = Date.now();
   if (!silent && accountSyncError) {
     authModal = {
       step: "email",
@@ -4212,13 +4363,30 @@ function stopPricingOrderPolling() {
   pricingOrderPoller = null;
 }
 
+function updatePricingPaymentStatus(message = "", tone = "info") {
+  if (!pricingModal) return;
+  pricingModal = {
+    ...pricingModal,
+    notice: String(message || ""),
+    noticeTone: tone,
+  };
+  const statusNode = document.querySelector("[data-pricing-payment-status]");
+  if (!statusNode) return;
+  statusNode.textContent = pricingModal.notice;
+  statusNode.dataset.tone = tone;
+}
+
 function startPricingOrderPolling(orderId = "", planName = "") {
   const targetOrderId = String(orderId || "").trim();
   if (!targetOrderId) return;
   stopPricingOrderPolling();
   let attempts = 0;
-  pricingOrderPoller = setInterval(async () => {
+  let inFlight = false;
+  const pollOrder = async () => {
+    if (inFlight || pricingModal?.orderId !== targetOrderId) return;
+    inFlight = true;
     attempts += 1;
+    updatePricingPaymentStatus("正在确认支付宝付款结果，请勿重复付款。", "info");
     try {
       const result = await api(`/api/billing/orders/${encodeURIComponent(targetOrderId)}`);
       mergeControlPlanePayload(result);
@@ -4231,38 +4399,37 @@ function startPricingOrderPolling(orderId = "", planName = "") {
           selectedPlan: order.plan || pricingModal?.selectedPlan || getCurrentPlanId(),
           selectedProvider: order.provider || pricingModal?.selectedProvider || state.billingGateway?.mainlandPayments?.preferred || "alipay",
           orderId: "",
-          notice: `${planName || "Plan"} is active. Benefits and quota have refreshed.`,
+          checkoutUrl: "",
+          qrImageDataUrl: "",
+          notice: `${planName || "套餐"} 已生效，套餐权益和 Token 额度已刷新。`,
+          noticeTone: "success",
         };
         render();
         return;
       }
       if (attempts >= 60) {
         stopPricingOrderPolling();
-        pricingModal = {
-          ...(pricingModal || {}),
-          orderId: targetOrderId,
-          notice: "还没有收到支付结果。如果你已经付款，请稍等回调，或稍后重新打开套餐页查看。",
-        };
-        render();
+        updatePricingPaymentStatus("暂未收到支付结果。如果已经付款，系统仍会通过支付宝通知自动生效，请勿重复付款。", "warning");
         return;
       }
-      if (pricingModal?.orderId === targetOrderId) {
-        pricingModal = {
-          ...(pricingModal || {}),
-          notice: `Waiting for payment confirmation... ${attempts * 3}s`,
-        };
-        render();
-      }
+      const warning = String(result.warning?.message || "").trim();
+      updatePricingPaymentStatus(
+        warning || "正在确认支付宝付款结果，请勿重复付款。",
+        warning ? "warning" : "info",
+      );
     } catch (error) {
-      if (attempts >= 5 && pricingModal?.orderId === targetOrderId) {
-        pricingModal = {
-          ...(pricingModal || {}),
-          notice: error.message || "订单状态同步失败，请稍后刷新套餐状态。",
-        };
-        render();
-      }
+      updatePricingPaymentStatus(
+        attempts >= 5
+          ? "支付宝支付结果同步稍有延迟，系统正在继续自动确认，请勿重复付款。"
+          : "正在连接支付宝确认支付结果，请稍候。",
+        "warning",
+      );
+    } finally {
+      inFlight = false;
     }
-  }, 3000);
+  };
+  pricingOrderPoller = setInterval(pollOrder, 3000);
+  void pollOrder();
 }
 
 async function bindCurrentAccountDevice() {
@@ -4296,11 +4463,22 @@ function buildClientDevicePayload() {
     hash = ((hash << 5) - hash + raw.charCodeAt(index)) | 0;
   }
   const deviceId = `web_${Math.abs(hash).toString(36)}`;
+  const isDesktopRuntime = Boolean(window.localRuntime?.isDesktop || window.localRuntime?.runtime === "desktop");
+  const isMobile = !isDesktopRuntime && (
+    /android|iphone|ipad|ipod|mobile/i.test(String(nav.userAgent || ""))
+    || (Number(nav.maxTouchPoints || 0) > 1 && Math.min(Number(scr.width || 9999), Number(scr.height || 9999)) < 900)
+  );
+  const runtime = isDesktopRuntime ? "desktop" : (isMobile ? "mobile" : "browser");
   return {
     deviceId,
-    deviceName: nav.platform ? `Web ${nav.platform}` : "Web Browser",
+    deviceName: isDesktopRuntime
+      ? `lamboo Desktop ${nav.platform || ""}`.trim()
+      : isMobile
+        ? `Mobile ${nav.platform || "Browser"}`
+        : nav.platform ? `Web ${nav.platform}` : "Web Browser",
     devicePlatform: nav.platform || "browser",
-    deviceRuntime: "browser",
+    deviceRuntime: runtime,
+    desktopRuntime: isDesktopRuntime,
   };
 }
 
@@ -4315,7 +4493,9 @@ function formatAccountControlError(error, fallback = "账号控制面操作失�
 }
 
 async function ensureMissionDispatchAllowed() {
-  await refreshControlPlaneState({ silent: true });
+  if (Date.now() - controlPlaneLastSyncedAt > 15000) {
+    await refreshControlPlaneState({ silent: true });
+  }
   let blocker = getAccountGateBlocker();
   if (!blocker) return true;
   if (blocker.code === "ACCOUNT_LOGIN_REQUIRED") {
@@ -4366,15 +4546,33 @@ function renderPricingModal() {
     { id: "alipay", label: "支付宝" },
     { id: "wechat_pay", label: "微信支付" },
   ];
+  const paymentActive = Boolean(pricingModal.orderId && pricingModal.qrImageDataUrl);
+  const selectedPlan = pricingPlans.find((plan) => plan.id === selectedPlanId);
   return `
     <div class="pricing-backdrop">
-      <article class="pricing-modal" role="dialog" aria-modal="true" aria-label="选择适合你的方案">
+      <article class="pricing-modal ${paymentActive ? "payment-active" : ""}" role="dialog" aria-modal="true" aria-label="${paymentActive ? "支付宝扫码付款" : "选择适合你的方案"}">
         <button class="pricing-close" type="button" data-close-pricing aria-label="关闭">&times;</button>
         <header class="pricing-modal-head">
-          <h3>升级当前行业系统方案</h3>
-          <p>行业版本由购买或交付配置绑定，这里只调整团队规模、Token 额度和安全能力。</p>
+          <h3>${paymentActive ? `支付 ${escapeHtml(selectedPlan?.name || "套餐")}` : "升级当前行业系统方案"}</h3>
+          <p>${paymentActive ? "请扫描下方完整二维码。支付完成后系统会自动确认并刷新套餐。" : "行业版本由购买或交付配置绑定，这里只调整团队规模、Token 额度和安全能力。"}</p>
         </header>
-        <div class="pricing-plan-grid">
+        ${paymentActive ? `
+          <section class="pricing-payment-panel" data-pricing-payment-panel aria-label="支付宝扫码支付">
+            <div class="pricing-payment-qr">
+              <img src="${escapeHtml(pricingModal.qrImageDataUrl)}" alt="支付宝沙箱支付二维码">
+            </div>
+            <div class="pricing-payment-copy">
+              <span>支付订单已创建</span>
+              <h4>使用支付宝沙箱 App 扫码付款</h4>
+              <p>请使用平台提供的沙箱买家账号登录支付宝沙箱 App 后扫码。支付完成后，本页面会自动确认并刷新套餐。</p>
+              <small>订单号：${escapeHtml(pricingModal.orderId)}</small>
+              <button type="button" class="pricing-payment-change" data-pricing-reset-payment>返回选择其他套餐</button>
+            </div>
+          </section>
+          ${pricingModal.notice ? `<div class="pricing-notice" data-pricing-payment-status data-tone="${escapeHtml(pricingModal.noticeTone || "info")}">${escapeHtml(pricingModal.notice)}</div>` : ""}
+        ` : `
+          ${pricingModal.notice ? `<div class="pricing-notice" data-pricing-payment-status data-tone="${escapeHtml(pricingModal.noticeTone || "info")}">${escapeHtml(pricingModal.notice)}</div>` : ""}
+          <div class="pricing-plan-grid">
           ${pricingPlans.map((plan) => {
             const isCurrent = plan.id === currentPlanId;
             const isSelected = plan.id === selectedPlanId;
@@ -4408,8 +4606,8 @@ function renderPricingModal() {
               </section>
             `;
           }).join("")}
-        </div>
-        ${pricingModal.notice ? `<div class="pricing-notice">${escapeHtml(pricingModal.notice)}</div>` : ""}
+          </div>
+        `}
         <footer class="pricing-modal-foot">
           <div>
             <span class="pricing-lock" aria-hidden="true"></span>
@@ -4616,6 +4814,59 @@ function renderAccountMenu() {
   `;
 }
 
+function renderOfficeAgentInspector() {
+  if (!selectedOfficeAgentId) return "";
+  const organization = getOrganizationRuntime();
+  const employee = (organization.roster || []).find((item) => item.id === selectedOfficeAgentId);
+  if (!employee) return "";
+  const department = (organization.departments || []).find((item) => item.id === employee.departmentId) || {};
+  const role = (organization.roleTemplates || []).find((item) => item.id === employee.roleId) || {};
+  const runtimeState = organization.runtime?.employeeStates?.[employee.id] || {};
+  const assignment = (organization.runtime?.assignments || []).find((item) => item.agentInstanceId === employee.id) || null;
+  const events = (organization.runtime?.events || []).filter((item) => item.employeeId === employee.id).slice(0, 5);
+  const status = runtimeState.status || employee.status || "idle";
+  return `
+    <div class="modal-backdrop office-agent-inspector-backdrop" data-close-office-agent-inspector>
+      <article class="office-agent-inspector" role="dialog" aria-modal="true" aria-label="${escapeHtml(employee.displayName || employee.title)} 岗位详情" data-stop-close>
+        <header style="--department-accent:${escapeHtml(department.accent || "#2563eb")}">
+          <div class="office-inspector-avatar ${escapeHtml(status)}" data-office-avatar="${escapeHtml(employee.id || "")}">
+            <span class="office-agent-sprite sprite-${escapeHtml(officeSpriteKey(employee))}" style="--role-accent:${escapeHtml(officeRoleAccent(employee))}"></span>
+          </div>
+          <div>
+            <span>${escapeHtml(department.name || "AI 公司")}</span>
+            <h3>${escapeHtml(employee.displayName || employee.title)}</h3>
+            <p>${escapeHtml(employee.title || role.title || "AI 员工")} · ${escapeHtml(officeStatusLabel(status))}</p>
+          </div>
+          <button class="icon-button" type="button" data-close-office-agent-inspector aria-label="关闭员工详情">×</button>
+        </header>
+        <div class="office-inspector-body">
+          <section>
+            <strong>当前工作</strong>
+            <p>${escapeHtml(runtimeState.currentTask || assignment?.taskGoal || "当前无分配任务，处于待命状态。")}</p>
+            ${runtimeState.expectedOutput || assignment?.expectedOutput ? `<small>预期产出：${escapeHtml(runtimeState.expectedOutput || assignment.expectedOutput)}</small>` : ""}
+          </section>
+          <section>
+            <strong>岗位能力</strong>
+            <div class="office-capability-list">${(role.capabilities || []).map((item) => `<span>${escapeHtml(item.replaceAll("_", " "))}</span>`).join("") || "<span>岗位能力待配置</span>"}</div>
+          </section>
+          <dl>
+            <div><dt>执行引擎</dt><dd>${escapeHtml(employee.engineStageKey || "CEO")}</dd></div>
+            <div><dt>角色形象</dt><dd>${escapeHtml(employee.avatar?.palette || "default")} · ${escapeHtml(employee.avatar?.accessory || "work badge")}</dd></div>
+            <div><dt>任务编号</dt><dd>${escapeHtml(runtimeState.taskId || "-")}</dd></div>
+            <div><dt>运行编号</dt><dd>${escapeHtml(runtimeState.runId || "-")}</dd></div>
+          </dl>
+          <section>
+            <strong>最近组织事件</strong>
+            <div class="office-event-list">
+              ${events.map((event) => `<span><i class="${escapeHtml(event.status || "idle")}"></i>${escapeHtml(officeStatusLabel(event.status))}<time>${escapeHtml(formatTime(event.occurredAt) || "刚刚")}</time></span>`).join("") || "<p>暂无运行事件。</p>"}
+            </div>
+          </section>
+        </div>
+      </article>
+    </div>
+  `;
+}
+
 function renderShell(content) {
   const hiddenTabs = {
     profile: { id: "profile", label: "个人中心", sub: "Profile" },
@@ -4632,7 +4883,6 @@ function renderShell(content) {
         </div>
         <nav class="global-links" aria-label="顶部导航">
           <button type="button" class="global-link active" data-tab-jump="ceo"><span class="top-icon top-icon-workflow"></span>LAMBOO WORKSPACE</button>
-          <button type="button" class="global-link" data-tab-jump="knowledge"><span class="top-icon top-icon-doc"></span>文档中心</button>
           <button type="button" class="global-link" data-tab-jump="integrations"><span class="top-icon top-icon-api"></span>API & 集成</button>
           <button type="button" class="global-link" id="operationGuide"><span class="top-icon top-icon-help"></span>帮助中心</button>
         </nav>
@@ -4689,6 +4939,7 @@ function renderShell(content) {
     ${renderCapabilityReportModal()}
     ${renderWatchSignalsModal()}
     ${renderMissionDetailModal()}
+    ${renderOfficeAgentInspector()}
     ${renderCeoBlueprintModal()}
     ${renderGuideModal()}
     ${renderCeoFloatingAssistant()}
@@ -4698,7 +4949,10 @@ function renderShell(content) {
 
 function render(options = {}) {
   if (!state) return;
+  applyProfilePreferences();
   const scrollState = captureScrollState();
+  window.LambooOffice?.destroy?.();
+  window.LambooCeoAnimation?.destroy?.();
   activeTab = normalizeAppTab(activeTab);
   const views = {
     ceo: renderCeo(),
@@ -4717,6 +4971,14 @@ function render(options = {}) {
   bindCommonEvents();
   bindTabEvents();
   restoreScrollState(scrollState, options);
+  mountOrganizationOfficeCanvas();
+  mountCeoAnimation();
+}
+
+function mountCeoAnimation() {
+  const host = document.querySelector("[data-ceo-animation]");
+  if (!host || !window.LambooCeoAnimation?.mount) return;
+  window.LambooCeoAnimation.mount(host);
 }
 
 function normalizeAppTab(tabId) {
@@ -4785,8 +5047,9 @@ async function saveSkillConfig(form) {
 function renderCeo() {
   const missions = state.missions || [];
   const selectedMission = ceoPlanPreviewMission || getCeoContextMission();
+  ceoWorkspaceView = getCeoWorkspaceView();
   return `
-    <section class="ceo-workbench ceo-mission-desk ${ceoOpsDrawers.length ? "ops-drawer-open" : ""} ${ceoOpsMotion === "opening" ? "ops-drawer-enter" : ""} ${ceoOpsMotion === "closing" ? "ops-drawer-closing" : ""}">
+    <section class="ceo-workbench ceo-mission-desk workspace-view-${escapeHtml(ceoWorkspaceView)} ${ceoOpsDrawers.length ? "ops-drawer-open" : ""} ${ceoOpsMotion === "opening" ? "ops-drawer-enter" : ""} ${ceoOpsMotion === "closing" ? "ops-drawer-closing" : ""}" data-ceo-workspace-current="${escapeHtml(ceoWorkspaceView)}">
       <div class="ceo-main-column mission-desk-column">
         ${selectedMission ? renderEnterpriseMissionDesk(selectedMission) : renderEnterpriseMissionEmpty()}
       </div>
@@ -4801,13 +5064,13 @@ function renderEnterpriseMissionEmpty() {
   return `
     <section class="enterprise-card mission-desk-card empty-desk-card">
       <div class="desk-section-head">
-        <h2>CEO Mission Desk</h2>
+        <div>
+          <h2>CEO Mission Desk</h2>
+          <p>办公室观察组织运行，任务视图聚焦工作包、验收和交付。</p>
+        </div>
         ${renderCeoBrainHeaderActions(null)}
       </div>
-      <div class="enterprise-empty-state">
-        <strong>还没有 Mission</strong>
-        <p>在下方输入你的需求，CEO 会先理解目标并生成 Mission Plan，再决定是否分派给员工执行。</p>
-      </div>
+      ${renderEnterpriseTaskSplit({})}
       ${renderPixelCeoCommandPanel(null)}
     </section>
   `;
@@ -4863,6 +5126,7 @@ function renderCeoBrainHeaderActions(mission = null) {
   const verifierOk = Boolean(mission) && !blockers.length && !/blocked|failed|error|danger/i.test(String(status || ""));
   return `
     <div class="ceo-brain-actions">
+      ${renderCeoWorkspaceModeControl()}
       ${
         canOpenBlueprint
           ? `<button class="btn small ceo-blueprint-trigger" type="button" data-toggle-ceo-blueprint data-blueprint-mission-id="${escapeHtml(mission?.id || "")}">展开蓝图</button>`
@@ -4870,6 +5134,43 @@ function renderCeoBrainHeaderActions(mission = null) {
       }
       <span class="soft-pill purple ceo-brain-pill"><span class="ceo-cartoon-icon ${isCeoWorking() ? "running" : ""}" aria-hidden="true"></span>CEO Brain</span>
       ${mission ? `<span class="ceo-verifier-dot ${verifierOk ? "ok" : "blocked"}" title="${verifierOk ? "Plan Verifier 已通过" : "Plan Verifier 未通过"}" aria-label="${verifierOk ? "Plan Verifier 已通过" : "Plan Verifier 未通过"}"></span>` : ""}
+    </div>
+  `;
+}
+
+function getCeoWorkspaceStorageKey() {
+  const accountId = String(state?.accountControl?.account?.accountId || state?.accountControl?.account?.email || "guest").trim();
+  return `ceoWorkspaceView:${accountId || "guest"}`;
+}
+
+function getCeoWorkspaceView() {
+  try {
+    const stored = localStorage.getItem(getCeoWorkspaceStorageKey()) || localStorage.getItem("ceoWorkspaceView");
+    if (["office", "tasks"].includes(stored)) return stored;
+  } catch {}
+  return ["office", "tasks"].includes(ceoWorkspaceView) ? ceoWorkspaceView : "office";
+}
+
+function persistCeoWorkspaceView(nextView) {
+  const normalized = nextView === "tasks" ? "tasks" : "office";
+  ceoWorkspaceView = normalized;
+  try {
+    localStorage.setItem("ceoWorkspaceView", normalized);
+    localStorage.setItem(getCeoWorkspaceStorageKey(), normalized);
+  } catch {}
+  return normalized;
+}
+
+function renderCeoWorkspaceModeControl() {
+  const current = getCeoWorkspaceView();
+  return `
+    <div class="ceo-workspace-switch" role="tablist" aria-label="CEO 工作台视图">
+      <button class="${current === "office" ? "active" : ""}" type="button" role="tab" aria-selected="${current === "office"}" data-ceo-workspace-view="office">
+        <span class="workspace-switch-icon office" aria-hidden="true"></span>办公室
+      </button>
+      <button class="${current === "tasks" ? "active" : ""}" type="button" role="tab" aria-selected="${current === "tasks"}" data-ceo-workspace-view="tasks">
+        <span class="workspace-switch-icon tasks" aria-hidden="true"></span>任务
+      </button>
     </div>
   `;
 }
@@ -5055,52 +5356,484 @@ function taskStageStatus(mission = {}, task = {}) {
   return task.status || "planned";
 }
 
-function renderEnterpriseTaskSplit(mission = {}) {
-  const tasks = getMissionPlanTasks(mission);
-  const fallbackWorkers = (mission.workers || []).map((worker) => ({
-    worker: worker.role,
-    goal: worker.taskGoal,
-    expectedOutput: worker.toolHint,
-    stageKey: getStageForRole(worker.role)?.key,
+function getOrganizationRuntime() {
+  const organization = state?.organization;
+  if (organization?.departments?.length && organization?.roster?.length) return organization;
+  return {
+    name: "lamboo AI 公司",
+    departments: [
+      { id: "executive", name: "总经办", shortName: "总经办", accent: "#2563eb", order: 0 },
+      { id: "planning", name: "策划研究部", shortName: "策划", accent: "#7c3aed", order: 1 },
+      { id: "design", name: "设计部", shortName: "设计", accent: "#db2777", order: 2 },
+      { id: "engineering", name: "技术研发部", shortName: "研发", accent: "#0891b2", order: 3 },
+      { id: "quality", name: "质量安全部", shortName: "质量", accent: "#16a34a", order: 4 },
+      { id: "operations", name: "运营增长部", shortName: "运营", accent: "#ea580c", order: 5 },
+      { id: "customer_success", name: "客户成功部", shortName: "客户成功", accent: "#0f766e", order: 6 },
+    ],
+    roster: [],
+  };
+}
+
+function officeAgentStatus(mission = {}, employee = {}, assignment = null) {
+  const runtimeState = getOrganizationRuntime()?.runtime?.employeeStates?.[employee.id];
+  if (runtimeState?.status) return runtimeState.status;
+  if (employee.roleId === "ceo") return isCeoWorking() ? "working" : "online";
+  if (!assignment) return "idle";
+  const task = getMissionPlanTasks(mission).find((item) => String(item.id || "") === String(assignment.taskId || "")) || assignment;
+  const status = String(taskStageStatus(mission, task) || assignment.status || "planned").toLowerCase();
+  if (/blocked|failed|error/.test(status)) return "blocked";
+  if (/done|ready|completed|success|passed/.test(status)) return "done";
+  if (/running|executing|dispatch|generating/.test(status)) return employee.engineStageKey === "qa" ? "reviewing" : "working";
+  if (/queued|waiting|pending|planned|review/.test(status)) return "thinking";
+  return "idle";
+}
+
+function officeStatusLabel(status = "") {
+  return {
+    online: "在线",
+    idle: "待命",
+    thinking: "思考中",
+    working: "执行中",
+    reviewing: "验收中",
+    blocked: "受阻",
+    done: "已完成",
+  }[status] || status || "待命";
+}
+
+function officeSpriteKey(employee = {}) {
+  const key = String(employee.spriteKey || employee.engineStageKey || "cs").toLowerCase();
+  return ["ceo", "design", "code", "qa", "cs"].includes(key) ? key : "cs";
+}
+
+const officePaletteColors = {
+  ocean: "#2563eb",
+  orchid: "#7c3aed",
+  cobalt: "#1d4ed8",
+  jade: "#047857",
+  coral: "#e11d48",
+  rose: "#db2777",
+  violet: "#6d28d9",
+  amber: "#d97706",
+  cyan: "#0891b2",
+  indigo: "#4338ca",
+  emerald: "#059669",
+  steel: "#475569",
+  lime: "#65a30d",
+  crimson: "#be123c",
+  forest: "#15803d",
+  sunset: "#ea580c",
+  mint: "#0d9488",
+  teal: "#0f766e",
+  harbor: "#0369a1",
+};
+
+function officeRoleAccent(employee = {}) {
+  return officePaletteColors[employee.avatar?.palette] || "#2563eb";
+}
+
+function loadOrganizationAvatarImage(src) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.decoding = "async";
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error(`Avatar source failed: ${src}`));
+    image.src = src;
+  });
+}
+
+function rgbToHsl(red, green, blue) {
+  const r = red / 255;
+  const g = green / 255;
+  const b = blue / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const lightness = (max + min) / 2;
+  if (max === min) return [0, 0, lightness];
+  const delta = max - min;
+  const saturation = lightness > 0.5 ? delta / (2 - max - min) : delta / (max + min);
+  let hue = max === r
+    ? (g - b) / delta + (g < b ? 6 : 0)
+    : max === g
+      ? (b - r) / delta + 2
+      : (r - g) / delta + 4;
+  hue /= 6;
+  return [hue, saturation, lightness];
+}
+
+function hueToRgb(p, q, value) {
+  let t = value;
+  if (t < 0) t += 1;
+  if (t > 1) t -= 1;
+  if (t < 1 / 6) return p + (q - p) * 6 * t;
+  if (t < 1 / 2) return q;
+  if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+  return p;
+}
+
+function hslToRgb(hue, saturation, lightness) {
+  if (!saturation) {
+    const value = Math.round(lightness * 255);
+    return [value, value, value];
+  }
+  const q = lightness < 0.5
+    ? lightness * (1 + saturation)
+    : lightness + saturation - lightness * saturation;
+  const p = 2 * lightness - q;
+  return [
+    Math.round(hueToRgb(p, q, hue + 1 / 3) * 255),
+    Math.round(hueToRgb(p, q, hue) * 255),
+    Math.round(hueToRgb(p, q, hue - 1 / 3) * 255),
+  ];
+}
+
+function hexToHue(value = "#2563eb") {
+  const hex = String(value || "").replace("#", "").padEnd(6, "0").slice(0, 6);
+  const [red, green, blue] = [0, 2, 4].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16) || 0);
+  return rgbToHsl(red, green, blue)[0];
+}
+
+function paintOrganizationAvatarAtlas(image, employee = {}, frameCount = 1) {
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth || image.width;
+  canvas.height = image.naturalHeight || image.height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  context.drawImage(image, 0, 0);
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+  const data = pixels.data;
+  const targetHue = hexToHue(officeRoleAccent(employee));
+  for (let index = 0; index < data.length; index += 4) {
+    if (data[index + 3] < 20) continue;
+    const red = data[index];
+    const green = data[index + 1];
+    const blue = data[index + 2];
+    const [hue, saturation, lightness] = rgbToHsl(red, green, blue);
+    const skinTone = hue > 0.015 && hue < 0.16 && saturation > 0.16 && lightness > 0.2 && red >= green && green >= blue;
+    const hairOrOutline = lightness < 0.18;
+    if (skinTone || hairOrOutline || saturation < 0.24 || lightness > 0.9) continue;
+    const [nextRed, nextGreen, nextBlue] = hslToRgb(targetHue, Math.max(0.38, Math.min(0.78, saturation)), lightness);
+    data[index] = nextRed;
+    data[index + 1] = nextGreen;
+    data[index + 2] = nextBlue;
+  }
+  context.putImageData(pixels, 0, 0);
+
+  const frames = Math.max(1, Number(frameCount || 1));
+  const frameWidth = canvas.width / frames;
+  const emblem = String(employee.avatar?.emblem || employee.roleId || "AI").slice(0, 3).toUpperCase();
+  const radius = Math.max(7, Math.round(Math.min(frameWidth, canvas.height) * 0.055));
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.font = `900 ${Math.max(8, Math.round(radius * 0.78))}px Arial, sans-serif`;
+  for (let frame = 0; frame < frames; frame += 1) {
+    const x = frame * frameWidth + frameWidth * 0.78;
+    const y = canvas.height * 0.22;
+    context.beginPath();
+    context.arc(x, y, radius, 0, Math.PI * 2);
+    context.fillStyle = officeRoleAccent(employee);
+    context.fill();
+    context.lineWidth = Math.max(1, radius * 0.16);
+    context.strokeStyle = "rgba(255,255,255,0.94)";
+    context.stroke();
+    context.fillStyle = "#ffffff";
+    context.fillText(emblem, x, y + 0.5);
+  }
+  return canvas.toDataURL("image/png");
+}
+
+async function prepareOrganizationAvatarAtlases() {
+  const organization = getOrganizationRuntime();
+  const roster = organization.roster || [];
+  if (!roster.length) return;
+  const signature = `${organization.version || "organization"}:formal-role-atlas-v4:${roster.map((item) => `${item.id}:${item.roleId}`).join("|")}`;
+  if (signature === organizationAvatarAtlasSignature) return organizationAvatarAtlasPromise;
+  if (organizationAvatarAtlasPromise) return organizationAvatarAtlasPromise;
+  organizationAvatarAtlasPromise = (async () => {
+    const rules = roster.map((employee) => {
+      const roleSlug = String(employee.roleId || "customer_success_manager").replace(/[^a-z0-9_-]/gi, "-");
+      const roleUrl = (state) => `/assets/office/roles/${roleSlug}-${state}.png`;
+      const selector = `[data-office-agent="${CSS.escape(employee.id)}"]`;
+      const inspector = `.office-inspector-avatar[data-office-avatar="${CSS.escape(employee.id)}"]`;
+      return `
+        .enterprise-app ${selector} .office-agent-sprite,
+        ${inspector} .office-agent-sprite { background-image:url("${roleUrl("idle")}") !important; }
+        .enterprise-app ${selector}.working .office-agent-sprite,
+        ${inspector}.working .office-agent-sprite { background-image:url("${roleUrl("typing")}") !important; background-size:600% 100% !important; }
+        .enterprise-app ${selector}.thinking .office-agent-sprite,
+        ${inspector}.thinking .office-agent-sprite { background-image:url("${roleUrl("thinking")}") !important; background-size:600% 100% !important; }
+        .enterprise-app ${selector}.reviewing .office-agent-sprite,
+        ${inspector}.reviewing .office-agent-sprite { background-image:url("${roleUrl("reviewing")}") !important; background-size:600% 100% !important; }
+        .enterprise-app ${selector}.blocked .office-agent-sprite,
+        ${inspector}.blocked .office-agent-sprite { background-image:url("${roleUrl("blocked")}") !important; background-size:600% 100% !important; }
+        .enterprise-app ${selector}.done .office-agent-sprite,
+        ${inspector}.done .office-agent-sprite { background-image:url("${roleUrl("done")}") !important; background-size:600% 100% !important; }
+      `;
+    }).join("\n");
+    let style = document.getElementById("organizationAvatarAtlasStyles");
+    if (!style) {
+      style = document.createElement("style");
+      style.id = "organizationAvatarAtlasStyles";
+      document.head.appendChild(style);
+    }
+    style.textContent = rules;
+    organizationAvatarAtlasSignature = signature;
+  })().catch((error) => {
+    window.organizationAvatarAtlasError = error?.message || "Avatar atlas generation failed";
+    // Existing static assets remain a complete fallback if canvas generation fails.
+  }).finally(() => {
+    organizationAvatarAtlasPromise = null;
+  });
+  return organizationAvatarAtlasPromise;
+}
+
+function getOfficeAssignments(mission = {}) {
+  const runtime = getOrganizationRuntime()?.runtime;
+  const runtimeAssignments = Array.isArray(runtime?.assignments) ? runtime.assignments : [];
+  if (runtimeAssignments.length && (!mission.id || String(runtime.activeMissionId || "") === String(mission.id || ""))) {
+    return runtimeAssignments;
+  }
+  const plan = getMissionPlan(mission) || {};
+  const assignments = Array.isArray(plan.staffing?.assignments) ? plan.staffing.assignments : [];
+  if (assignments.length) return assignments;
+  return getMissionPlanTasks(mission).map((task, index) => ({
+    id: `assignment_${task.id || index + 1}`,
+    taskId: task.id || `task_${index + 1}`,
+    departmentId: task.departmentId || "",
+    roleId: task.roleId || "",
+    agentInstanceId: task.assignedAgentId || "",
+    agentName: task.assignedAgentName || "",
+    roleTitle: task.assignedRoleTitle || task.worker || "",
+    engineStageKey: normalizeStageKey(task.stageKey || task.worker),
+    status: task.status || "planned",
   }));
-  const allTasks = tasks.length ? tasks : fallbackWorkers;
-  const taskByStage = new Map(allTasks.map((task) => [normalizeStageKey(task.stageKey || task.worker || task.agent), task]));
+}
+
+function renderOfficeEmployee(employee = {}, mission = {}, assignment = null) {
+  const status = officeAgentStatus(mission, employee, assignment);
+  const spriteKey = officeSpriteKey(employee);
+  const task = assignment
+    ? getMissionPlanTasks(mission).find((item) => String(item.id || "") === String(assignment.taskId || ""))
+    : null;
+  const taskText = task?.goal || task?.expectedOutput || "";
   return `
-    <article class="enterprise-subcard task-split-card">
-      <div class="agent-flow-map">
-        <div class="agent-flow-ceo">
-          <span class="ceo-cartoon-icon ${isCeoWorking() ? "running" : ""}" aria-hidden="true"></span>
-          <strong>CEO Brain</strong>
-          <small>Mission Orchestrator</small>
+    <button
+      class="office-employee ${escapeHtml(status)}"
+      type="button"
+      data-office-agent="${escapeHtml(employee.id || "")}"
+      title="${escapeHtml(taskText || `${employee.title || "员工"} · ${officeStatusLabel(status)}`)}"
+      style="--role-accent:${escapeHtml(officeRoleAccent(employee))}"
+    >
+      <span class="office-agent-sprite sprite-${escapeHtml(spriteKey)}" aria-hidden="true"></span>
+      <span class="office-agent-accessory" title="${escapeHtml(employee.avatar?.accessory || "岗位工具")}">${escapeHtml(employee.avatar?.emblem || String(employee.avatar?.variant ?? employee.officeOrder ?? 0).padStart(2, "0"))}</span>
+      <span class="office-agent-copy">
+        <strong>${escapeHtml(employee.displayName || employee.title || "员工")}</strong>
+        <small>${escapeHtml(employee.title || assignment?.roleTitle || "员工")}</small>
+      </span>
+      <em>${escapeHtml(officeStatusLabel(status))}</em>
+    </button>
+  `;
+}
+
+const officeDepartmentCoordinates = {
+  planning: { x: 17, y: 18 },
+  design: { x: 17, y: 50 },
+  engineering: { x: 17, y: 82 },
+  executive: { x: 50, y: 52 },
+  quality: { x: 50, y: 82 },
+  operations: { x: 83, y: 18 },
+  customer_success: { x: 83, y: 66 },
+};
+
+function renderOfficeHandoffs(organization = {}) {
+  return "";
+}
+
+function renderOfficeDepartment(department = {}, mission = {}, roster = [], assignments = []) {
+  const employees = roster.filter((item) => item.departmentId === department.id);
+  const activeAssignments = assignments.filter((item) => item.departmentId === department.id);
+  const activeIds = new Set(activeAssignments.map((item) => item.agentInstanceId));
+  const activeCount = activeIds.size;
+  return `
+    <section class="office-department zone-${escapeHtml(department.id)}" style="--department-accent:${escapeHtml(department.accent || "#2563eb")}">
+      <header>
+        <span></span>
+        <strong>${escapeHtml(department.name || department.shortName || department.id)}</strong>
+        <small>${activeCount ? `${activeCount} 人执行中` : "待命"}</small>
+      </header>
+      <div class="office-desks">
+        ${employees.map((employee) => renderOfficeEmployee(
+          employee,
+          mission,
+          activeAssignments.find((item) => item.agentInstanceId === employee.id || item.roleId === employee.roleId) || null,
+        )).join("") || '<span class="office-empty-desk">岗位筹备中</span>'}
+      </div>
+    </section>
+  `;
+}
+
+function renderOfficeMobileFloors(departments = [], mission = {}, roster = [], assignments = []) {
+  return `
+    <div class="office-mobile-floors" aria-label="AI 公司部门楼层">
+      ${departments.map((department) => {
+        const employees = roster.filter((item) => item.departmentId === department.id && item.enabled !== false);
+        const departmentAssignments = assignments.filter((item) => item.departmentId === department.id);
+        const activeIds = new Set(departmentAssignments.map((item) => item.agentInstanceId).filter(Boolean));
+        return `
+          <section class="office-mobile-floor" style="--department-accent:${escapeHtml(department.accent || "#2563eb")}">
+            <header>
+              <span></span>
+              <strong>${escapeHtml(department.name || department.shortName || department.id)}</strong>
+              <small>${activeIds.size ? `${activeIds.size} 人执行中` : `${employees.length} 人待命`}</small>
+            </header>
+            <div class="office-mobile-roster">
+              ${employees.map((employee) => {
+                const assignment = departmentAssignments.find((item) => item.agentInstanceId === employee.id || item.roleId === employee.roleId) || null;
+                const status = officeAgentStatus(mission, employee, assignment);
+                return `
+                  <button class="office-mobile-employee ${escapeHtml(status)}" type="button" data-office-agent="${escapeHtml(employee.id || "")}">
+                    <span class="office-mobile-avatar">
+                      <span class="office-agent-sprite sprite-${escapeHtml(officeSpriteKey(employee))}" aria-hidden="true"></span>
+                      <i></i>
+                    </span>
+                    <span>
+                      <strong>${escapeHtml(employee.displayName || employee.title || "员工")}</strong>
+                      <small>${escapeHtml(employee.title || assignment?.roleTitle || "员工")}</small>
+                    </span>
+                    <em>${escapeHtml(officeStatusLabel(status))}</em>
+                  </button>
+                `;
+              }).join("") || '<span class="office-empty-desk">岗位筹备中</span>'}
+            </div>
+          </section>
+        `;
+      }).join("")}
+    </div>
+  `;
+}
+
+function renderOrganizationOffice(mission = {}) {
+  const organization = getOrganizationRuntime();
+  const departments = [...(organization.departments || [])].sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
+  const roster = organization.roster || [];
+  const assignments = getOfficeAssignments(mission);
+  const activeDepartments = new Set(assignments.map((item) => item.departmentId).filter(Boolean));
+  const activeAgents = new Set(assignments.map((item) => item.agentInstanceId).filter(Boolean));
+  const taskCount = getMissionPlanTasks(mission).length;
+  return `
+    <article class="organization-office" aria-label="lamboo AI 公司实时办公室">
+      <div class="office-toolbar">
+        <div>
+          <span class="office-live-dot"></span>
+          <strong>${escapeHtml(organization.name || "lamboo AI 公司")}</strong>
+          <small>实时组织视图</small>
         </div>
-        <span class="agent-link link-design"></span>
-        <span class="agent-link link-code"></span>
-        <span class="agent-link link-qa"></span>
-        <span class="agent-link link-cs"></span>
+        <div class="office-toolbar-stats">
+          <span>${departments.length} 个部门</span>
+          <span>${roster.length} 名 AI 员工</span>
+          <span>${taskCount ? `${activeAgents.size || taskCount} 人参与本次任务` : "全员待命"}</span>
+        </div>
       </div>
-      <div class="task-card-grid">
-        ${agentStages.map((stage) => {
-          const key = stage.key;
-          const task = taskByStage.get(key) || {};
-          const status = taskStageStatus(mission, task);
-          const elapsed = key ? getRunningElapsed(mission.id, key) : "";
-          return `
-            <article class="worker-task-card" data-motion-key="worker-${escapeHtml(key)}">
-              <div class="worker-card-head">
-                ${renderWorkerAvatarThumb(key, status)}
-                <strong>${escapeHtml(stage.label)}<small>Agent</small></strong>
-                ${renderEnterpriseStatus(status, status === "running" && elapsed ? `执行中 · ${elapsed}` : status)}
-              </div>
-              <dl>
-                <div><dt>目标</dt><dd>${escapeHtml(truncateText(task.goal || task.taskGoal || stage.role, 48))}</dd></div>
-                <div><dt>产出</dt><dd>${escapeHtml(truncateText(task.expectedOutput || task.output || stage.role, 42))}</dd></div>
-              </dl>
-              <button class="ghost-link" type="button" data-open-mission-detail="${escapeHtml(key)}" data-mission-id="${escapeHtml(mission.id || "")}">查看详情 →</button>
-            </article>
-          `;
-        }).join("")}
+      <div class="office-floor office-pixi-floor ${activeDepartments.size ? "has-active-mission" : "is-idle"}">
+        <div class="office-canvas-host" data-office-canvas aria-live="polite"></div>
+        <div class="office-dom-fallback">
+          <div class="office-corridor horizontal" aria-hidden="true"></div>
+          <div class="office-corridor vertical" aria-hidden="true"></div>
+          <div class="office-meeting-room" aria-label="项目战情室">
+            <span>项目战情室</span>
+            <small>${taskCount ? `${taskCount} 个工作包协同中` : "等待 CEO 组建项目团队"}</small>
+          </div>
+          ${renderOfficeHandoffs(organization)}
+          ${departments.map((department) => renderOfficeDepartment(department, mission, roster, assignments)).join("")}
+        </div>
       </div>
+      ${renderOfficeMobileFloors(departments, mission, roster, assignments)}
+      <footer class="office-status-legend">
+        <span><i class="idle"></i>待命</span>
+        <span><i class="thinking"></i>思考</span>
+        <span><i class="working"></i>执行</span>
+        <span><i class="reviewing"></i>验收</span>
+        <span><i class="blocked"></i>受阻</span>
+        <span><i class="done"></i>完成</span>
+      </footer>
     </article>
+  `;
+}
+
+function mountOrganizationOfficeCanvas() {
+  const host = document.querySelector("[data-office-canvas]");
+  if (!host || !window.LambooOffice?.mount) return;
+  if (window.matchMedia?.("(max-width: 720px)")?.matches) {
+    window.LambooOffice.destroy?.();
+    return;
+  }
+  const mission = getCeoContextMission() || {};
+  const organization = getOrganizationRuntime();
+  void window.LambooOffice.mount(host, {
+    organization,
+    assignments: getOfficeAssignments(mission),
+    missionId: mission.id || "",
+  }, (employeeId) => {
+    selectedOfficeAgentId = String(employeeId || "");
+    render({ preserveCeoScroll: true });
+  });
+}
+
+function renderEnterpriseTaskSplit(mission = {}) {
+  const current = getCeoWorkspaceView();
+  return `
+    <div class="ceo-workspace-viewport ${current === "tasks" ? "show-tasks" : "show-office"}" data-ceo-workspace-panel="${escapeHtml(current)}">
+      ${current === "tasks" ? renderCeoTaskWorkspace(mission) : renderOrganizationOffice(mission)}
+    </div>
+  `;
+}
+
+function renderCeoTaskWorkspace(mission = {}) {
+  const hasMission = Boolean(mission?.id || getMissionPlan(mission));
+  if (!hasMission) {
+    return `
+      <section class="ceo-task-workspace is-empty" aria-label="Mission 任务视图">
+        <div class="enterprise-empty-state">
+          <span class="task-workspace-empty-icon" aria-hidden="true"></span>
+          <strong>还没有 Mission</strong>
+          <p>输入目标后，CEO 会创建工作包 DAG，按能力动态组建团队，并在这里展示依赖、执行、验收和交付。</p>
+        </div>
+      </section>
+    `;
+  }
+  const plan = getMissionPlan(mission) || {};
+  const tasks = getMissionPlanTasks(mission);
+  const assignments = getOfficeAssignments(mission);
+  const blockers = getMissionPlanBlockers(mission);
+  const deliverables = collectEnterpriseDeliverables(mission);
+  const activeAssignments = assignments.filter((item) => !/done|completed|passed|failed|blocked/i.test(String(item.status || "")));
+  const departments = new Set(assignments.map((item) => item.departmentId).filter(Boolean));
+  return `
+    <section class="ceo-task-workspace" aria-label="Mission 任务视图">
+      <header class="task-workspace-summary">
+        <div>
+          <span class="task-workspace-kicker">MISSION CONTROL</span>
+          <h3>${escapeHtml(plan.missionTitle || mission.title || "当前 Mission")}</h3>
+          <p>${escapeHtml(plan.understanding || mission.goal || getActiveMissionRequest(mission) || "CEO 正在整理任务上下文。")}</p>
+        </div>
+        <dl>
+          <div><dt>工作包</dt><dd>${tasks.length}</dd></div>
+          <div><dt>参与部门</dt><dd>${departments.size}</dd></div>
+          <div><dt>执行中</dt><dd>${activeAssignments.length}</dd></div>
+          <div><dt>交付物</dt><dd>${deliverables.length}</dd></div>
+        </dl>
+      </header>
+      <div class="task-workspace-grid">
+        <div class="task-workspace-primary">
+          ${renderEnterprisePlanSummary(mission)}
+          ${renderEnterpriseWorkerQueuePanel(mission)}
+          ${renderEnterpriseDeliverablesPanel(mission)}
+        </div>
+        <aside class="task-workspace-side">
+          ${renderEnterpriseVerifier(mission)}
+          ${renderEnterpriseBlockersPanel(mission)}
+          ${renderEnterpriseApprovalPanel(mission)}
+        </aside>
+      </div>
+    </section>
   `;
 }
 
@@ -5206,6 +5939,10 @@ function renderEnterpriseActionButton(action = {}) {
 
 function renderEnterpriseWorkerQueuePanel(mission = {}) {
   const tasks = getMissionPlanTasks(mission);
+  const assignments = getOfficeAssignments(mission);
+  const organization = getOrganizationRuntime();
+  const roster = organization.roster || [];
+  const departments = organization.departments || [];
   const rows = tasks.length ? tasks : (mission.workers || []).map((worker) => ({
     goal: worker.taskGoal,
     worker: worker.role,
@@ -5215,27 +5952,33 @@ function renderEnterpriseWorkerQueuePanel(mission = {}) {
   return `
     <article class="enterprise-subcard operations-table-card worker-table-card">
       <div class="subcard-head">
-        <h3><span class="tiny-icon queue"></span>Worker Queue</h3>
+        <h3><span class="tiny-icon queue"></span>动态员工队列</h3>
         <button class="ghost-link" type="button" data-tab-jump="runs">查看全部任务</button>
       </div>
       <div class="enterprise-table worker-queue-table">
         <div class="table-row table-head">
-          <span>任务</span><span>Agent</span><span>状态</span><span>开始时间</span><span>完成时间</span>
+          <span>工作包</span><span>负责人 / 部门</span><span>状态</span><span>开始时间</span><span>完成时间</span>
         </div>
         ${rows.length ? rows.slice(0, 5).map((task) => {
           const key = normalizeStageKey(task.stageKey || task.worker || task.agent);
-          const stage = agentStages.find((item) => item.key === key);
-          const status = taskStageStatus(mission, task);
+          const assignment = assignments.find((item) => String(item.taskId || "") === String(task.id || ""))
+            || assignments.find((item) => item.engineStageKey && item.engineStageKey === key);
+          const employee = roster.find((item) => item.id === assignment?.agentInstanceId)
+            || roster.find((item) => item.roleId === assignment?.roleId);
+          const department = departments.find((item) => item.id === (assignment?.departmentId || employee?.departmentId));
+          const owner = assignment?.agentName || employee?.displayName || assignment?.roleTitle || task.assignedAgentName || task.assignedRoleTitle || task.worker || "CEO";
+          const ownerLabel = [owner, department?.shortName || department?.name].filter(Boolean).join(" · ");
+          const status = assignment?.status || taskStageStatus(mission, task);
           return `
             <div class="table-row">
               <strong>${escapeHtml(truncateText(task.goal || task.taskGoal || "-", 34))}</strong>
-              <span>${escapeHtml(stage?.label || task.worker || "CEO")}</span>
+              <span>${escapeHtml(ownerLabel)}</span>
               <span>${renderEnterpriseStatus(status)}</span>
               <span>${escapeHtml(mission.createdAt ? formatTime(mission.createdAt) : "-")}</span>
               <span>${escapeHtml(status === "done" ? formatTime(getStageArtifact(mission, key)?.generatedAt || mission.updatedAt || mission.createdAt) : "-")}</span>
             </div>
           `;
-        }).join("") : '<div class="enterprise-empty-state compact"><strong>没有 Worker 任务</strong><p>本次任务可能只需要 CEO 回复。</p></div>'}
+        }).join("") : '<div class="enterprise-empty-state compact"><strong>没有员工工作包</strong><p>本次请求由 CEO 直接完成，无需临时组建项目团队。</p></div>'}
       </div>
     </article>
   `;
@@ -5583,6 +6326,7 @@ function requestCeoOpsDrawer(drawerId, { automatic = false, renderNow = true } =
 function syncCeoOpsAutoDrawer(mission = {}, { phase = "", renderNow = true } = {}) {
   if (activeTab !== "ceo" || !mission?.id || Date.now() < ceoOpsManualOverrideUntil) return false;
   const nextPhase = phase || getMissionOpsAutoPhase(mission);
+  if (nextPhase === "deliverables" && !getProfilePreferences().autoOpenDeliverablePreview) return false;
   if (!nextPhase || ceoOpsAutoPhaseByMission.get(mission.id) === nextPhase) return false;
   const current = ceoOpsDrawers.at(-1) || "";
   const minPlanVisibleMs = current === "plan" && nextPhase === "queue" ? 1200 : 0;
@@ -5784,7 +6528,7 @@ function renderEnterpriseMissionRail(missions = [], mission = null) {
     </div>
     ${renderCeoOpsRail(mission)}
     ${renderCeoOpsDrawer(mission)}
-    <aside class="mission-history-drawer ${missionHistoryDrawerOpen ? "open" : ""}" aria-label="浠诲姟鍘嗗彶鍒楄〃">
+    <aside class="mission-history-drawer ${missionHistoryDrawerOpen ? "open" : ""}" aria-label="任务历史列表">
       <div class="mission-history-drawer-head">
         <div>
           <strong>浠诲姟鍘嗗彶</strong>
@@ -5793,7 +6537,7 @@ function renderEnterpriseMissionRail(missions = [], mission = null) {
         <button class="icon-button" type="button" data-toggle-ceo-history-drawer aria-label="鍏抽棴浠诲姟鍘嗗彶">脳</button>
       </div>
       <div class="mission-history-drawer-list" data-scroll-key="ceo:mission-history-drawer">
-        ${items.length ? items.map(renderMissionHistoryDrawerItem).join("") : `<div class="center-empty"><strong>鏆傛棤鍘嗗彶浠诲姟</strong><p>CEO 娲惧彂浠诲姟鍚庝細鍑虹幇鍦ㄨ繖閲屻€?/p></div>`}
+        ${items.length ? items.map(renderMissionHistoryDrawerItem).join("") : `<div class="center-empty"><strong>暂无历史任务</strong><p>CEO 派发任务后会出现在这里。</p></div>`}
       </div>
     </aside>
   `;
@@ -12057,14 +12801,141 @@ function downloadWatchReportImage(watch) {
 function renderProfileCenter() {
   return `
     <section class="enterprise-page profile-center-page">
-      <div class="page-title-row">
+      ${renderAccountCenterOverview()}
+    </section>
+  `;
+}
+
+function formatQuotaResetLabel(value) {
+  if (!value) return "本周期结束后自动重置";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "本周期结束后自动重置";
+  return `${date.getMonth() + 1}月${date.getDate()}日重置`;
+}
+
+function renderAccountCenterOverview() {
+  const profile = getProfile();
+  const accountView = getAccountControlView();
+  const account = accountView.account || {};
+  const runtime = state?.hybridRuntime || {};
+  const planId = getCurrentPlanId();
+  const monthlyTokens = Math.max(0, Number(accountView.monthlyTokens || 0));
+  const remainingTokens = Math.max(0, Math.min(monthlyTokens || Number.MAX_SAFE_INTEGER, Number(accountView.remainingTokens || 0)));
+  const usedTokens = Math.max(0, Number(accountView.usedTokens || (monthlyTokens - remainingTokens)));
+  const remainingPercent = monthlyTokens > 0
+    ? Math.max(0, Math.min(100, Math.round((remainingTokens / monthlyTokens) * 100)))
+    : 0;
+  const displayName = account.displayName || account.name || profile.ownerName || "Lamboo 用户";
+  const email = account.email || account.emailMasked || profile.contactEmail || profile.email?.username || "未绑定邮箱";
+  const workspaceName = account.workspaceName || profile.companyName || `${displayName}的工作空间`;
+  const deviceCount = Number(accountView.device.boundCount ?? state.controlPlane?.devices?.length ?? 0);
+  const deviceLimit = Number(accountView.device.limit || 1);
+  const deliverableCount = (state.missions || []).reduce((sum, mission) => sum + (mission.delivery?.files?.length || mission.artifacts?.length || 0), 0);
+  const localItems = [
+    { label: "上传文件", value: runtime.localData?.uploads ?? state.uploads?.length ?? 0 },
+    { label: "交付产物", value: runtime.localData?.outputs ?? deliverableCount },
+    { label: "知识库", value: state.knowledge?.length ?? 0 },
+    { label: "文档源", value: state.documentSources?.length ?? 0 },
+  ];
+  const provider = runtime.cloudControlPlane?.modelGateway?.provider || runtime.modelGateway?.provider || "DeepSeek";
+  const statusLabel = accountView.isLoggedIn ? "已登录" : "未登录";
+  const initials = String(displayName || email || "L").trim().slice(0, 1).toUpperCase();
+  return `
+    <header class="profile-account-header">
+      <div class="profile-account-identity">
+        <div class="profile-account-avatar" aria-hidden="true">${escapeHtml(initials)}</div>
         <div>
-          <h1>个人中心</h1>
-          <p>账户、设备、本地数据边界和个人交付配置统一放在这里。</p>
+          <span class="profile-eyebrow">个人账户</span>
+          <h1>${escapeHtml(displayName)}</h1>
+          <p>${escapeHtml(email)} · ${escapeHtml(workspaceName)}</p>
         </div>
       </div>
-      ${renderHybridRuntimePanel()}
-      ${renderPersonalProfileOverview()}
+      <div class="profile-account-actions">
+        <span class="profile-status-chip ${accountView.isLoggedIn ? "active" : "guest"}">${escapeHtml(statusLabel)}</span>
+        <button class="btn" type="button" data-open-profile-section="identity">编辑资料</button>
+        <button class="btn primary" type="button" data-open-pricing>查看套餐</button>
+      </div>
+    </header>
+
+    <section class="profile-usage-section" aria-labelledby="monthly-token-heading">
+      <div class="profile-section-heading">
+        <div>
+          <span class="profile-eyebrow">${escapeHtml(accountView.planLabel || planId)} 套餐</span>
+          <h2 id="monthly-token-heading">本月 Token 用量</h2>
+        </div>
+        <span class="profile-cycle-label">${escapeHtml(formatQuotaResetLabel(accountView.resetAt))}</span>
+      </div>
+      <div class="profile-usage-content">
+        <div class="profile-remaining-figure">
+          <strong>${escapeHtml(String(remainingPercent))}%</strong>
+          <span>本月剩余</span>
+        </div>
+        <div class="profile-usage-meter">
+          <div class="profile-token-numbers">
+            <span>已使用 <b>${escapeHtml(usedTokens.toLocaleString("zh-CN"))}</b></span>
+            <span>套餐上限 <b>${escapeHtml(monthlyTokens.toLocaleString("zh-CN"))}</b> Token</span>
+          </div>
+          <div class="profile-quota-track" role="progressbar" aria-label="本月 Token 剩余额度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${escapeHtml(String(remainingPercent))}">
+            <span style="width:${escapeHtml(String(remainingPercent))}%"></span>
+          </div>
+          <p>本月还可使用 ${escapeHtml(remainingTokens.toLocaleString("zh-CN"))} Token。额度会在当前套餐周期结束时自动刷新。</p>
+        </div>
+      </div>
+    </section>
+
+    <div class="profile-information-grid">
+      <section class="profile-information-section">
+        <div class="profile-section-heading compact">
+          <div>
+            <span class="profile-eyebrow">账户与设备</span>
+            <h2>登录和授权</h2>
+          </div>
+        </div>
+        <dl class="profile-detail-list">
+          <div><dt>当前套餐</dt><dd>${escapeHtml(accountView.planLabel || planId)}</dd></div>
+          <div><dt>订阅状态</dt><dd>${escapeHtml(accountView.subscription.status || "active")}</dd></div>
+          <div><dt>绑定设备</dt><dd>${escapeHtml(String(deviceCount))} / ${escapeHtml(String(deviceLimit))} 台</dd></div>
+          <div><dt>当前设备</dt><dd>${escapeHtml(accountView.isDeviceBound ? "已授权" : "待绑定")}</dd></div>
+        </dl>
+        <div class="profile-section-actions">
+          <button class="btn" type="button" data-account-action="bind-device">${accountView.isDeviceBound ? "刷新设备授权" : "绑定当前设备"}</button>
+          ${accountView.isLoggedIn ? `<button class="btn" type="button" data-account-logout>退出登录</button>` : `<button class="btn primary" type="button" data-account-action="login">登录账户</button>`}
+        </div>
+      </section>
+
+      <section class="profile-information-section">
+        <div class="profile-section-heading compact">
+          <div>
+            <span class="profile-eyebrow">本地数据</span>
+            <h2>仅保留在当前设备</h2>
+          </div>
+        </div>
+        <div class="profile-local-metrics">
+          ${localItems.map((item) => `
+            <div><strong>${escapeHtml(String(item.value))}</strong><span>${escapeHtml(item.label)}</span></div>
+          `).join("")}
+        </div>
+        <p class="profile-section-note">原始文件、交付产物和知识数据默认保留在本机 Runtime，不会作为账户资料永久上传。</p>
+      </section>
+    </div>
+
+    <section class="profile-information-section profile-runtime-section">
+      <div class="profile-section-heading compact">
+        <div>
+          <span class="profile-eyebrow">运行与隐私</span>
+          <h2>当前工作环境</h2>
+        </div>
+      </div>
+      <dl class="profile-runtime-list">
+        <div><dt>模型服务</dt><dd>${escapeHtml(provider)}</dd></div>
+        <div><dt>运行模式</dt><dd>${escapeHtml(runtime.enterpriseSecurity?.modeLabel || "普通模式")}</dd></div>
+        <div><dt>本地 Runtime</dt><dd>${escapeHtml(runtime.localRuntime?.status === "ready" ? "已就绪" : "待检查")}</dd></div>
+        <div><dt>云端网关</dt><dd>${escapeHtml(runtime.cloudControlPlane?.status === "ready" ? "已连接" : "待检查")}</dd></div>
+      </dl>
+      <div class="profile-section-actions">
+        <button class="btn primary" type="button" data-tab-jump="settings">进入设置</button>
+        <button class="btn" type="button" data-tab-jump="integrations">管理集成</button>
+      </div>
     </section>
   `;
 }
@@ -12174,7 +13045,7 @@ function renderSettings() {
             <form class="settings-detail-form" id="settingsProfileForm">
               ${renderSettingsSectionContent(current.id)}
               <div class="settings-save-bar">
-                <span>修改会保存到本地 Runtime，后续 CEO / Worker Agent 会按这些偏好执行。</span>
+                <span>${escapeHtml(settingsSaveNotice || "修改会保存到当前账号，并立即应用到全部页面。")}</span>
                 <button class="btn primary" type="submit" ${busy ? "disabled" : ""}>保存设置</button>
               </div>
             </form>
@@ -12236,12 +13107,123 @@ function getProfilePreferences() {
     accentColor: preferences.accentColor || "#2563eb",
     uiDensity: preferences.uiDensity || "compact",
     motionLevel: preferences.motionLevel || "smooth",
-    uiFont: preferences.uiFont || "Geist / HarmonyOS Sans",
-    codeFont: preferences.codeFont || "JetBrains Mono",
+    uiFont: normalizeUiFontPreference(preferences.uiFont),
+    codeFont: normalizeCodeFontPreference(preferences.codeFont),
     enterToSend: preferences.enterToSend !== false,
     showCeoPet: preferences.showCeoPet !== false,
     autoOpenDeliverablePreview: Boolean(preferences.autoOpenDeliverablePreview),
   };
+}
+
+const uiFontChoices = [
+  ["system", "系统默认", "跟随 Windows / macOS 的默认界面字体"],
+  ["microsoft-yahei", "微软雅黑", "中文 Windows 上清晰稳定"],
+  ["harmonyos-sans", "HarmonyOS Sans", "现代、紧凑的中文界面字体"],
+  ["noto-sans-sc", "思源黑体", "适合中英文混排和长文本"],
+  ["inter", "Inter", "偏英文和数字的现代界面字体"],
+];
+
+const codeFontChoices = [
+  ["jetbrains-mono", "JetBrains Mono", "代码、JSON 和日志辨识度高"],
+  ["cascadia-code", "Cascadia Code", "Windows Terminal 常用字体"],
+  ["consolas", "Consolas", "Windows 内置等宽字体"],
+  ["source-code-pro", "Source Code Pro", "Adobe 开源等宽字体"],
+  ["system-mono", "系统等宽字体", "使用当前系统可用的等宽字体"],
+];
+
+function normalizeUiFontPreference(value = "") {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (["system", "microsoft-yahei", "harmonyos-sans", "noto-sans-sc", "inter"].includes(normalized)) return normalized;
+  if (/harmony|geist/.test(normalized)) return "harmonyos-sans";
+  if (/yahei|微软雅黑/.test(normalized)) return "microsoft-yahei";
+  if (/noto|source han|思源/.test(normalized)) return "noto-sans-sc";
+  if (/inter/.test(normalized)) return "inter";
+  return "system";
+}
+
+function normalizeCodeFontPreference(value = "") {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (["jetbrains-mono", "cascadia-code", "consolas", "source-code-pro", "system-mono"].includes(normalized)) return normalized;
+  if (/jetbrains/.test(normalized)) return "jetbrains-mono";
+  if (/cascadia/.test(normalized)) return "cascadia-code";
+  if (/consolas/.test(normalized)) return "consolas";
+  if (/source code/.test(normalized)) return "source-code-pro";
+  return "system-mono";
+}
+
+function resolveUiFontStack(value = "system") {
+  return {
+    system: 'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif',
+    "microsoft-yahei": '"Microsoft YaHei", "PingFang SC", system-ui, sans-serif',
+    "harmonyos-sans": '"HarmonyOS Sans SC", "HarmonyOS Sans", "Microsoft YaHei", system-ui, sans-serif',
+    "noto-sans-sc": '"Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", system-ui, sans-serif',
+    inter: 'Inter, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif',
+  }[normalizeUiFontPreference(value)];
+}
+
+function resolveCodeFontStack(value = "jetbrains-mono") {
+  return {
+    "jetbrains-mono": '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
+    "cascadia-code": '"Cascadia Code", "Cascadia Mono", Consolas, monospace',
+    consolas: 'Consolas, "Cascadia Mono", monospace',
+    "source-code-pro": '"Source Code Pro", "Cascadia Code", Consolas, monospace',
+    "system-mono": 'ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace',
+  }[normalizeCodeFontPreference(value)];
+}
+
+function normalizeAccentColor(value = "") {
+  const normalized = String(value || "").trim();
+  return /^#[0-9a-f]{6}$/i.test(normalized) ? normalized : "#2563eb";
+}
+
+function effectiveTheme(preference = "light") {
+  if (preference !== "system") return preference === "dark" ? "dark" : "light";
+  return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+}
+
+function applyProfilePreferences() {
+  if (!state) return;
+  applyPreferenceValues(getProfilePreferences());
+}
+
+function applyPreferenceValues(preferences = {}) {
+  const root = document.documentElement;
+  const theme = effectiveTheme(preferences.theme);
+  root.dataset.theme = theme;
+  root.dataset.themePreference = preferences.theme;
+  root.dataset.uiDensity = preferences.uiDensity;
+  root.dataset.motion = preferences.motionLevel;
+  root.style.setProperty("--app-ui-font", resolveUiFontStack(preferences.uiFont));
+  root.style.setProperty("--app-code-font", resolveCodeFontStack(preferences.codeFont));
+  root.style.setProperty("--user-accent", normalizeAccentColor(preferences.accentColor));
+  root.style.colorScheme = theme;
+}
+
+function previewPreferencesFromForm(form) {
+  const current = getProfilePreferences();
+  const read = (name, fallback) => {
+    const field = form.querySelector(`[name="${name}"]`);
+    if (field instanceof HTMLInputElement && field.type === "radio") {
+      return form.querySelector(`[name="${name}"]:checked`)?.value || fallback;
+    }
+    return field?.value || fallback;
+  };
+  applyPreferenceValues({
+    ...current,
+    theme: read("preferences.theme", current.theme),
+    accentColor: read("preferences.accentColor", current.accentColor),
+    uiDensity: read("preferences.uiDensity", current.uiDensity),
+    motionLevel: read("preferences.motionLevel", current.motionLevel),
+    uiFont: read("preferences.uiFont", current.uiFont),
+    codeFont: read("preferences.codeFont", current.codeFont),
+  });
+}
+
+function applyStartupPreferenceOnce() {
+  if (startupPreferenceApplied || !state) return;
+  startupPreferenceApplied = true;
+  const startPage = getProfilePreferences().startPage;
+  if (appTabs.some((tab) => tab.id === startPage)) activeTab = startPage;
 }
 
 function renderIndustryPackChoice(profile = {}) {
@@ -12345,7 +13327,12 @@ function renderSettingsSectionContent(section) {
           ["light", "浅色", "干净明亮，适合日常办公"],
           ["dark", "深色", "低亮度环境使用"],
         ])}
-        ${settingsRow("强调色", "用于按钮、状态和重点信息。", `<input class="field" name="preferences.accentColor" value="${escapeHtml(preferences.accentColor)}" />`)}
+        ${settingsRow("强调色", "用于按钮、状态和重点信息。", `
+          <label class="settings-color-control">
+            <input type="color" name="preferences.accentColor" value="${escapeHtml(normalizeAccentColor(preferences.accentColor))}" aria-label="选择强调色" />
+            <span>${escapeHtml(normalizeAccentColor(preferences.accentColor))}</span>
+          </label>
+        `)}
         ${selectRow("界面密度", "笔记本屏幕建议使用紧凑模式。", "preferences.uiDensity", preferences.uiDensity, [
           ["comfortable", "舒适"],
           ["compact", "紧凑"],
@@ -12356,8 +13343,8 @@ function renderSettingsSectionContent(section) {
           ["smooth", "平滑"],
           ["cinematic", "增强动效"],
         ])}
-        ${settingsRow("UI 字体", "用于页面文本和表单。", `<input class="field" name="preferences.uiFont" value="${escapeHtml(preferences.uiFont)}" />`)}
-        ${settingsRow("代码字体", "用于日志、JSON、Markdown 代码块。", `<input class="field" name="preferences.codeFont" value="${escapeHtml(preferences.codeFont)}" />`)}
+        ${fontSelectRow("UI 字体", "用于页面文本和表单。", "preferences.uiFont", preferences.uiFont, uiFontChoices, "界面字体预览：一句话，指挥你的 AI 员工", "ui")}
+        ${fontSelectRow("代码字体", "用于日志、JSON、Markdown 代码块。", "preferences.codeFont", preferences.codeFont, codeFontChoices, "const result = await agent.run();", "code")}
       </div>
     `;
   }
@@ -12500,6 +13487,17 @@ function selectRow(title, desc, name, value, options = []) {
     <select class="field" name="${escapeHtml(name)}">
       ${options.map(([optionValue, label]) => `<option value="${escapeHtml(optionValue)}" ${selectIf(value, optionValue)}>${escapeHtml(label)}</option>`).join("")}
     </select>
+  `);
+}
+
+function fontSelectRow(title, desc, name, value, options = [], preview = "", kind = "ui") {
+  return settingsRow(title, desc, `
+    <div class="settings-font-control" data-font-control="${escapeHtml(kind)}">
+      <select class="field" name="${escapeHtml(name)}" aria-label="${escapeHtml(title)}">
+        ${options.map(([optionValue, label]) => `<option value="${escapeHtml(optionValue)}" ${selectIf(value, optionValue)}>${escapeHtml(label)}</option>`).join("")}
+      </select>
+      <span class="settings-font-preview ${kind === "code" ? "code" : "ui"}">${escapeHtml(preview)}</span>
+    </div>
   `);
 }
 
@@ -13556,24 +14554,47 @@ function bindCommonEvents() {
         });
         mergeControlPlanePayload(result);
         const checkoutUrl = result.checkout?.checkoutUrl || "";
+        const qrImageDataUrl = result.checkout?.qrImageDataUrl || "";
         const orderId = result.checkout?.id || "";
         pricingModal = {
           selectedPlan: planId,
           selectedProvider: pricingModal?.selectedProvider || state.billingGateway?.mainlandPayments?.preferred || "alipay",
           orderId,
-          notice: checkoutUrl ? "支付订单已创建，正在打开支付页面；支付成功后套餐会自动刷新。" : "支付订单已创建，请在支付网关继续完成付款。",
+          checkoutUrl,
+          qrImageDataUrl,
+          notice: qrImageDataUrl
+            ? "正在等待付款。支付完成后系统会自动确认，请勿重复付款。"
+            : "支付订单已创建，但二维码暂未生成，请稍后重试。",
+          noticeTone: qrImageDataUrl ? "info" : "warning",
         };
+        render();
         startPricingOrderPolling(orderId, plan.name);
-        if (checkoutUrl) window.open(checkoutUrl, "_blank", "noopener");
+        return;
       } catch (error) {
         const missing = error.details?.missing?.length ? ` 缺少：${error.details.missing.join(", ")}` : "";
         pricingModal = {
-          selectedPlan: currentPlanId,
+          selectedPlan: planId,
+          selectedProvider: pricingModal?.selectedProvider || state.billingGateway?.mainlandPayments?.preferred || "alipay",
           notice: `${error.message || "支付订单创建失败。"}${missing}`,
         };
       }
       render();
       return;
+    });
+  });
+  document.querySelectorAll("[data-pricing-reset-payment]").forEach((button) => {
+    button.addEventListener("click", () => {
+      stopPricingOrderPolling();
+      pricingModal = {
+        selectedPlan: pricingModal?.selectedPlan || getCurrentPlanId(),
+        selectedProvider: pricingModal?.selectedProvider || state.billingGateway?.mainlandPayments?.preferred || "alipay",
+        orderId: "",
+        checkoutUrl: "",
+        qrImageDataUrl: "",
+        notice: "已保留原支付订单。若未付款，可以重新选择套餐；若已经付款，请勿重复支付。",
+        noticeTone: "warning",
+      };
+      render();
     });
   });
   document.querySelectorAll("[data-account-action]").forEach((button) => {
@@ -13680,6 +14701,31 @@ function bindCommonEvents() {
         missionId: button.dataset.missionId || selectedMissionId,
         type: button.dataset.openMissionDetail || "plan",
       };
+      render();
+    });
+  });
+  document.querySelectorAll("[data-office-agent]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      selectedOfficeAgentId = button.dataset.officeAgent || "";
+      render();
+    });
+  });
+  document.querySelectorAll("[data-ceo-workspace-view]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      const nextView = button.dataset.ceoWorkspaceView === "tasks" ? "tasks" : "office";
+      if (nextView === getCeoWorkspaceView()) return;
+      persistCeoWorkspaceView(nextView);
+      selectedOfficeAgentId = "";
+      render({ preserveCeoScroll: true });
+    });
+  });
+  document.querySelectorAll("[data-close-office-agent-inspector]").forEach((element) => {
+    element.addEventListener("click", (event) => {
+      if (event.target.closest("[data-stop-close]") && !event.target.closest("[data-close-office-agent-inspector]")) return;
+      selectedOfficeAgentId = "";
       render();
     });
   });
@@ -13936,6 +14982,44 @@ function bindCommonEvents() {
     guideModal = false;
     render();
   });
+  document.querySelectorAll("[data-help-command]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const command = button.dataset.helpCommand || "";
+      guideModal = false;
+      activeTab = "ceo";
+      render();
+      const input = document.querySelector('#missionForm [name="prompt"]');
+      if (input) {
+        input.value = command;
+        input.focus();
+      }
+    });
+  });
+  document.querySelectorAll("[data-help-tab]").forEach((button) => {
+    button.addEventListener("click", () => {
+      guideModal = false;
+      const section = button.dataset.helpSection || "";
+      activeTab = section === "models" ? "settings" : (button.dataset.helpTab || "ceo");
+      if (section === "models") {
+        settingsSection = "models";
+        localStorage.setItem("settingsSection", settingsSection);
+      } else if (section) {
+        profileSection = section;
+        localStorage.setItem("profileSection", profileSection);
+      }
+      render();
+    });
+  });
+  document.querySelectorAll("[data-help-customer-platform]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const platformMap = { wecom: "wechat" };
+      const platform = platformMap[button.dataset.helpCustomerPlatform] || button.dataset.helpCustomerPlatform || "wechat";
+      guideModal = false;
+      activeTab = "customerService";
+      customerServiceChannelModal = { platform };
+      render();
+    });
+  });
   document.querySelector(".readme-modal [data-close-watch-signals]")?.addEventListener("click", () => {
     watchSignalsModal = null;
     render();
@@ -13954,6 +15038,16 @@ function bindCeoAssistantEvents() {
   const pet = document.querySelector("[data-ceo-assistant]");
   const handle = document.querySelector("[data-ceo-assistant-drag]");
   if (!pet || !handle) return;
+  if (window.matchMedia("(max-width: 760px)").matches) {
+    handle.addEventListener("click", () => {
+      ceoAssistantMobileExpanded = !ceoAssistantMobileExpanded;
+      pet.classList.toggle("mobile-expanded", ceoAssistantMobileExpanded);
+      handle.setAttribute("aria-expanded", ceoAssistantMobileExpanded ? "true" : "false");
+      handle.setAttribute("aria-label", ceoAssistantMobileExpanded ? "收起 CEO 小助手消息" : "打开 CEO 小助手消息");
+    });
+    return;
+  }
+  handle.setAttribute("aria-label", "拖动 CEO 小助手");
   handle.addEventListener("pointerdown", (event) => {
     event.preventDefault();
     handle.setPointerCapture?.(event.pointerId);
@@ -14128,6 +15222,15 @@ function buildProfilePayload(form) {
       autoOpenDeliverablePreview: checked("preferences.autoOpenDeliverablePreview", preferences.autoOpenDeliverablePreview),
     },
   };
+}
+
+function optimisticallyApplyProfilePayload(payload = {}) {
+  const previous = state?.profile || {};
+  state = {
+    ...(state || {}),
+    profile: payload,
+  };
+  return previous;
 }
 
 function buildEnterpriseSecurityPayload(form) {
@@ -14338,12 +15441,51 @@ async function requestCeoBlueprint(prompt) {
   return ceoBlueprintPreview;
 }
 
+function beginCeoOpsCommandReset() {
+  ceoOpsManualOverrideUntil = 0;
+  ceoOpsAutoPendingPhase = "";
+  if (ceoOpsAutoTimer) {
+    window.clearTimeout(ceoOpsAutoTimer);
+    ceoOpsAutoTimer = null;
+  }
+  if (ceoOpsSwitchTimer) {
+    window.clearTimeout(ceoOpsSwitchTimer);
+    ceoOpsSwitchTimer = null;
+  }
+  if (ceoOpsCommandResetTimer) window.clearTimeout(ceoOpsCommandResetTimer);
+  if (!ceoOpsDrawers.length) return;
+  ceoOpsMotion = "closing";
+  document.querySelector(".ceo-ops-stack")?.classList.add("closing");
+  document.querySelectorAll(".ceo-ops-popover").forEach((node) => node.classList.add("closing"));
+  ceoOpsCommandResetTimer = window.setTimeout(() => {
+    ceoOpsDrawers = [];
+    ceoOpsDrawer = "";
+    ceoOpsMotion = "";
+    ceoOpsSwitchTarget = "";
+    ceoOpsCommandResetTimer = null;
+    persistCeoOpsState();
+    render({ preserveCeoScroll: true });
+  }, 420);
+}
+
+function finishCeoOpsCommandReset() {
+  if (ceoOpsCommandResetTimer) {
+    window.clearTimeout(ceoOpsCommandResetTimer);
+    ceoOpsCommandResetTimer = null;
+  }
+  ceoOpsDrawers = [];
+  ceoOpsDrawer = "";
+  ceoOpsMotion = "";
+  ceoOpsSwitchTarget = "";
+  ceoOpsManualOverrideUntil = 0;
+  persistCeoOpsState();
+}
+
 async function submitMissionForm(formElement) {
   if (!formElement || busy) return;
   const form = new FormData(formElement);
   const prompt = String(form.get("prompt") || "").trim();
   if (!prompt) return;
-  if (!(await ensureMissionDispatchAllowed())) return;
   const submittedAttachments = pendingAttachments
     .filter((item) => item.id)
     .map((item) => ({
@@ -14359,6 +15501,15 @@ async function submitMissionForm(formElement) {
     startedAt: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
   };
   render();
+  beginCeoOpsCommandReset();
+  if (!(await ensureMissionDispatchAllowed())) {
+    pendingCeoCommand = null;
+    busy = false;
+    render();
+    return;
+  }
+  const promptField = document.querySelector('#missionForm [name="prompt"]');
+  if (promptField) promptField.value = "";
   try {
     const contextMission = ceoDraftIsNew ? null : getCeoContextMission();
     const payload = await api("/api/ceo/command", {
@@ -14378,13 +15529,15 @@ async function submitMissionForm(formElement) {
     ceoBlueprintPreview = blueprintFromMissionPlanPayload(payload, prompt);
     ceoBlueprintCollapsed = true;
     localStorage.setItem("ceoBlueprintCollapsed", String(ceoBlueprintCollapsed));
+    finishCeoOpsCommandReset();
     updateFromPayload(payload);
     const directReply = payload.ceoReply || payload.missionPlan?.ceoReply || "";
     if (directReply) setCeoAssistantMessage(directReply);
     if (payload.commandMode === "direct_reply" && payload.missionPlan) {
-      ceoPlanPreviewMission = createCeoPlanPreviewMission(payload.missionPlan, prompt, {
-        message: directReply,
-      });
+      ceoPlanPreviewMission = null;
+      ceoBlueprintPreview = null;
+      ceoBlueprintCollapsed = true;
+      localStorage.setItem("ceoBlueprintCollapsed", "true");
       formElement.reset();
       pendingAttachments = [];
       busy = false;
@@ -14423,6 +15576,7 @@ async function submitMissionForm(formElement) {
     formElement.reset();
     pendingAttachments = [];
   } catch (error) {
+    finishCeoOpsCommandReset();
     setMissionExecution(null);
     pendingCeoCommand = null;
     if (error.missionPlan) {
@@ -14442,6 +15596,7 @@ async function submitMissionForm(formElement) {
       localStorage.setItem("profileSection", profileSection);
     }
     if (!error.missionPlan) alert(error.message);
+    if (promptField) promptField.value = prompt;
   } finally {
     busy = false;
     render();
@@ -14528,6 +15683,7 @@ function bindCeoEvents() {
   const missionPromptInput = document.querySelector("#missionForm textarea[name='prompt']");
   missionPromptInput?.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    if (!getProfilePreferences().enterToSend) return;
     event.preventDefault();
     const form = event.currentTarget.closest("form");
     if (form && !busy && !uploadingAttachments.some((file) => file.status === "uploading")) {
@@ -15346,8 +16502,10 @@ function bindSettingsChoiceCards() {
     choice.addEventListener("click", (event) => {
       const target = event.target;
       if (target instanceof HTMLElement && target.closest("button, a")) return;
+      const changed = !input.checked;
       input.checked = true;
       syncSettingsChoiceGroup(input);
+      if (changed) input.dispatchEvent(new Event("change", { bubbles: true }));
     });
     input.addEventListener("change", () => syncSettingsChoiceGroup(input));
   });
@@ -15369,6 +16527,8 @@ function bindProfileEvents() {
     event.preventDefault();
     if (busy) return;
     const payload = buildProfilePayload(event.currentTarget);
+    const previousProfile = optimisticallyApplyProfilePayload(payload);
+    settingsSaveNotice = "正在保存并应用...";
     busy = true;
     render();
     try {
@@ -15379,13 +16539,34 @@ function bindProfileEvents() {
         }),
       );
       activeTab = "settings";
+      settingsSaveNotice = "已保存，并应用到当前账号的全部页面。";
       render();
     } catch (error) {
+      state.profile = previousProfile;
+      settingsSaveNotice = "保存失败，已恢复保存前的设置。";
       alert(error.message);
     } finally {
       busy = false;
       render();
     }
+  });
+
+  const settingsForm = document.getElementById("settingsProfileForm");
+  settingsForm?.querySelectorAll('[name^="preferences."]').forEach((control) => {
+    const eventName = control instanceof HTMLInputElement && control.type === "color" ? "input" : "change";
+    control.addEventListener(eventName, () => {
+      settingsSaveNotice = "正在预览，点击“保存设置”后永久生效。";
+      previewPreferencesFromForm(settingsForm);
+      const colorLabel = control.closest(".settings-color-control")?.querySelector("span");
+      if (colorLabel && control instanceof HTMLInputElement) colorLabel.textContent = control.value;
+      const fontControl = control.closest("[data-font-control]");
+      const preview = fontControl?.querySelector(".settings-font-preview");
+      if (preview && control instanceof HTMLSelectElement) {
+        preview.style.fontFamily = fontControl.dataset.fontControl === "code"
+          ? resolveCodeFontStack(control.value)
+          : resolveUiFontStack(control.value);
+      }
+    });
   });
 
   document.querySelectorAll("[data-profile-section]").forEach((button) => {
@@ -15741,6 +16922,7 @@ function bindProfileEvents() {
     if (busy) return;
     const savingProfileModal = Boolean(profileConfigModal);
     const payload = buildProfilePayload(event.currentTarget);
+    const previousProfile = optimisticallyApplyProfilePayload(payload);
     busy = true;
     render();
     try {
@@ -15757,6 +16939,7 @@ function bindProfileEvents() {
       }
       render();
     } catch (error) {
+      state.profile = previousProfile;
       alert(error.message);
     } finally {
       busy = false;
@@ -15790,6 +16973,7 @@ function bindProfileEvents() {
     event.preventDefault();
     if (busy) return;
     const payload = buildProfilePayload(event.currentTarget);
+    const previousProfile = optimisticallyApplyProfilePayload(payload);
     busy = true;
     render();
     try {
@@ -15802,6 +16986,7 @@ function bindProfileEvents() {
       activeTab = "settings";
       render();
     } catch (error) {
+      state.profile = previousProfile;
       alert(error.message);
     } finally {
       busy = false;
@@ -16093,6 +17278,10 @@ function bindEvalEvents() {
     });
   });
 }
+
+window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => {
+  if (getProfilePreferences().theme === "system") applyProfilePreferences();
+});
 
 loadState().catch((error) => {
   app.innerHTML = `<div class="boot-screen"><p>${escapeHtml(error.message)}</p></div>`;

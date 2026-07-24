@@ -1,0 +1,49 @@
+{
+  "id": "case_delivery_packager",
+  "version": "1.0.0",
+  "name": "Case Delivery Packager",
+  "provider": "lamboo/delivery-runtime",
+  "category": "delivery",
+  "owner": "CS Agent",
+  "ownedBy": ["CS Agent", "QA Agent"],
+  "capabilities": ["delivery management", "notification delivery", "case packaging", "markdown report", "pdf report", "knowledge case"],
+  "configSchema": ["Built-in mission artifact directory and local PDF runtime"],
+  "actions": {
+    "execute": "Package the customer reply, Markdown/PDF report, JSON evidence, action record, and reviewed knowledge case.",
+    "validate": "Write only inside the scoped Mission output directory and register checksums in a delivery manifest."
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "caseId": { "type": "string" },
+      "missionId": { "type": "string" },
+      "workPackageId": { "type": "string" },
+      "outputFormats": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["missionId", "workPackageId"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "enum": ["case_delivery_package_created"] },
+      "caseId": { "type": "string" },
+      "customerReply": { "type": "string" },
+      "knowledgeCaseId": { "type": "string" },
+      "manifestPath": { "type": "string" },
+      "files": { "type": "array", "items": { "type": "object" } },
+      "citations": { "type": "array", "items": { "type": "string" } },
+      "status": { "type": "string" }
+    },
+    "required": ["result", "caseId", "customerReply", "knowledgeCaseId", "manifestPath", "files", "citations", "status"]
+  },
+  "deliverableTypes": ["customer_reply", "handling_report", "markdown", "pdf", "execution_evidence", "knowledge_case", "delivery_package"],
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "local_artifact_write",
+  "requiresConfig": false,
+  "builtIn": true,
+  "runtime": { "permissions": ["filesystem_write", "customer_record_write"], "dependencies": ["governed_business_action", "local-pdf-runtime"] },
+  "invocation": { "when": "A governed case has an action record and needs owner-visible files plus reusable organizational memory." },
+  "failureHandling": { "onMissingActionEvidence": "blocked: CASE_DELIVERY_INPUT_REQUIRED", "onFileCollision": "Preserve accepted files and rerun only the same owning work package." },
+  "safetyBoundary": "Does not send the reply or perform financial actions; it packages exact state and explicitly labels unexecuted actions.",
+  "smokeTest": { "mode": "mock", "missionId": "mission_smoke", "workPackageId": "delivery_package" }
+}

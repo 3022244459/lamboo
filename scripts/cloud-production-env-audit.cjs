@@ -39,6 +39,14 @@ function redacted(value) {
   return `${text.slice(0, 4)}...${text.slice(-4)}`;
 }
 
+function firstValue(env = {}, keys = []) {
+  for (const key of keys) {
+    const value = String(env[key] || "").trim();
+    if (value) return value;
+  }
+  return "";
+}
+
 function main() {
   const env = { ...parseEnvFile(envPath) };
   const issues = [];
@@ -66,18 +74,47 @@ function main() {
     "CLOUD_SMTP_PASSWORD",
     "CLOUD_AUTH_EMAIL_FROM",
     "DEEPSEEK_API_KEY",
+    "AIPAY_APP_ID",
+    "AIPAY_PRIVATE_PKCS_KEY",
+    "AIPAY_PRIVATE_KEY_FILE",
+    "AIPAY_ALIPAY_PUBLIC_KEY",
+    "AIPAY_ALIPAY_PUBLIC_KEY_FILE",
+    "AIPAY_SELLER_ID",
+    "AIPAY_SELLER_EMAIL",
+    "AIPAY_NOTIFY_URL",
     "ALIPAY_APP_ID",
     "ALIPAY_PRIVATE_KEY",
+    "ALIPAY_PRIVATE_KEY_FILE",
     "ALIPAY_PUBLIC_KEY",
+    "ALIPAY_PUBLIC_KEY_FILE",
+    "ALIPAY_SELLER_ID",
+    "ALIPAY_SELLER_EMAIL",
     "ALIPAY_NOTIFY_URL",
     "WECHAT_PAY_NOTIFY_URL",
   ]) {
     if (env[key] && isPlaceholder(env[key])) issues.push({ severity: "error", code: "placeholder_value", target: key });
   }
 
-  for (const key of ["CLOUD_CONTROL_PLANE_CORS_ORIGIN", "ALIPAY_NOTIFY_URL", "WECHAT_PAY_NOTIFY_URL"]) {
-    if (env[key] && !String(env[key]).startsWith("https://")) {
+  const alipayNotifyUrl = firstValue(env, ["AIPAY_NOTIFY_URL", "ALIPAY_NOTIFY_URL"]);
+  for (const [key, value] of [
+    ["CLOUD_CONTROL_PLANE_CORS_ORIGIN", env.CLOUD_CONTROL_PLANE_CORS_ORIGIN],
+    ["AIPAY_NOTIFY_URL", alipayNotifyUrl],
+    ["WECHAT_PAY_NOTIFY_URL", env.WECHAT_PAY_NOTIFY_URL],
+  ]) {
+    if (value && !String(value).startsWith("https://")) {
       issues.push({ severity: "error", code: "https_required", target: key });
+    }
+  }
+
+  if ((env.BILLING_PROVIDER || "alipay") === "alipay") {
+    const required = [
+      ["AIPAY_APP_ID", firstValue(env, ["AIPAY_APP_ID", "ALIPAY_APP_ID"])],
+      ["AIPAY_PRIVATE_PKCS_KEY", firstValue(env, ["AIPAY_PRIVATE_PKCS_KEY", "AIPAY_PRIVATE_KEY", "ALIPAY_PRIVATE_KEY", "AIPAY_PRIVATE_KEY_FILE", "ALIPAY_PRIVATE_KEY_FILE"])],
+      ["AIPAY_ALIPAY_PUBLIC_KEY", firstValue(env, ["AIPAY_ALIPAY_PUBLIC_KEY", "ALIPAY_PUBLIC_KEY", "AIPAY_ALIPAY_PUBLIC_KEY_FILE", "ALIPAY_PUBLIC_KEY_FILE"])],
+      ["AIPAY_NOTIFY_URL", alipayNotifyUrl],
+    ];
+    for (const [target, value] of required) {
+      if (!value) issues.push({ severity: "error", code: "missing_payment_config", target });
     }
   }
 

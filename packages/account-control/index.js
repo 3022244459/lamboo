@@ -5,12 +5,13 @@ const { SUBSCRIPTION_PLANS, getPlanEntitlements } = require("../hybrid-runtime")
 
 const DEFAULT_PLAN_ID = "pro";
 const DEFAULT_DEVICE_LIMITS = {
-  free: 1,
-  plus: 1,
+  free: 2,
+  plus: 2,
   pro: 2,
-  business: 10,
-  enterprise: 50,
+  business: 2,
+  enterprise: 2,
 };
+const DEFAULT_DEVICE_TYPE_LIMITS = { desktop: 1, mobile: 1 };
 
 function stableHash(value = "") {
   return crypto.createHash("sha256").update(String(value || "")).digest("hex");
@@ -53,9 +54,9 @@ function getCurrentDevice(env = process.env) {
   return {
     id: `dev_${fingerprint}`,
     name: env.APP_DEVICE_NAME || os.hostname() || "Local Device",
-    platform: os.platform(),
+    platform: env.APP_DEVICE_PLATFORM || os.platform(),
     arch: os.arch(),
-    runtime: env.DESKTOP_RUNTIME === "1" || env.DESKTOP_RUNTIME === "true" ? "desktop" : "browser",
+    runtime: env.APP_DEVICE_RUNTIME || (env.DESKTOP_RUNTIME === "1" || env.DESKTOP_RUNTIME === "true" ? "desktop" : "browser"),
   };
 }
 
@@ -64,6 +65,13 @@ function normalizeDeviceId(value = "") {
   if (!raw) return "";
   if (/^dev_[a-f0-9]{8,}$/i.test(raw)) return raw;
   return `dev_${stableHash(raw).slice(0, 20)}`;
+}
+
+function deviceCategory(device = {}) {
+  const runtime = String(device.runtime || "").trim().toLowerCase();
+  const platform = String(device.platform || "").trim().toLowerCase();
+  if (runtime === "mobile" || /android|iphone|ipad|ios|mobile/.test(`${runtime} ${platform}`)) return "mobile";
+  return "desktop";
 }
 
 function normalizeAccountControl(data = {}, options = {}) {
@@ -109,6 +117,8 @@ function normalizeAccountControl(data = {}, options = {}) {
       status: source.subscription?.status || "active",
       monthlyTokens,
       seats: Number(source.subscription?.seats || hybridSubscription.seats || plan.seats || 1),
+      desktopDeviceLimit: Math.max(0, Number(source.subscription?.desktopDeviceLimit ?? source.subscription?.deviceLimits?.desktop ?? DEFAULT_DEVICE_TYPE_LIMITS.desktop)),
+      mobileDeviceLimit: Math.max(0, Number(source.subscription?.mobileDeviceLimit ?? source.subscription?.deviceLimits?.mobile ?? DEFAULT_DEVICE_TYPE_LIMITS.mobile)),
       cycleStart,
       cycleEnd,
       activatedAt: source.subscription?.activatedAt || "",
@@ -145,9 +155,17 @@ function publicAccountControlState(data = {}, options = {}) {
   const subscriptionExpired = isPastIso(normalized.subscription.cycleEnd);
   const subscriptionInactive = normalized.subscription.status !== "active";
   const effectiveSubscriptionStatus = subscriptionExpired ? "expired" : normalized.subscription.status;
-  const deviceLimit = Number(env.APP_DEVICE_LIMIT || DEFAULT_DEVICE_LIMITS[plan.id] || normalized.subscription.seats || 1);
+  const desktopLimit = Math.max(0, Number(env.APP_DESKTOP_DEVICE_LIMIT || normalized.subscription.desktopDeviceLimit || DEFAULT_DEVICE_TYPE_LIMITS.desktop));
+  const mobileLimit = Math.max(0, Number(env.APP_MOBILE_DEVICE_LIMIT || normalized.subscription.mobileDeviceLimit || DEFAULT_DEVICE_TYPE_LIMITS.mobile));
+  const deviceLimit = Number(env.APP_DEVICE_LIMIT || desktopLimit + mobileLimit || DEFAULT_DEVICE_LIMITS[plan.id] || 2);
   const boundDevices = normalized.devices.filter((device) => device.status !== "revoked");
   const currentBinding = boundDevices.find((device) => device.id === currentDevice.id);
+  const currentCategory = deviceCategory(currentDevice);
+  const categoryCounts = boundDevices.reduce((counts, device) => {
+    counts[deviceCategory(device)] += 1;
+    return counts;
+  }, { desktop: 0, mobile: 0 });
+  const categoryLimits = { desktop: desktopLimit, mobile: mobileLimit };
   const blockers = [];
   if (normalized.account.status !== "authenticated") blockers.push("ACCOUNT_LOGIN_REQUIRED");
   if (!currentBinding) blockers.push("DEVICE_BINDING_REQUIRED");
@@ -183,7 +201,13 @@ function publicAccountControlState(data = {}, options = {}) {
       currentBinding: currentBinding || null,
       boundCount: boundDevices.length,
       limit: deviceLimit,
-      canBind: Boolean(currentBinding || boundDevices.length < deviceLimit),
+      category: currentCategory,
+      categoryCounts,
+      categoryLimits,
+      canBind: Boolean(currentBinding || (
+        boundDevices.length < deviceLimit
+        && categoryCounts[currentCategory] < categoryLimits[currentCategory]
+      )),
       devices: boundDevices.map((device) => ({
         id: device.id,
         name: device.name,
@@ -210,6 +234,8 @@ function syncHybridSubscription(data, accountControl) {
     plan: accountControl.subscription.plan,
     monthlyTokens: accountControl.subscription.monthlyTokens,
     seats: accountControl.subscription.seats,
+    desktopDeviceLimit: accountControl.subscription.desktopDeviceLimit,
+    mobileDeviceLimit: accountControl.subscription.mobileDeviceLimit,
   };
   data.hybrid.usage = {
     ...(data.hybrid.usage || {}),
@@ -260,6 +286,8 @@ function loginAccount(data = {}, payload = {}, options = {}) {
       status: safeString(payload.subscriptionStatus, normalized.subscription.status || "active"),
       monthlyTokens: Number(payload.monthlyTokens || plan.monthlyTokens),
       seats: Number(payload.seats || plan.seats || 1),
+      desktopDeviceLimit: Math.max(0, Number(payload.desktopDeviceLimit ?? payload.deviceLimits?.desktop ?? normalized.subscription.desktopDeviceLimit ?? DEFAULT_DEVICE_TYPE_LIMITS.desktop)),
+      mobileDeviceLimit: Math.max(0, Number(payload.mobileDeviceLimit ?? payload.deviceLimits?.mobile ?? normalized.subscription.mobileDeviceLimit ?? DEFAULT_DEVICE_TYPE_LIMITS.mobile)),
       features: {
         localRuntime: Boolean(plan.localRuntime),
         longRunningTasks: Boolean(plan.longRunningTasks),
@@ -339,7 +367,10 @@ function bindCurrentDevice(data = {}, payload = {}, options = {}) {
     runtime: safeString(payload.deviceRuntime || payload.runtime || baseDevice.runtime, baseDevice.runtime),
   };
   const devices = normalized.devices.filter((device) => device.id !== currentDevice.id && device.status !== "revoked");
-  if (!stateBefore.device.currentBinding && devices.length >= stateBefore.device.limit) {
+  const category = deviceCategory(currentDevice);
+  const categoryCount = devices.filter((device) => deviceCategory(device) === category).length;
+  const categoryLimit = Number(stateBefore.device.categoryLimits?.[category] ?? 0);
+  if (!stateBefore.device.currentBinding && (devices.length >= stateBefore.device.limit || categoryCount >= categoryLimit)) {
     const error = new Error("Device limit reached for current subscription");
     error.statusCode = 409;
     error.code = "DEVICE_LIMIT_REACHED";
@@ -374,12 +405,22 @@ function updateSubscriptionPlan(data = {}, payload = {}, options = {}) {
     label: safeString(payload.label, plan.label),
     monthlyTokens: Number(payload.monthlyTokens || plan.monthlyTokens),
     seats: Number(payload.seats || plan.seats || 1),
+    desktopDeviceLimit: Math.max(0, Number(payload.desktopDeviceLimit ?? payload.deviceLimits?.desktop ?? normalized.subscription.desktopDeviceLimit ?? DEFAULT_DEVICE_TYPE_LIMITS.desktop)),
+    mobileDeviceLimit: Math.max(0, Number(payload.mobileDeviceLimit ?? payload.deviceLimits?.mobile ?? normalized.subscription.mobileDeviceLimit ?? DEFAULT_DEVICE_TYPE_LIMITS.mobile)),
     status: "active",
     activatedAt: activatedAt.toISOString(),
     cycleStart,
     cycleEnd,
     activatedByOrderId: safeString(payload.activatedByOrderId || normalized.subscription.activatedByOrderId, ""),
     paymentProvider: safeString(payload.paymentProvider || normalized.subscription.paymentProvider, ""),
+    features: {
+      localRuntime: Boolean(plan.localRuntime),
+      longRunningTasks: Boolean(plan.longRunningTasks),
+      enterpriseAudit: Boolean(plan.enterpriseAudit),
+      byok: Boolean(plan.byok),
+      privateDeployment: Boolean(plan.privateDeployment),
+    },
+    entitlements: getPlanEntitlements(plan.id),
   };
   if (normalized.usage.monthlyTokensUsed > normalized.subscription.monthlyTokens) {
     normalized.usage.monthlyTokensUsed = normalized.subscription.monthlyTokens;
@@ -441,6 +482,7 @@ function consumeAccountTokens(data = {}, payload = {}, options = {}) {
 
 module.exports = {
   DEFAULT_DEVICE_LIMITS,
+  DEFAULT_DEVICE_TYPE_LIMITS,
   bindCurrentDevice,
   consumeAccountTokens,
   getCurrentDevice,

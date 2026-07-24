@@ -33,15 +33,25 @@
     "validate": "skill:validate"
   },
   "inputSchema": {
-    "prompt": "Text prompt for the visual asset.",
-    "width": "Optional image width.",
-    "height": "Optional image height.",
-    "format": "png or svg."
+    "type": "object",
+    "properties": {
+      "missionId": { "type": "string" },
+      "prompt": { "type": "string" },
+      "width": { "type": "number" },
+      "height": { "type": "number" },
+      "format": { "type": "string", "enum": ["png", "svg"] }
+    }
   },
   "outputSchema": {
-    "artifactPath": "Local output path for generated file.",
-    "format": "Generated file format.",
-    "prompt": "Prompt used for generation."
+    "type": "object",
+    "properties": {
+      "adapterMode": { "type": "string" },
+      "skillId": { "type": "string" },
+      "result": { "type": "string" },
+      "image": { "type": "object" },
+      "deliverableManifest": { "type": "object" }
+    },
+    "required": ["adapterMode", "skillId", "result", "image", "deliverableManifest"]
   },
   "smokeTest": {
     "mode": "mock",

@@ -1,0 +1,45 @@
+{
+  "id": "resolution_policy_planner",
+  "version": "1.0.0",
+  "name": "Resolution Policy Planner",
+  "provider": "lamboo/policy-runtime",
+  "category": "business_strategy",
+  "owner": "Design Agent",
+  "ownedBy": ["Design Agent", "CS Agent", "QA Agent"],
+  "capabilities": ["business analysis", "requirements analysis", "resolution strategy", "policy evaluation", "approval planning"],
+  "configSchema": ["Verified complaint case and enterprise context from prior work packages"],
+  "actions": {
+    "execute": "Create a policy-grounded resolution plan, approval decision, and guarded customer-reply draft.",
+    "validate": "Require verified context and never describe an approval-gated action as completed."
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "caseId": { "type": "string" },
+      "context": { "type": "object" },
+      "compensationApprovalThresholdCny": { "type": "number" },
+      "missionId": { "type": "string" }
+    }
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "enum": ["resolution_policy_plan_created"] },
+      "resolutionPlan": { "type": "object" },
+      "approvalRequired": { "type": "boolean" },
+      "status": { "type": "string" },
+      "citations": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["result", "resolutionPlan", "approvalRequired", "status", "citations"]
+  },
+  "deliverableTypes": ["resolution_plan", "approval_decision", "customer_reply_draft"],
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "local_business_analysis",
+  "requiresConfig": false,
+  "builtIn": true,
+  "runtime": { "permissions": ["customer_record_read"], "dependencies": ["enterprise_context_retrieval"] },
+  "invocation": { "when": "Verified business facts must be converted into actions, approval gates, and owner/customer language." },
+  "failureHandling": { "onMissingContext": "blocked: COMPLAINT_CONTEXT_REQUIRED", "retry": "Return to enterprise context retrieval and attach concrete order evidence." },
+  "safetyBoundary": "Plans only. It cannot refund, compensate, send a customer message, or bypass a human approval.",
+  "smokeTest": { "mode": "mock", "caseId": "complaint_case_smoke" }
+}

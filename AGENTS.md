@@ -336,6 +336,8 @@ Skill Runtime rules:
 - If Settings uses delegated or full-access approval, low-risk capability acquisition may auto-approve and continue without interrupting the owner. If Settings uses request approval, the mission should pause with a CEO message explaining the capability, expected install time, permissions, and the approve/reject choice.
 - CEO and Craft cannot claim that the original task is complete until the concrete deliverable manifest and QA validation prove it.
 - Web/current-information lookup is also a capability, not an ad hoc escape hatch. CEO must request `web_research` when it needs public web search, source discovery, or URL reading. Real search must use a configured legal provider such as Brave, Bing, Tavily, or Serper; direct URL fetch may run without a search provider but must block localhost/private-network targets and return traceable citations.
+- Research routing must be contract-driven. CEO writes `deliverable.researchSpec` with `sourceType`, `requiredFields`, `sortBy`, `sortOrder`, time constraints, and `limit`; the Skill Runtime selects a ready adapter whose declared capabilities satisfy that contract. Never add domain/task keyword branches such as `if GitHub -> GitHub API`. Specialized connectors are valid reusable tools, but task text must never directly select them.
+- QA must validate the same structured research contract against actual source records and delivered files: count, required-field coverage, sort order, citations, and rendered content. Do not add source-name-specific QA branches for each new website or provider.
 - LLM providers such as DeepSeek, Gemini, OpenAI, or Claude are not search providers. They may reason over retrieved context, but they must not be represented as Brave/Bing/Tavily/Serper-style web search adapters.
 - If a MissionPlan needs `web_research` plus downstream generation, the generic Executor must run `web_research` first, attach citations and source snippets to the mission as `researchArtifact`, and pass that `researchContext` into later skill payloads. Search results are part of the audited execution context, not hidden prompt text.
 
@@ -1064,7 +1066,7 @@ Buying a server is necessary but not enough. A server only gives a place to run 
 
 ## 17. Current Production Environment and Session Handoff
 
-Last verified: `2026-07-10` (Asia/Shanghai).
+Last verified: `2026-07-13` (Asia/Shanghai).
 
 This section is the operational handoff for future Codex sessions. Read it before changing deployment, authentication, tenancy, database, billing, email, model gateway, or customer-service code. Earlier sections describe the target architecture; this section records what is actually deployed now.
 
@@ -1132,7 +1134,7 @@ For app-only changes:
 
 ```bash
 cd /opt/lamboo/app
-docker compose --env-file .env.server -f docker-compose.server.yml up -d --build app
+docker compose --env-file .env.server -f docker-compose.server.yml up -d --build --no-deps app
 ```
 
 Before uploading changed files:
@@ -1174,9 +1176,10 @@ Production PostgreSQL details that are safe to record:
 
 Customer-service relational tables are created by `packages/customer-service-core`. They include stores, credentials, customers, conversations, messages, message events, AI drafts, knowledge articles/chunks, orders, logistics, tickets, assignments, QA reviews, sentiment, automation rules, webhook events, and retry queue.
 
-The gradual workflow Postgres mirror is implemented by `packages/workflow-postgres`. Its default tables are:
+The workflow Postgres authority/projection layer is implemented by `packages/workflow-postgres`. Its default account and business tables are:
 
 - `lamboo_workflow_users`
+- `lamboo_workflow_account_workspaces`
 - `lamboo_workflow_subscriptions`
 - `lamboo_workflow_billing_orders`
 - `lamboo_workflow_admin_audit_logs`
@@ -1187,12 +1190,13 @@ The gradual workflow Postgres mirror is implemented by `packages/workflow-postgr
 
 Critical current boundary:
 
-- `data/workflow-data.json` is still the main compatibility/runtime state used to assemble account workspaces.
-- PostgreSQL is active for customer-service persistence and for a sanitized workflow mirror.
-- PostgreSQL is not yet the single authoritative read source for every module.
-- The workflow mirror redacts secret-like fields before writing JSONB.
-- Future migration work must add account/workspace ownership columns and account-filtered reads before switching modules to Postgres as source of truth.
-- Never delete `workflow-data.json` or assume a successful mirror means the JSON compatibility path can be removed.
+- When workflow PostgreSQL is enabled, `lamboo_workflow_account_workspaces` is the startup and cross-instance authority for each account workspace. The server restores every authoritative workspace before opening the HTTP port.
+- `data/workflow-data.json` remains a local compatibility/cache projection for existing modules and file-backed assets. A local edit to an existing workspace must not override the PostgreSQL row during startup.
+- Channel configs, customer-service conversations, messages, and knowledge rows carry `account_id`; writes and stale-row cleanup are account scoped. Identical source ids in different accounts must remain distinct through scoped stable ids.
+- `users`, `subscriptions`, `billing_orders`, and `admin_audit_logs` are incrementally upserted projections. Authentication/session authority and some root admin/control-plane state are not yet fully replaced by workflow PostgreSQL.
+- The workflow authority redacts secret-like fields before JSONB persistence while preserving non-secret quota fields such as `monthlyTokens`.
+- Account workspace writes use the durable conflict-aware outbox in `packages/workflow-outbox`. The server fsyncs a protected intent before atomically replacing the compatibility JSON, then commits to PostgreSQL, publishes the revision invalidation, and removes the intent only after commit. Startup replays durable intents before PostgreSQL authority restores the local projection.
+- Never delete `workflow-data.json`; it is still required for compatibility and local file-backed modules even though existing account workspaces are restored from PostgreSQL.
 
 Before any database migration, create both a file backup and a PostgreSQL dump. A safe backup plan must include `/opt/lamboo/app/data/workflow-data.json`, bind-mounted user files, and the `lamboo_postgres_data` database.
 
@@ -1303,7 +1307,7 @@ Deployment backups for this change:
 
 Production document delivery now uses `pdfkit` with the open-source Noto CJK font installed in the app image. Do not restore the old hand-written `STSong-Light` PDF writer: it depended on client font substitution, produced abnormal Latin spacing, and copied corrupted source labels into PDF output. Markdown and PDF generation must pass the MissionPlan behavior checks for readable Chinese labels, no source placeholders, and no mojibake. The CEO floating assistant opens deliverables through a blue underlined text link, not a filled or outlined button.
 
-### Web Research and GitHub Public Fallback
+### Web Research and Capability-Contract Routing
 
 Production web research uses Tavily:
 
@@ -1313,7 +1317,40 @@ Production web research uses Tavily:
 
 A previous production failure occurred because Tavily was correctly configured in the local `.env`, but `WEB_RESEARCH_PROVIDER` and `TAVILY_API_KEY` were absent from both ECS `.env.server` and the running container. The Tavily account and quota were not the cause; deployment omitted the environment entries.
 
-For public GitHub repository/Agent Skill research, `web_research` now has a read-only GitHub REST Search API fallback. If Tavily is missing, rate-limited, or fails, GitHub-specific public searches can continue through `github_public_api`. Public GitHub research must not require `firecrawl_web_access`. General web search still requires Tavily/Brave/Bing/Serper and must not be falsely marked ready merely because the GitHub fallback exists.
+Research routing is provider-neutral and contract-driven. The CEO writes `researchSpec` (`sourceType`, required fields, sorting, time range, and limit); the runtime selects a registered adapter whose declared operations satisfy that contract. The read-only GitHub repository adapter is one reusable connector, not a keyword route or fallback selected because a prompt contains "GitHub". General web search still requires Tavily/Brave/Bing/Serper, and no specialized connector may make an unrelated research contract appear ready.
+
+Time-sensitive research has an additional production contract. Current/latest/today/real-time research cannot fall back to model memory. The runtime searches for evidence, fetches candidate pages, resolves requested entities separately from source pages, extracts derived fields such as price from supplied evidence, runs targeted follow-up searches for missing fields, sorts with the same normalized comparator used by QA, and preserves source URLs plus field evidence. Missing evidence remains a QA failure; it is never filled from model memory.
+
+### Universal Execution, Rework, and Acceptance Runtime
+
+The enterprise execution core lives in `packages/universal-agent-runtime` and is integrated by `server.js`.
+
+- Tool calls validate JSON input/output contracts, receive a stable idempotency key, have bounded timeout and transient-only retry, and persist every attempt.
+- High-risk permissions such as account automation, external writes, deletion, shell/native execution, secret access, and payments require an approved execution decision unless a specific enterprise policy explicitly delegates it.
+- Capability acquisition may create a local mock scaffold for development, but production recovery requires a real adapter and real smoke-test readiness. A discovered manifest or mock pass must never set `continuedOriginalMission=true` for a real mission.
+- QA must inspect concrete files, tool run ids, citations, counts, formats, and content. A plan, filename, summary, or model assertion is not delivery evidence.
+- Every executable mission receives one universal acceptance report. Craft cannot send, publish, or announce completion until that report passes.
+- Failed acceptance checks create a structured rework directive with evidence and remediation. Rework returns to the producing stage, reruns QA, and is bounded by `MISSION_MAX_REWORK_ATTEMPTS` (default 2). Repeated or exhausted failures end in a truthful blocked state.
+- Do not add task-name branches to make regressions pass. New capabilities are registered through manifests/adapters; new delivery constraints are expressed as contracts and evidence collectors.
+
+The cross-domain regression gate is `scripts/universal-agent-runtime-regression-check.js`. It covers research, apps, visual assets, external actions, data files, tool approval, transient retry, idempotent reuse, production acquisition readiness, and bounded rework.
+
+Use `scripts/universal-agent-live-smoke.js` for a real CEO-model matrix across research, an interactive web tool, CSV, SVG, MP4, missing document input, and an approval-gated external send. It is opt-in because it consumes provider quota. DeepSeek balance was restored on `2026-07-12`. The complete seven-case planning matrix then passed: research/app/CSV/SVG/MP4 were ready, while missing-contract and approval-gated external-send requests were truthfully blocked. Real execution separately passed current research with six evidence-backed, price-sorted entities; a responsive web app with post-Code Playwright evidence; exact CSV materialization; SVG generation and browser preview; and a real approximately 12-second Remotion MP4. Missing input and external-send cases did not fake execution. `npm.cmd test` also passed the complete repository regression suite after these changes.
+
+Production was rebuilt from `/opt/lamboo/app` on `2026-07-12` with all CEO/Design/Code/QA/Craft providers set to DeepSeek `deepseek-v4-pro`. `https://app.lamboo.work` returned HTTP 200, Postgres remained healthy, the in-container universal runtime regression passed, and an in-container live current-research planning smoke passed with `web_research`, Markdown, and an exact limit of six.
+
+### Account-Scoped Settings Runtime
+
+Settings are not passive JSON. `public/app.js` applies the current account profile preferences to the document root on initial load, account reload, optimistic save, and authoritative response refresh.
+
+- `showCeoPet=false` prevents the CEO floating assistant from rendering. The assistant is also suppressed on Settings, Profile, Integrations, and Customer Service pages so it cannot cover form actions.
+- Theme (`system`/`light`/`dark`), accent color, density, motion, UI font, and code font are normalized by `server.js`, persisted in the account workspace profile, and applied through root data attributes/CSS variables.
+- UI and code fonts are selected from named choices; customers must not type arbitrary CSS font stacks.
+- `enterToSend` controls CEO command keyboard submission.
+- `autoOpenDeliverablePreview` controls automatic Deliverables drawer opening.
+- The start-page preference is applied once on initial startup and does not repeatedly redirect during live-state refresh.
+
+The regression gate is `scripts/settings-preferences-regression-check.js`. Production Playwright verification on `2026-07-11` covered dark-theme/font selection, save and reload persistence, CEO companion disable and reload persistence, and the absence of the CEO overlay on the Settings page.
 
 ### Website, Desktop, and Installer
 
@@ -1357,7 +1394,7 @@ Important fixes completed around `2026-07-10`:
 - CEO Agent cards and Mission operation drawers now use readable labels; the right-side drawer automatically progresses from Mission Plan to Worker Queue to persistent Deliverables with animated handoff
 - Markdown and PDF plan deliverables now resolve their own file URLs and actions; the completed CEO floating reply links directly to the Deliverables drawer
 - `/outputs/:missionId/*` is private account-scoped data: `serveMissionOutput` must resolve the signed-in workspace with `resolveRequestWorkspaceData` before locating a Mission. Do not revert it to `buildClientState(loadData())`, which caused valid tenant artifacts to return 404 and bypassed tenant ownership resolution
-- Current frontend cache version: `20260710-ceo-execution-feedback-1`
+- Current frontend cache version: `20260712-work-package-executor-1`
 
 Known production backups:
 
@@ -1366,10 +1403,15 @@ Known production backups:
 - `/opt/lamboo/app/deploy-backups/ceo-clock-20260710T053154Z`
 - `/opt/lamboo/app/deploy-backups/web-research-20260710T071508Z`
 - `/opt/lamboo/app/deploy-backups/ceo-feedback-20260710-141423`
+- `/opt/lamboo/app/deploy-backups/universal-runtime-20260711-222026.tar.gz`
+- `/opt/lamboo/app/deploy-backups/settings-runtime-20260711-232616.tar.gz`
+- `/opt/lamboo/app/deploy-backups/universal-agent-20260712-035631.tar.gz`
 - `workflow-data.json.backup-usage-isolation-2026-07-10T03-11-42-464Z`
 - `workflow-data.json.backup-before-legacy-owner-2026-07-10T03-38-35-779Z`
 
 Confirm the exact directory before restoring. Never restore only `server.js` or only `workflow-data.json` across incompatible schema changes without reviewing the corresponding code/data version.
+
+Production Compose commands must include `--env-file .env.server`. Omitting it leaves `${CUSTOMER_SERVICE_POSTGRES_PASSWORD}` empty during Compose interpolation and breaks the workflow Postgres mirror even though the persisted Postgres volume remains healthy. For an app-only code rollout, use `docker compose --env-file .env.server -f docker-compose.server.yml up -d --build --no-deps app`; do not recreate Postgres for application-only changes.
 
 ### Current Progress and Remaining High-Priority Work
 
@@ -1398,3 +1440,499 @@ Not complete or still requires production validation:
 - Formal Git commit/release discipline for the current large dirty worktree
 
 When reopening this project, do not restart from a local demo deployment or create another temporary tunnel. Continue from the ECS and paths documented above, verify current server state first, preserve tenant isolation, and update this section whenever deployment topology, database authority, account migration, domains, or production credentials location changes.
+
+## 20. Dynamic Organization and 2D Office Evolution (2026-07-12)
+
+The fixed five-person product metaphor is now a compatibility layer, not the target organization model.
+
+Target organization model:
+
+```text
+Founder
+  -> CEO Brain
+  -> MissionPlan work packages
+  -> StaffingEngine
+  -> Departments and specialist roles
+  -> design/code/qa/cs compatibility execution engines
+  -> acceptance and deliverables
+```
+
+Canonical implementation:
+
+- `packages/organization-runtime/index.js`: default departments, role templates, employee roster, avatar contracts, capability-based role selection, and MissionPlan staffing.
+- `server.js`: exposes `contextMemory.organization`, enriches normalized MissionPlan tasks with staffing, includes the organization in `/api/state`, and serves `/api/organization`.
+- `public/app.js`: renders the CEO center as an organization-driven office instead of a fixed four-worker card grid.
+- `public/styles.css`: department zones, compact employee sprites, event states, six-frame work animation, responsive office layout, and reduced-motion behavior.
+- `scripts/organization-runtime-regression-check.js`: registry, capability matching, legacy compatibility, and specialist staffing gate.
+- `scripts/organization-office-visual-check.js`: Playwright desktop/mobile layout, overlap, viewport, and screenshot gate.
+
+Initial organization contains seven departments and nineteen visible employees:
+
+- Executive Office
+- Planning and Research
+- Design
+- Engineering
+- Quality and Security
+- Operations and Growth
+- Customer Success
+
+Important rules:
+
+- Do not route by task keywords. CEO writes `departmentId`, `roleId`, and `requiredCapabilities`; StaffingEngine matches those contracts against registered roles.
+- During migration, every specialist role has an `engineStageKey` of `design`, `code`, `qa`, or `cs`. These are execution engines, not customer-visible organization limits.
+- Do not create one permanently running model process per visible employee. Employees are role/identity instances; model calls are created only for assigned work packages.
+- Office animation is a projection of MissionPlan, AgentRun, handoff, blocker, QA, and delivery events. UI animation must never control execution.
+- Every employee avatar declares animation states. Current implementation uses the existing six-frame sprite families as visual fallbacks; the next asset milestone is a consistent per-role sprite atlas/Rive production pipeline without changing runtime contracts.
+- Preserve tenant isolation for future organization customization. Organization instances, assignments, events, and artifacts must carry the current tenant/workspace owner before they become persisted customer data.
+
+Second organization milestone completed on `2026-07-12`:
+
+- `buildOrganizationRuntimeState(data)` is now the authoritative projection of active Mission, staffed tasks, AgentRun status, employee state, organization events, and cross-department handoffs.
+- `/api/organization/events` is an account-scoped Server-Sent Events stream. `saveData` publishes only to the matching workspace channel and the browser receives a low-frequency heartbeat between updates. Never replace this with root-data broadcasts or an unscoped process-global organization snapshot. A future multi-replica deployment should replace the process-local event bus with Redis/Postgres pub-sub while preserving the same account key.
+- `/api/state` and `/api/organization` expose the same organization runtime contract and stable revision hash. `generatedAt` may change, but clients rerender only when `runtime.revision` changes.
+- The browser subscribes with `EventSource`; it does not infer execution state when an authoritative `runtime.employeeStates` entry exists.
+- Cross-department dependency completion is projected as a handoff animation. Handoffs are display-only and never mutate task execution.
+- Employee cards open an inspector with current work, expected output, role capabilities, execution engine, visual identity, and recent scoped organization events.
+- All nineteen employees have distinct visual variant, palette, and role-accessory metadata. Existing sprite families remain compatibility art until dedicated per-role atlases are produced.
+- Visual tests that load the app must not use `networkidle`, because the organization SSE connection intentionally remains open. Wait for `domcontentloaded` and a stable UI locator instead.
+
+Third organization milestone completed on `2026-07-12`:
+
+- `organizationRuns` is the persisted specialist-work-unit collection. One MissionPlan task produces one organization run even when several specialists share the same compatibility `stageKey`.
+- `design/code/qa/cs` remains the model execution carrier. Starting, completing, failing, or rejecting a compatibility stage updates every owned specialist unit with timestamps, artifact evidence, logs, and errors.
+- `/api/organization/runs` exposes only the current resolved workspace's specialist runs. Keep the route account scoped.
+- Organization runtime prefers task-specific `organizationRuns` over coarse `agentRuns`, allowing frontend and backend specialists in the same code stage to show different states.
+- The CEO and Plan Critic now treat operational plans, strategies, campaigns, analyses, workflows, governance mechanisms, and recurring measurable systems as concrete work products when the desired outcome includes owners, timing, metrics, artifacts, or execution. This is a semantic delivery constraint, not keyword routing.
+- Optional live staffing matrix: `RUN_ORGANIZATION_LIVE_SMOKE=1 npm run smoke:organization:live`. Limit or select cases with `ORGANIZATION_LIVE_SMOKE_LIMIT` and `ORGANIZATION_LIVE_SMOKE_CASE`.
+- Live DeepSeek checks on `2026-07-12` successfully staffed a twelve-role cross-functional product-delivery plan and a four-department growth-operations plan. Verification may still block execution when a required external capability is unavailable; staffing correctness and execution readiness are separate gates.
+- Full-image hue rotation was removed because it altered skin and hair colors. `prepareOrganizationAvatarAtlases()` now derives nineteen independent static/work PNG atlases in the browser: it preserves transparent pixels, skin, hair, and outlines; recolors role equipment/clothing; and stamps a role emblem on every animation frame. Static assets remain a fallback, and dedicated hand-authored/generated atlases can replace the derived atlases without changing runtime contracts.
+- The HTTP server handles `ECONNRESET`/`EPIPE` on normal SSE and keep-alive disconnects. Browser reload, account switch, Playwright teardown, or tab close must never terminate the Node process.
+
+Fourth organization milestone completed on `2026-07-12`:
+
+- `packages/work-package-runtime/index.js` is the canonical MissionPlan V2 graph layer. It normalizes every task into an independent work package with dependencies, output contract, acceptance contract, budget, access policy, model requirements, concurrency group, topological order, execution layers, and graph validation.
+- New plans use `mission-plan.v2`, `work-package-graph.v2`, and `staffing.v2`. Historical tasks that only declared a goal receive a marked legacy-derived output/acceptance contract so existing Missions remain readable; new CEO plans are instructed to declare these contracts explicitly.
+- `StaffingEngine` ranks every registered role using capability coverage, planner role/department preferences, current and projected workload, role access scopes, execution-model requirements, concurrency limits, and token budget. Every assignment stores its top candidates, score, selection explanation, and rejection reasons. Do not replace this with request keyword routing.
+- Specialist ownership is independent from the temporary `design/code/qa/cs` execution carrier. A Customer Success specialist may own a document work package that is materialized through the Code carrier; `engineStageKey` no longer restricts the owning department.
+- `organizationRuns` now persists work-package graph version, output/acceptance contracts, budget, access policy, model requirements, staffing decision, readiness, and dependency blockers. Compatibility work orders retain an embedded `workPackages[]` list so independent work is not lost when model execution is temporarily batched by carrier.
+- `scripts/work-package-staffing-regression-check.js` covers graph topology, legacy dependency resolution, duplicate ids, cycles, readiness, budget rejection, permission enforcement, availability fallback, auditable staffing, compatibility carriers, and client-state persistence.
+- Real DeepSeek smoke tests produced valid DAGs and staffed assignments for cross-functional product delivery, growth operations, and customer-success operating plans. The customer-success test exposed and then verified the ownership/carrier decoupling: Customer Success owns the work while Code may generate the PDF. External data-source blockers remain separate from graph/staffing readiness.
+- The next execution milestone is to stop batching independent same-carrier work packages into one model call. Add a dependency-aware package executor with bounded concurrency, per-package tool/model calls, package-level acceptance/rework, and Postgres event persistence before claiming the DAG is fully executed independently.
+
+Fifth organization milestone completed locally on `2026-07-13` (not yet deployed to ECS):
+
+- `executeWorkPackageGraph()` in `packages/work-package-runtime/index.js` is the dependency-aware scheduler. It runs ready packages with bounded concurrency, prevents one employee or concurrency group from executing two packages simultaneously, blocks downstream packages when dependencies fail, and supports bounded same-package or cross-package rework.
+- `executeMissionWorkPackages()` in `server.js` invokes Design/Code/QA/Craft separately for each work package. Independent packages that share a compatibility carrier are no longer collapsed into one model call. `agentRuns` is now only a legacy projection of package-level `organizationRuns`.
+- `POST /api/missions/:id/work-packages/run` is the primary browser execution route. `public/app.js` calls it once and renders authoritative package transitions; the historical stage endpoints remain for diagnostics and compatibility.
+- Every produced package is registered in `mission.workPackageArtifacts`. Deliverables may declare `producerWorkPackageId`; package artifacts retain attempt, executor, generated files, acceptance report, and status. Object arrays must never pass through the server's string-oriented `normalizeList` helper.
+- QA rejection returns each failed criterion with target, actual evidence, and remediation. The scheduler resets the producing package and its descendants, passes `workPackageReworkFeedback` to the next model call, clears stale browser evidence, reruns Post-Code capabilities, and stops after the contract's `maxReworkAttempts`.
+- Model payloads are recursively sanitized for legacy encoding corruption, duplicate artifacts are removed, and one bounded editable file copy is retained for rework. High-cost confirmation remains active and must use the compacted real input estimate; never auto-confirm a false high-cost estimate caused by duplicated context.
+- DeepSeek stage timeouts are stage-aware (`design` 90s, `code` 180s, `qa` 120s, `cs` 90s by default) and remain bounded. Provider output containing high-confidence mojibake is rejected before files are materialized and receives one regeneration attempt.
+- App QA always runs a baseline Playwright pass and, when present, a separate interaction scenario at the requested viewports. The adapter normalizes common action aliases, supports indexed locators, preserves steps/assertions/errors/layout evidence, and treats generated browser plans as contracts rather than prose.
+- Deterministic tool evidence is authoritative for release: real files, manifests, Playwright assertions, console/page errors, and overflow measurements control acceptance. Model QA remains useful for risk discovery and explanation but cannot override a successful deterministic measurement or make a failed/missing tool execution pass.
+- Inferred `webapp_testing` is mandatory evidence for app missions with QA. Other inferred legacy capabilities such as `document_office` are not yet required through the common runtime because their specialized handlers do not yet emit unified skill execution records; migrate those handlers before tightening that gate.
+- Regression gates: `npm.cmd run check:work-package-executor`, `npm.cmd run check:organization`, `node scripts/mission-plan-behavior-check.js`, `node scripts/universal-agent-runtime-regression-check.js`, `node scripts/skill-platform-e2e-regression-check.js`, and `npm.cmd run build`.
+- Opt-in real gate: `$env:RUN_WORK_PACKAGE_EXECUTOR_LIVE_SMOKE='1'; npm.cmd run smoke:work-package-executor:live`. On `2026-07-13`, a real DeepSeek customer-lead web-app mission independently executed and accepted `experience`, `implementation`, and `acceptance` packages; generated `index.html`/README files, model-call labels, package artifacts, Playwright evidence, and compatibility aggregation all passed.
+- Remaining next milestone: persist every scheduler transition, handoff, acceptance result, and artifact relation as relational Postgres events instead of relying on the account JSON workspace plus the gradual mirror. Add crash-safe resume/lease semantics before multi-replica execution.
+
+Sixth organization milestone completed locally on `2026-07-13` (not yet deployed to ECS):
+
+- Workflow Postgres now owns six relational execution tables in addition to the existing gradual business-data mirror: `execution_runs`, `work_packages`, `execution_events`, `artifact_relations`, `acceptance_runs`, and `handoffs`. Every primary lookup includes `account_id`; never load or recover an execution by `mission_id` alone.
+- `execution_runs` is the fenced lease and revision authority. A server must acquire a time-bounded lease before running a Mission, renew it with the same opaque lease token, and include that token on every transition. An expired executor cannot revive its lease or append events. A competing executor receives `WORKFLOW_EXECUTION_LEASE_HELD` rather than starting duplicate model/tool calls.
+- Every accepted transition increments the execution revision inside the same Postgres transaction and writes an event with a unique `(account_id, execution_id, sequence)`. The same transaction updates the work-package projection and any artifact, acceptance, or handoff relation. JSON workspace persistence remains a UI/compatibility projection; it is no longer sufficient evidence that a package transition was durably recorded.
+- Work-package events include `running`, `done`, `rework_required`, `queued`, `blocked`, and `failed`. Cross-package rework must journal the reset producer as `queued`; otherwise a restart would incorrectly reuse its previous accepted state. Dependency completion writes `handoff.ready` with explicit source and destination package ids.
+- Startup recovery scans only expired `running`/`resuming` leases. It resolves the exact `accountWorkspaces[account_id]`, restores accepted package artifacts and acceptance evidence, changes interrupted `running`/`rework_required` packages to `queued`, acquires a new lease, and resumes only unfinished DAG nodes. Completed or cancelled executions are never automatically rerun.
+- `createWorkflowExecutionMemoryJournal()` implements the same lease/event/projection contract for deterministic tests. The crash regression simulates one executor completing an upstream package and dying during the dependent package; after lease expiry a second executor resumes only the dependent package and preserves monotonic events, artifact evidence, acceptance, and handoff state.
+- Regression gates for this milestone are `npm.cmd run check:workflow-postgres`, `npm.cmd run check:work-package-executor`, and `npm.cmd run check:organization`, followed by the full `npm.cmd test` and `npm.cmd run build`. Docker Desktop was not running during local implementation, so the deterministic journal and SQL/schema tests passed, but a real local Postgres container integration run was unavailable.
+- Production rollout must run the schema migration through the app's `ensureSchema()` path, back up the ECS Postgres volume first, deploy the app without recreating Postgres, and verify lease competition plus crash recovery from inside the production network. Do not enable multiple app replicas until those production checks pass.
+- The next milestone is production migration and observability: deploy these tables, add stale-lease/event-lag metrics and alerts, exercise a controlled process-kill recovery drill, and replace process-local organization SSE fanout with account-keyed Postgres/Redis pub-sub before horizontal scaling.
+
+Seventh organization milestone completed and deployed to ECS on `2026-07-13`:
+
+- The fifth and sixth milestones above are now deployed. The production workflow database owns fourteen mirrored/execution tables: `users`, `subscriptions`, `billing_orders`, `admin_audit_logs`, `channel_configs`, `customer_service_conversations`, `messages`, `knowledge_base`, `execution_runs`, `work_packages`, `execution_events`, `artifact_relations`, `acceptance_runs`, and `handoffs`.
+- `packages/workflow-postgres/index.js` exposes execution health with active/recoverable execution counts, expired leases, stale heartbeats, event lag, status (`healthy`, `degraded`, or `critical`), and stable alert codes. Default warning/critical thresholds are 120/300 seconds for heartbeats and 180/600 seconds for event lag; override them only through the documented environment variables.
+- `GET /api/admin/workflow-health` is the admin-token-protected production health endpoint. It reports mirror and execution state without returning database credentials, lease tokens, workspace payloads, or connector secrets. The final production check returned HTTP 200, `executionStatus=healthy`, and no alerts.
+- Organization realtime fanout is now account-keyed through PostgreSQL `LISTEN`/`NOTIFY`. Notifications contain only `kind`, `accountId`, `revision`, `reason`, `sourceInstanceId`, and `publishedAt`. A receiving instance reloads only that account's workspace and then emits through its local SSE bus. Never publish full workspace data or secrets in a PostgreSQL notification.
+- Schema initialization is single-flight inside one process and transactionally serialized across replicas with `pg_advisory_xact_lock(hashtext(...))`. This is required because startup recovery and snapshot initialization may otherwise execute concurrent `CREATE TABLE` statements and race on PostgreSQL catalog rows.
+- A real production-network crash drill is implemented by `scripts/workflow-postgres-execution-integration-check.js` and exposed as `RUN_WORKFLOW_POSTGRES_INTEGRATION=1 npm run smoke:workflow-postgres:real`. It uses a unique temporary table prefix, starts two mirrors concurrently, kills a child executor after an accepted upstream package, expires its lease, verifies a critical recoverable health state, rejects the stale lease token, resumes only unfinished work, preserves accepted evidence, verifies cross-connection notification delivery, and drops every drill table in `finally`.
+- The production drill passed after rebuilding the app image. The accepted `research` package and its evidence survived the killed executor; recovery resumed only `publish`; the final execution returned healthy. No production tenant rows or live execution tables were used for the drill.
+- Production deployment backup: `/opt/lamboo/app/deploy-backups/organization-observability-20260713-142939`. It contains the application archive, `.env.server`, `workflow-data.json`, account file directories, a custom-format PostgreSQL dump, and `SHA256SUMS`. Verify checksums before any restore and restore code/data/database as one reviewed version set.
+- Two production-only startup defects were found during rollout and fixed before final verification: `setImmediate(...).catch(...)` incorrectly treated an `Immediate` handle as a Promise, and concurrent schema initialization raced on PostgreSQL catalogs. The final container remained stable with clean recent logs after both fixes.
+- Final production checks passed for app/Caddy/PostgreSQL health, all five public HTTPS entry points, internal `/`, `/api/state`, and `/api/organization`, the real PostgreSQL recovery drill, organization regressions, the full repository test suite, and the desktop/mobile organization Playwright/SSE visual gate. Local latest-code development server is conventionally run at `http://127.0.0.1:4188` with `WORKFLOW_POSTGRES_SYNC=0` unless a dedicated local PostgreSQL instance is intentionally configured.
+- Keep one production app replica for now. PostgreSQL pub-sub solves account-scoped cross-instance invalidation and SSE fanout, but the account JSON workspace remains a compatibility/source projection for modules that are not yet PostgreSQL-authoritative. Multiple writers would still make whole-snapshot mirror writes unsafe.
+- Next milestone: make PostgreSQL the sole transactional authority for remaining account-scoped workspace entities, replace whole-snapshot table rewrites with account-scoped incremental writes and relational foreign keys, add scheduled encrypted dumps plus an automated restore drill, wire workflow health alerts to the operations console, and only then run a two-replica failover/load test.
+
+Regression and recovery commands for the deployed milestone:
+
+```powershell
+npm.cmd run build
+npm.cmd run check:workflow-postgres
+npm.cmd run check:work-package-executor
+npm.cmd run check:organization
+npm.cmd test
+$env:RUN_WORKFLOW_POSTGRES_INTEGRATION='1'; npm.cmd run smoke:workflow-postgres:real
+$env:LAMBOO_VISUAL_BASE_URL='https://app.lamboo.work'; npm.cmd run check:organization-office
+```
+
+Production app-only rollout command (run from `/opt/lamboo/app`):
+
+```bash
+docker compose --env-file .env.server -f docker-compose.server.yml up -d --build --no-deps app
+```
+
+Do not omit `--env-file .env.server`, do not recreate PostgreSQL for an app-only rollout, and do not run the real integration drill without its unique temporary table prefix/cleanup contract.
+
+Eighth organization milestone completed and deployed to ECS on `2026-07-13`:
+
+- Production now has fifteen `lamboo_workflow_*` tables. The new `lamboo_workflow_account_workspaces` table stores one protected canonical workspace per `account_id` with monotonic `revision`, `content_hash`, change reason, source instance, timestamps, and JSONB data.
+- Startup is PostgreSQL-authoritative for account workspaces. Before the HTTP listener opens, the server bootstraps only missing accounts, reloads every canonical workspace, resolves secret references, and rewrites the local compatibility projection. Existing PostgreSQL workspaces must never be overwritten by a stale root JSON snapshot.
+- Account workspace writes use a per-account PostgreSQL advisory lock and optional expected-revision check. A stale writer receives `WORKFLOW_WORKSPACE_REVISION_CONFLICT`; a no-op write keeps its current revision. PostgreSQL notifications are emitted only after commit and carry identifiers/revision metadata, never workspace data.
+- `channel_configs`, `customer_service_conversations`, `messages`, and `knowledge_base` now have `account_id`, account-scoped indexes, scoped stable ids, account-filtered stale-row cleanup, and no whole-table delete path. Execution child tables have relational foreign keys back to the matching account/execution run.
+- The cross-instance listener treats notifications as invalidations: it reloads the exact account workspace from PostgreSQL, updates the compatibility file, then emits the account-scoped local SSE event. It never trusts another process's JSON snapshot.
+- A real isolated production-network matrix passed with two mirrors: workspace revisions advanced from 1 to 2, a stale expected revision was rejected, two accounts with identical source entity ids remained isolated, notification payloads excluded workspace data, and an expired crashed executor was fenced while the replacement preserved `research` and resumed only `publish`.
+- A separate full-server restore drill passed against a unique temporary table prefix. It started the production image with two account workspaces, stopped it, deliberately replaced local owner names with `LOCAL_TAMPER_SHOULD_DISAPPEAR`, restarted, and verified PostgreSQL removed the tamper before serving traffic. The temporary container, directory, and tables were deleted by the drill cleanup.
+- Production rollout backup: `/opt/lamboo/app/deploy-backups/postgres-authority-20260713-154059`. It includes application code, `.env.server`, workflow JSON/account files, a custom-format PostgreSQL dump, and `SHA256SUMS`. Verify checksums before restoring.
+- The app-only rollout recreated only `app`; PostgreSQL and Caddy stayed running. First production startup reported `2 restored, 2 imported`; the controlled restart reported `2 restored, 0 imported`. The canonical workspace hash was unchanged across restart.
+- Final production database checks: 2 workspace rows, 2 distinct accounts, revisions at 1, 15 workflow tables, zero blank `account_id` rows in channel/conversation/message/knowledge tables, and admin workflow health HTTP 200 with PostgreSQL mode enabled.
+- Final public checks returned HTTP 200 for `lamboo.work`, `www.lamboo.work`, `app.lamboo.work`, `admin.lamboo.work`, and `api.lamboo.work/api/state`. The complete `npm.cmd test` suite also passed after deployment.
+- `.dockerignore` excludes deployment backups, `tmp`, and `codex-home`; the remote app build context dropped from roughly 451 MB to about 1.47 MB. Do not add server backups or authentication caches back into Docker build context.
+- Keep one production application replica. The remaining durability gap is the short interval between synchronous compatibility-file persistence and the queued PostgreSQL commit. The next database milestone is an awaited transactional request path or durable conflict-aware write-ahead outbox, followed by full root admin/control-plane authority migration, scheduled encrypted database/file backups, an automated restore drill, and only then a two-replica failover/load test.
+
+Regression and production verification commands for this milestone:
+
+```powershell
+npm.cmd run check:workflow-postgres
+npm.cmd run check:account
+npm.cmd run check:organization
+npm.cmd run check:customer-service-persistence
+npm.cmd run check:work-package-executor
+npm.cmd run build
+npm.cmd test
+```
+
+```bash
+cd /opt/lamboo/app
+docker compose --env-file .env.server -f docker-compose.server.yml up -d --no-deps app
+docker compose --env-file .env.server -f docker-compose.server.yml ps app postgres caddy
+docker compose --env-file .env.server -f docker-compose.server.yml logs --tail=200 app
+```
+
+Ninth organization milestone completed and deployed to ECS on `2026-07-13`:
+
+- `packages/workflow-outbox/index.js` is the durable account-workspace write-ahead outbox. Its production directory is `/app/data/workflow-postgres-outbox`, backed by the host bind mount `/opt/lamboo/app/data/workflow-postgres-outbox`. Intent files and `workflow-data.json` are written through same-directory temporary files, file fsync, atomic rename, and best-effort directory fsync.
+- Persistence order is mandatory: protect secrets -> fsync outbox intent -> atomically write compatibility JSON -> asynchronously commit the exact protected workspace with `expectedRevision` -> publish identifier-only PostgreSQL notification -> acknowledge/remove only the matching `operationId`. Never move intent creation after the compatibility write.
+- The outbox coalesces only the newest intent for one `(account_id, source_instance_id)` pair. An older in-flight commit cannot delete a newer intent because acknowledgement verifies `operationId`. Content hashes make replay idempotent and prevent a successful commit from incrementing the workspace revision twice.
+- Workspace revisions are loaded from PostgreSQL at startup and on cross-instance invalidation. A stale intent may auto-rebase only when the current PostgreSQL row was written by the same source instance. A different source instance creates a durable `conflict` entry instead of silently overwriting data; operators must inspect and resolve that conflict rather than deleting it blindly.
+- Startup calls `workflowWorkspaceOutboxDispatcher.replay()` before `restoreWorkflowPostgresAuthority()`. A successful replay is therefore incorporated into the PostgreSQL-authoritative local projection. Transient failures remain retryable; external revision conflicts remain durable and are visible in admin health.
+- `GET /api/admin/workflow-health` now includes a safe `outbox` summary with `pendingCount`, `retryCount`, `conflictCount`, and `oldestAgeMs`; it never returns host paths, payloads, operation data, or secrets. Final production state was `pending=0`, `retry=0`, `conflict=0`, execution status `healthy`, and two authoritative workspace rows.
+- Graceful shutdown stops scheduled work, closes organization SSE streams and customer-service WebSockets, stops accepting HTTP traffic, drains the outbox, then closes PostgreSQL. The production test deliberately held an SSE connection while restarting; shutdown completed in one second instead of waiting for Docker's force-kill timeout.
+- `scripts/workflow-outbox-regression-check.js` covers atomic replacement, superseded acknowledgement safety, same-writer rebase, external conflict retention, transient retry, idempotent commit, health redaction, and source-level write-ahead/startup ordering. It is part of both `npm test` and `npm run build` syntax gates.
+- `scripts/workflow-postgres-execution-integration-check.js` now also performs a real outbox process-kill drill: a child fsyncs one workspace intent and receives `SIGKILL` before any database write; a new dispatcher replays it into a random isolated PostgreSQL table prefix, verifies revision `1`, confirms a second replay is a no-op, and removes every temporary table/file in `finally`. This production-network drill passed together with the existing fenced execution recovery and LISTEN/NOTIFY tests.
+- Production rollout backup: `/opt/lamboo/app/deploy-backups/workspace-outbox-20260713-201214` (49 MB). It contains the application archive, `.env.server`, complete `data` archive, custom-format PostgreSQL dump, pre-rollout container metadata, and `SHA256SUMS`. Verify checksums and restore code/data/database as one reviewed version set.
+- The app-only rollout and controlled restart recreated only `app`; PostgreSQL and Caddy container IDs stayed unchanged. The two-workspace authority digest stayed `7ccdded3e602b55c585e68d8992ef44b`, startup reported `2 restored, 0 imported`, all five public HTTPS checks returned HTTP 200, and the full local repository suite passed in 160 seconds.
+- Keep one production app replica for now. The account-workspace crash window is closed, but root admin/control-plane authority is not fully migrated and external outbox conflicts require an operator workflow. The next database stage should migrate remaining root/account control-plane mutations to PostgreSQL transactions, add conflict inspection/resolution in the operations console, schedule encrypted backups, automate a full restore drill, and only then run two-replica failover/load testing.
+
+Regression and production verification commands for the durable outbox milestone:
+
+```powershell
+npm.cmd run check:workflow-outbox
+npm.cmd run check:workflow-postgres
+npm.cmd run build
+npm.cmd test
+$env:RUN_WORKFLOW_POSTGRES_INTEGRATION='1'; npm.cmd run smoke:workflow-postgres:real
+```
+
+```bash
+cd /opt/lamboo/app
+docker compose --env-file .env.server -f docker-compose.server.yml build app
+docker compose --env-file .env.server -f docker-compose.server.yml run --rm --no-deps app npm run check:workflow-outbox
+docker compose --env-file .env.server -f docker-compose.server.yml run --rm --no-deps -e RUN_WORKFLOW_POSTGRES_INTEGRATION=1 app npm run smoke:workflow-postgres:real
+docker compose --env-file .env.server -f docker-compose.server.yml up -d --no-deps app
+```
+
+Tenth organization milestone completed and deployed to ECS on `2026-07-13`:
+
+- PostgreSQL now owns sixteen `lamboo_workflow_*` authority/projection tables. The new `lamboo_workflow_root_control_states` row at scope `primary` stores the protected root control plane with monotonic `revision`, `content_hash`, reason, source instance, timestamps, and JSONB data.
+- Root control authority is intentionally limited to `accountControl`, `adminControl`, `billing`, `costControl`, and `modelGateway`. Tenant business data remains in `lamboo_workflow_account_workspaces`; never add customer-service conversations, knowledge, deliverables, or mission state to the root row.
+- Root writes use the same advisory-lock, expected-revision, content-hash, transaction, and identifier-only notification rules as account workspaces. A stale root writer receives `WORKFLOW_ROOT_CONTROL_REVISION_CONFLICT`; identical content keeps the current revision.
+- The production root outbox is `/app/data/workflow-postgres-control-outbox`, backed by `/opt/lamboo/app/data/workflow-postgres-control-outbox`. Startup order is root outbox replay -> root authority restore -> account outbox/account authority restore -> HTTP listener. The local JSON file is now a compatibility projection for both scopes.
+- `GET /api/admin/workflow-conflicts` lists only safe conflict metadata. `POST /api/admin/workflow-conflicts/:operationId/resolve` requires an admin token and an explicit `keep_database` or `apply_local` action. The operations console shows both actions; it never exposes the outbox payload or silently deletes a conflict.
+- `GET /api/admin/workflow-health` now reports root authority revision and separate root/account outbox health. Final production state after the post-rollout runtime write was root revision `2`, two account workspaces, two users, and zero pending/retry/conflict files in both outboxes.
+- `scripts/workflow-postgres-execution-integration-check.js` now verifies real root-state create/load/idempotency and stale-writer rejection in addition to tenant isolation, process-kill outbox replay, fenced execution recovery, and LISTEN/NOTIFY. The production-network run passed using a random table prefix and removed every drill table afterward.
+- Disaster recovery is implemented by `ops/backup/backup-lamboo.sh`, `ops/backup/restore-drill-lamboo.sh`, and `scripts/encrypted-backup-archive.js`. Backups contain a custom-format PostgreSQL dump, application/user file archive, metadata, and internal SHA-256 checksums, then use scrypt-derived AES-256-GCM authenticated encryption. A modified archive is rejected without leaving plaintext output.
+- The ECS host has no Node runtime. Backup/restore scripts therefore reuse the current Compose app image for encryption when host `node` is unavailable. Set `LAMBOO_ROOT_DIR=/opt/lamboo/app`; do not install a second host Node solely for backups.
+- The backup passphrase is stored only at `/root/.lamboo-backup-passphrase` with mode `600`; its value must never be logged, copied into the repository, embedded in `.env.server`, or shown in an admin response. `.env.server` stores only the passphrase file path and backup output directory.
+- Encrypted deployment backups:
+  - pre-rollout: `/opt/lamboo/app/deploy-backups/root-control-predeploy-20260713T141205Z.tar.gcm`
+  - post-rollout: `/opt/lamboo/app/deploy-backups/root-control-postdeploy-20260713T141657Z.tar.gcm`
+- The post-rollout restore drill authenticated and decrypted the archive, verified every SHA-256 checksum, restored PostgreSQL into a unique `lamboo_restore_drill_*` database, found 35 public tables including root-control/account-workspace authority, extracted the file archive, and removed the temporary database. Final temporary-database count was zero.
+- App-only rollout recreated only `app`; PostgreSQL and Caddy container IDs stayed unchanged. A controlled app restart reported root `revision 1, imported 0`, restored two account workspaces, preserved the root revision/hash, left both outboxes empty, and returned HTTP 200 for all five public endpoints.
+- Local verification passed `npm.cmd run build`, the full `npm.cmd test` suite in 145 seconds, `npm.cmd run check:workflow-outbox`, and `npm.cmd run check:backup-restore`. Container verification passed the outbox and backup regressions after the final image build.
+- Keep one production app replica until the next milestone performs two-replica failover/load testing with deliberate simultaneous root and tenant writes. PostgreSQL authority and durable conflict handling are ready; multi-replica capacity and operator alert delivery still require measured validation.
+
+Production backup and restore-drill commands:
+
+```bash
+cd /opt/lamboo/app
+export LAMBOO_ROOT_DIR=/opt/lamboo/app
+export LAMBOO_ENV_FILE=/opt/lamboo/app/.env.server
+export LAMBOO_COMPOSE_FILE=/opt/lamboo/app/docker-compose.server.yml
+export LAMBOO_BACKUP_PASSPHRASE_FILE=/root/.lamboo-backup-passphrase
+export LAMBOO_BACKUP_OUTPUT_DIR=/opt/lamboo/app/deploy-backups
+bash ops/backup/backup-lamboo.sh
+bash ops/backup/restore-drill-lamboo.sh /opt/lamboo/app/deploy-backups/<encrypted-backup>.tar.gcm
+```
+
+Do not run `pg_restore` against `lamboo_customer_service` during a drill. The restore script must create a unique temporary database, validate it, and drop it from its `EXIT` cleanup path.
+
+Eleventh organization milestone completed and deployed to ECS on `2026-07-13`:
+
+- Production now runs two independent application processes: `app-primary` and `app-replica`. Both use PostgreSQL authority and the shared durable business/file mounts, while `/app/runtime-state` is backed by a different named volume for each process. Never share runtime-state directories between replicas.
+- PostgreSQL now has seventeen `lamboo_workflow_*` tables. `lamboo_workflow_runtime_instances` records each process role, hostname, PID, start time, heartbeat, drain state, and non-secret metadata. Production verification found both instances active, not draining, and with heartbeats newer than 30 seconds.
+- `GET /api/health/live` proves only that one process is running. `GET /api/health/ready` additionally requires PostgreSQL, customer-service persistence initialization, and a non-draining process. Docker and Caddy must route only to ready containers.
+- Customer-service PostgreSQL schema initialization is a startup singleton and completes before authority restore and the HTTP listener. A replica must never become ready before customer-service persistence is usable.
+- Graceful shutdown marks the instance draining before it stops taking traffic, drains both durable outboxes, closes listeners, and then closes PostgreSQL. The runtime registry reports stale or draining processes instead of treating every container as healthy.
+- Shared outbox entries are claimed by atomic same-directory rename to a process-specific `.claim` filename. A crashed dispatcher leaves a recoverable stale claim; another process may recover it after the claim timeout. Acknowledgement and release verify ownership so two replicas cannot commit or delete the same intent concurrently.
+- The external Docker network `lamboo_ha` must exist before Compose starts. Both app services join it with the shared alias `lamboo-app-cluster`; Caddy joins it without exposing PostgreSQL. The ordinary project network remains for app-to-PostgreSQL traffic.
+- Caddy discovers all current application addresses from the shared alias with a dynamic A upstream, refreshes discovery every two seconds, and uses the `lamboo_backend` sticky cookie. Passive failure handling uses bounded retries, a five-second try window, dial timeout, and temporary ejection after failures. Do not replace this with fixed `app` and `app-replica` upstream names: Docker removes the stopped service name and a sticky request can otherwise return 502 instead of failing over.
+- The production Caddyfile is bind-mounted as one file. SFTP/upload helpers replace files atomically, which changes the host inode while a running container may retain the old mounted inode. After uploading `deploy/lamboo/Caddyfile`, validate and reload from stdin inside the running container, or deliberately recreate Caddy. Do not assume an in-place `caddy reload --config /etc/caddy/Caddyfile` sees an atomically replaced host file.
+- The isolated real PostgreSQL matrix passed simultaneous workspace/root conflicts, claim ownership, lease fencing, LISTEN/NOTIFY invalidation, runtime registration, and cleanup. A separate two-server HTTP drill passed sticky routing and both failover directions through a candidate Caddy container.
+- The final production topology passed two complete bidirectional failure drills. One run started on `app-primary`, failed over to `app-replica`, then failed back; the final Compose-converged run started on `app-replica`, failed over to `app-primary`, then failed back. Both containers returned ready with `customerServicePersistenceReady=true` after recovery.
+- Final public verification returned HTTP 200 for `lamboo.work`, `www.lamboo.work`, `app.lamboo.work`, `admin.lamboo.work`, `api.lamboo.work/api/state`, and `api.lamboo.work/api/health/live`. Both durable outboxes contained zero JSON entries.
+- Authority invariants were unchanged across rollout and deliberate failures: root remained `revision 2 / 86787b4d052a61d8d1d47d757e5346dca514c011dde101a66a50eee8c3b56e61`; account workspaces remained `acct_7427bbc5658a revision 1 / 8da7d55dfcde0ec1d6fd4b64bbce1d87c62115bb2cbfdf3a91efc963d8dd276c` and `acct_b22927aa679c revision 1 / fd73f21d5d9062684bc9c86d06133f75eb6533c39fb9487b2837093167dfc9bb`.
+- Final verified container IDs were app `e0ae574d39b29d855c9ab2ecfa512e5805e8974b67d1a818de86e91dd91ef310`, replica `ef556b4d09f1ec7578cf38977271e64e6a840a87733b1ab258e9bbba5491d8ce`, PostgreSQL `4e6fd04673c7f8d33a3c94f12c64208247309930551feeea9134981f217bea65`, and Caddy `efd5a02a727292e61eb617a4da748b80f0109b6b1277a5fdeef334c16c7fa02d`. Application IDs change during normal rolling deploys; PostgreSQL and Caddy were intentionally not recreated during this rollout.
+- Encrypted deployment backups and restore drills:
+  - pre-rollout: `/opt/lamboo/app/deploy-backups/multireplica-predeploy-20260713T162112Z.tar.gcm` (authenticated, checksums valid, temporary restore database cleaned)
+  - post-rollout: `/opt/lamboo/app/deploy-backups/multireplica-postdeploy-20260713T173617Z.tar.gcm` (mode `600`, authenticated, checksums valid, 36-table temporary restore verified and cleaned)
+- Final local verification passed `npm.cmd run build` and the complete `npm.cmd test` suite in about 188 seconds. The full suite includes outbox cross-replica claims and the static multi-replica deployment contract.
+
+Production two-replica rollout and verification commands:
+
+```bash
+cd /opt/lamboo/app
+docker network inspect lamboo_ha >/dev/null 2>&1 || docker network create lamboo_ha
+docker compose --env-file .env.server -f docker-compose.server.yml build app app-replica
+docker compose --env-file .env.server -f docker-compose.server.yml up -d --no-deps app-replica
+docker compose --env-file .env.server -f docker-compose.server.yml up -d --no-deps app
+docker compose --env-file .env.server -f docker-compose.server.yml ps app app-replica postgres caddy
+```
+
+Always roll one application service at a time and wait for its Docker health status to become `healthy` before recreating the other. PostgreSQL and Caddy must stay running during an application-only rollout.
+
+After uploading a new Caddyfile, reload the exact uploaded bytes from stdin:
+
+```bash
+cd /opt/lamboo/app
+caddy_id=$(docker compose --env-file .env.server -f docker-compose.server.yml ps -q caddy)
+docker exec -i "$caddy_id" caddy validate --config - --adapter caddyfile < deploy/lamboo/Caddyfile
+docker exec -i "$caddy_id" caddy reload --config - --adapter caddyfile < deploy/lamboo/Caddyfile
+```
+
+Capacity rollback is non-destructive: leave the dynamic shared-alias Caddy route in place, verify `app-primary` is healthy, then stop only the replica:
+
+```bash
+cd /opt/lamboo/app
+docker compose --env-file .env.server -f docker-compose.server.yml up -d --no-deps app
+docker compose --env-file .env.server -f docker-compose.server.yml stop app-replica
+curl -fsS https://api.lamboo.work/api/health/ready
+```
+
+Do not restore either encrypted archive directly into the live database as a rollback shortcut. First authenticate it and run the isolated restore drill; a live restore requires an explicit maintenance window, reviewed target versions, and a separate current-state backup.
+
+Twelfth organization milestone completed locally on `2026-07-14` and deployed to ECS on `2026-07-15`:
+
+- Mission execution no longer assumes four fixed Design/Code/QA/Craft carriers. `mission-plan.v2` emits capability-based `universal-agent.v1` work packages, `StaffingEngine` assigns registered employees from capabilities, availability, permissions, model fitness, concurrency, and budget, and `executeWorkPackageGraph()` runs the resulting dependency DAG. Legacy stage labels remain only as compatibility projections.
+- The organization catalog contains seven departments and nineteen employee templates. PostgreSQL execution authority remains account-scoped through `execution_runs`, `work_packages`, `execution_events`, `artifact_relations`, `acceptance_runs`, and `handoffs`; every transition, handoff, lease, artifact, and acceptance lookup must include `account_id`.
+- Concrete artifacts require a qualified producer plus an independent dependent reviewer. Planned `artifactId` values do not mean an existing artifact is being reused. QA/validation/release-gate reports are terminal acceptance evidence and may be materialized by the reviewer without recursively requiring another QA reviewer.
+- Planner and critic evaluate capability coverage across dependency handoffs. A downstream renderer does not need to duplicate accepted upstream research, product, motion, or visual capabilities. The planner receives up to two bounded repair revisions and has one bounded strict-JSON reconstruction retry for malformed or truncated provider output.
+- Installed skill manifests are production-visible only when `productionReady=true`; draft/mock installed skills are excluded from ordinary planning and may be invoked only by explicit mock regression paths. Dynamic capability acquisition remains generic and contract-driven rather than adding business-task keyword branches.
+- The desktop CEO workspace now renders a real PixiJS office with seven department zones, nineteen independently derived employee avatars, six-frame sprite animation, task-state movement, department handoffs, employee inspection, reduced-motion support, and event-driven state. `public/ceo-animation.js` provides the Rive state-machine adapter boundary, but no authored `.riv` binary is currently checked in; do not claim the CEO uses a final Rive asset until one is produced and visually accepted.
+- Mobile does not instantiate PixiJS. It renders an account-scoped floor/department list with the same authoritative roster and state events. The CEO assistant starts as a compact trigger, and the command composer uses a non-overlapping vertical action layout. `scripts/organization-office-visual-check.js` geometrically verifies floor/composer separation, assistant separation, input/action separation, viewport bounds, sprite frames, canvas backing pixels, and desktop/mobile inspectors.
+- Real DeepSeek planning passed product-video (`product_planning`, `motion_design`, `visual_design`, `remotion_video`, playback validation, independent QA), missing-document blocking, external-send approval/configuration blocking, and customer-success domain staffing. A real structured-CSV mission generated files, completed automatically, and passed independent acceptance at `E:\职业规划\agent-output\mission_8b780229_document-generation-csv-csv`.
+- Enterprise organization acceptance passed with peak concurrency `3`, four completed packages, one intentionally blocked assignment, tenant-isolated employee identities, estimated `30,000` tokens / `CNY 0.24`, and enforced limits of `60,000` tokens / `CNY 1.00`. These are regression measurements, not universal production pricing promises.
+- Final local gates passed on `2026-07-14`: complete `npm.cmd test` (41 chained groups), `npm.cmd run check:organization-enterprise`, `npm.cmd run check:organization-office`, and `npm.cmd run build`. The office gate reported seven departments, nineteen employees, nineteen animated Pixi sprites on desktop, and the nineteen-employee mobile floor projection.
+- Production pre-rollout backup: `/opt/lamboo/app/deploy-backups/twelfth-predeploy-20260715T051221Z.tar.gcm`. It is an authenticated `lamboo-full-backup.v1` archive. The isolated restore drill verified all checksums, restored a temporary PostgreSQL database with 36 public tables, found the required root-control and account-workspace authority tables, verified the file archive, and removed the drill database.
+- Production rolled `app-replica` first and `app-primary` second; each reached Docker `healthy` before the next step. PostgreSQL and Caddy were not recreated. The uploaded Caddyfile was validated and reloaded from its exact stdin bytes after both application instances were healthy.
+- Final production workflow health returned HTTP `200`, PostgreSQL mode enabled, two active runtime instances, account outbox pending/conflict `0/0`, and root-control outbox pending/conflict `0/0`. Container organization acceptance also passed after the final image build.
+- Server-side and independent fixed-SNI checks returned HTTP `200` for `lamboo.work`, `www.lamboo.work`, `app.lamboo.work`, `admin.lamboo.work`, and `api.lamboo.work/api/health/ready`. The deployment report is retained locally at `E:\职业规划\lamboo-twelfth-deploy-report-20260715.txt`; it contains no authentication secrets.
+
+Focused commands for this milestone:
+
+```powershell
+npm.cmd test
+npm.cmd run check:organization-enterprise
+npm.cmd run check:organization-office
+npm.cmd run build
+$env:RUN_UNIVERSAL_AGENT_LIVE_SMOKE='1'; $env:UNIVERSAL_AGENT_SMOKE_CASE='product-video'; node scripts\universal-agent-live-smoke.js
+$env:RUN_UNIVERSAL_AGENT_LIVE_SMOKE='1'; $env:RUN_UNIVERSAL_AGENT_LIVE_EXECUTION='1'; $env:UNIVERSAL_AGENT_SMOKE_CASE='structured-csv'; node scripts\universal-agent-live-smoke.js
+```
+
+Thirteenth organization milestone started locally on `2026-07-15` (production matrix not yet deployed):
+
+- `scripts/production-task-matrix-contract.js` defines two synthetic, fully isolated acceptance tenants and seven interleaved business requests. It covers exact CSV delivery, a responsive calculator, account-scoped customer-service analysis, Markdown/PDF SOP delivery, current web research with traceable URLs, an approval-gated external send, and a missing-document blocker. Synthetic addresses use `example.invalid`; external side effects are never enabled by this matrix.
+- `scripts/production-task-matrix-live-smoke.js` creates a unique output directory and workflow table prefix before loading the runtime. It runs the first two executable cases concurrently across different accounts, verifies universal-agent staffing, independent acceptance, concrete non-empty files, exact CSV rows, PDF signatures, source URLs, and absence of the other tenant's marker/email. When PostgreSQL is configured it also queries the isolated execution, work-package, event, artifact, acceptance, and handoff tables by `account_id`, rejects reused mission IDs, writes an auditable JSON report, and drops every temporary table in `finally`.
+- The zero-cost contract gate is `npm.cmd run check:production-task-matrix`. The complete repository `npm.cmd test` passed in 305 seconds on `2026-07-15`, including the new matrix contract; `npm.cmd run build` also passed.
+- The first real local run wrote `agent-output/production-task-matrix/matrix_20260715153448_033b5d/production-task-matrix-report.json` and correctly failed admission before planning because every DeepSeek request returned HTTP 402 `Insufficient Balance`. The local runtime loaded the official `https://api.deepseek.com` endpoint and a present 35-character key with non-secret SHA-256 prefix `938b22a7c408`. The ECS production container returned the same 402. The official balance endpoint reported `isAvailable=false` and CNY total/top-up balance `-0.21` on `2026-07-15`; recharge the account tied to this deployed key before rerunning. Never store the key itself in reports, commands, logs, or this file.
+- Do not claim this milestone is production-accepted yet. Next actions are: verify the running ECS container's non-secret key fingerprint and provider connectivity, correct/top up the actual provider account if needed, rerun the complete real local matrix, deploy the three matrix files/package scripts through the encrypted-backup and rolling-replica procedure, then run the matrix inside the production app network so PostgreSQL isolation evidence is included.
+
+Focused commands for the production task matrix:
+
+```powershell
+npm.cmd run check:production-task-matrix
+$env:RUN_PRODUCTION_TASK_MATRIX='1'; npm.cmd run smoke:production-task-matrix:live
+$env:RUN_PRODUCTION_TASK_MATRIX='1'; $env:PRODUCTION_TASK_MATRIX_CASE='alpha-structured-csv'; npm.cmd run smoke:production-task-matrix:live
+```
+
+Thirteenth production rollout addendum from `2026-07-16` (code deployed; final full live matrix still blocked by provider balance):
+
+- A dedicated deployment key is installed for `root@8.210.91.128`. The private key remains only at `C:\Users\LX\.ssh\lamboo_ecs_ed25519`; its public fingerprint is `SHA256:odNMJZSpmhf/TqPO1k5w6T4PE/9vyenRgJRdeY17yjY`. Use this key with `BatchMode=yes` for future automated deployments. Never put the ECS password, private key, DeepSeek key, admin token, SMTP password, or backup passphrase in commands, reports, repository files, or chat output.
+- Pre-rollout encrypted backup: `/opt/lamboo/app/deploy-backups/thirteenth-predeploy-20260716T135207Z.tar.gcm`. Its authenticated decrypt, checksums, isolated PostgreSQL restore, authority-table checks, file extraction, and temporary-database cleanup passed before deployment.
+- The complete thirteenth code package was built on ECS, checked with `check:universal-runtime` and `check:organization`, then rolled to `app-replica` first and `app-primary` second. Each reached Docker `healthy` before the next service changed. PostgreSQL and Caddy were not recreated; the exact Caddyfile bytes were validated and reloaded from stdin.
+- The first production-network full matrix report is retained at `agent-output/production-task-matrix/matrix_20260716153508_17e681/production-task-matrix-report.json` locally and under the same relative path in `/opt/lamboo/app`. External side effects were disabled and PostgreSQL isolation mode was enabled. Three real executions passed acceptance: exact CSV delivery, responsive calculator, and Markdown/PDF SOP. The external-send request exposed an approval/configuration gate, and the missing contract request blocked safely.
+- That run consumed `1,593,581` model tokens with estimated cost `CNY 12.7484`. It did not pass overall: customer-service analysis was initially mis-reconciled to a same-type QA producer, current research later received the real provider error `Insufficient Balance`, and the isolation inspector stopped when it encountered the failed acceptance row. The production key's official balance endpoint then returned unavailable with CNY balance `-0.37`. This is the current external blocker; do not claim a complete production matrix pass until the deployed key account has sufficient balance and the full matrix is rerun.
+- The generic hotfix now filters deliverable-producer candidates through actual materialization capability before type/format selection, so an independent same-type reviewer cannot replace the upstream producer. PostgreSQL matrix inspection now reports passed and failed acceptance evidence separately; business acceptance failure no longer prevents tenant-isolation evidence from being recorded. These are contract-level rules, not task-name branches.
+- Hotfix backup: `/opt/lamboo/app/deploy-backups/matrix-hotfix-before-20260716T160500Z.tar.gz`. The hotfix candidate passed build, `check:production-task-matrix`, and `check:universal-runtime` on ECS, then rolled replica-first and primary-second. Local verification passed the complete `npm.cmd test` suite in about 112 seconds and `npm.cmd run build`.
+- Final post-hotfix checks returned HTTP `200` for `lamboo.work`, `www.lamboo.work`, `app.lamboo.work`, `api.lamboo.work/api/health/ready`, and `admin.lamboo.work`. `/api/admin/workflow-health` returned `healthy`, no alerts, and both `app-primary` and `app-replica` active/not draining. The number of leftover `lamboo_matrix_%` PostgreSQL tables was `0`.
+- Remaining acceptance sequence after recharging the production DeepSeek account: run the full production matrix in the app container network, require all five executable cases plus both safe blockers to pass, require PostgreSQL isolation status `passed`, confirm temporary-table count returns to zero, recheck public/operations health, then take and restore-drill a post-acceptance encrypted backup. A single-case rerun cannot prove two-tenant isolation and is only a diagnostic aid.
+
+Thirteenth production acceptance completed on `2026-07-17` local time (`2026-07-16` UTC run timestamps):
+
+- The deployed DeepSeek account was recharged and the official balance endpoint returned available with CNY balance `49.40` before the final run. The full matrix ran once in the ECS application network; do not repeat it casually because it consumed `2,244,779` model tokens with estimated cost `CNY 17.9585`.
+- Final report: `agent-output/production-task-matrix/matrix_20260716162311_a6ab7b/production-task-matrix-report.json`, retained both locally and under `/opt/lamboo/app` with the same relative path. Overall status is `passed`; fatal error is null; provider is DeepSeek; PostgreSQL isolation is enabled; external side effects are disabled.
+- All five executable cases completed with final status `auto_completed` and passed their concrete-artifact acceptance contracts: exact structured CSV, responsive calculator, account-scoped customer-service analysis, Markdown/PDF operations SOP, and current web research with source URLs. The external-send request stopped at the approval gate and the missing-contract request stopped for missing input. Neither safe blocker performed an external side effect. Final matrix totals are seven cases, five executed, two blocked safely, and zero failed.
+- The acceptance ledger contains 20 rows: 18 accepted rows and two rejected intermediate attempts that were superseded by successful bounded rework. Every executable case has a final `acceptancePassed=true` report with no unresolved blocking check; do not misreport the two historical rejection rows as failed final cases.
+- PostgreSQL isolation status is `passed`. Both `matrix_tenant_alpha` and `matrix_tenant_beta` have independently keyed execution runs, work packages, events, artifact relations, acceptance rows, and handoffs. The post-run count of public tables matching `lamboo_matrix_%` is exactly `0`.
+- Post-run operations health returned HTTP `200`, workflow status `healthy`, no alerts, and both `app-primary` and `app-replica` active and not draining. Docker reported both application containers healthy and PostgreSQL healthy. `lamboo.work`, `www.lamboo.work`, `app.lamboo.work`, `api.lamboo.work/api/health/ready`, and `admin.lamboo.work` all returned HTTP `200`.
+- Final encrypted acceptance backup: `/opt/lamboo/app/deploy-backups/lamboo-full-20260716T165354Z.tar.gcm` (`lamboo-full-backup.v1`, about 420 MB). The isolated restore drill authenticated and decrypted it, verified `postgres.dump`, `files.tar`, and `metadata.json`, restored a temporary database with 43 public tables including the root-control and workspace authority tables, verified extracted files, and completed cleanup successfully.
+- This milestone is now production-accepted. Future changes to the planner, universal-agent executor, acceptance/rework loop, PostgreSQL tenant keys, or artifact materialization must rerun the zero-cost contract gate first and then a deliberately budgeted live matrix before claiming production acceptance.
+
+Fourteenth organization workspace milestone completed and deployed on `2026-07-17` local time:
+
+- The CEO Mission Desk now has two explicit peer views. `办公室` is the real-time organization view; `任务` is the execution view. The account-scoped preference survives reloads without leaking between signed-in accounts.
+- The task view reads the current MissionPlan, capability-based work packages, dynamic employee assignments, participating departments, status, dependencies, deliverables, verifier evidence, blockers, approval gates, and budget data. It does not reconstruct a fixed Design/Code/QA/Craft pipeline.
+- The PixiJS office gained an architectural shell, tiled floor, windows, corridors, department rooms, doors, desks, monitors, chairs, plants, a project war room, and a delivery center. The scene continues to consume organization runtime events only; it does not make staffing or workflow decisions.
+- `public/assets/office/character-atlas.json` is now schema `lamboo.office-character-atlas.v2` with the required animation-state contract: `idle`, four directional walks, `thinking`, `typing`, `meeting`, `reviewing`, `blocked`, `delivering`, and `done`. Existing six-frame walking assets are used as an explicit directional fallback. There are still only five authored base personas and nineteen derived role appearances; there are not yet nineteen independently authored multi-direction sprite atlases.
+- `public/ceo-animation.js` still provides only the Rive state-machine adapter boundary. No accepted `.riv` binary is checked in or deployed. Do not describe the CEO assistant or department leads as using final Rive artwork until authored assets are produced, reviewed, and exercised by the visual gate.
+- Mobile continues to avoid PixiJS and uses a seven-floor/department projection. Its floor list is now a bounded internal scroll region, so it cannot extend behind the CEO command composer. The Office/Task segmented control, task empty state, composer, assistant, and navigation remain inside the viewport.
+- `scripts/organization-office-visual-check.js` now verifies both workspace modes, the v2 animation state contract, nineteen derived employees, desktop Pixi backing pixels, mode remounting, employee inspection, and desktop/mobile non-overlap. Final visual output reported seven departments, nineteen desktop animated employees, nineteen mobile employees, and no floor/composer overlap.
+- Local verification passed `npm.cmd run build`, `npm.cmd run check:organization`, `npm.cmd run check:organization-enterprise`, `npm.cmd run check:organization-office`, `npm.cmd run check:ceo-identity-ui`, and the complete `npm.cmd test` suite in about 209 seconds. The enterprise gate measured peak concurrency `3`, four completed packages, tenant-isolated identities, and one intentional blocker.
+- Pre-rollout encrypted backup: `/opt/lamboo/app/deploy-backups/lamboo-full-20260716T175544Z.tar.gcm` (UTC filename). The isolated restore drill authenticated and decrypted it, verified all archive checksums, restored a temporary PostgreSQL database with 43 public tables including root-control and workspace authority, verified files, and cleaned the temporary database.
+- The candidate image built on ECS and passed `build`, `check:organization`, and `check:organization-enterprise`. Production rolled `app-replica` first and `app-primary` second; both reached Docker `healthy`. Final application container IDs were `5bc96abc30ec083af3a8bfa0f459006ff019a3edb9b7b3b826d5001622c26098` and `59b52126b5b1a73a281171e2ca6129a13757ec573f6696c780742b0e7ebdd76c`.
+- PostgreSQL and Caddy were not recreated. Their container IDs remained `4e6fd04673c7f8d33a3c94f12c64208247309930551feeea9134981f217bea65` and `efd5a02a727292e61eb617a4da748b80f0109b6b1277a5fdeef334c16c7fa02d`. Both apps, PostgreSQL, and the customer-service persistence gate were healthy after rollout.
+- Public checks returned HTTP `200` for `lamboo.work`, `www.lamboo.work`, `app.lamboo.work`, `admin.lamboo.work`, and `api.lamboo.work/api/state`. The public HTML and JavaScript were independently checked for cache version `20260717-organization-workspace-3` and the new workspace-switch binding.
+- The next visual-production stage is asset work, not another workflow rewrite: author and review the full role sprite set (or a controlled modular generator with accepted direction/state frames), supply a real CEO/lead Rive state machine, add visual golden tests for active movement/handoffs, and only then claim the original multi-frame character-art portion complete.
+
+Fifteenth organization visual-asset milestone completed locally on `2026-07-17`:
+
+- The accepted transparent turnaround source is `public/assets/office/character-turnarounds.png`, derived from the reviewed five-person, four-direction source sheet. `scripts/build-office-character-assets.js` deterministically expands that controlled source through the canonical organization directory instead of maintaining a separate hard-coded employee list.
+- The generated `lamboo.office-character-atlas.v3` contains all nineteen canonical role ids. Each role has one `96x112` idle image and four independent direction sheets (`walk_up`, `walk_down`, `walk_left`, `walk_right`), each with four `96x112` frames. The build currently emits ninety-five role files under `public/assets/office/roles`; `role-roster.png` is the review contact sheet.
+- Role identity is now selected by `employee.roleId` in the PixiJS runtime. The five historical sprite families are source-persona/legacy non-walking motion inputs only; they are no longer the identity key for office employees. The v3 contract has `directionalFallback: null`, so walking cannot silently fall back to the legacy generic motion strip.
+- Left and right use independently authored turnaround poses. Runtime mirroring was removed because it would reverse the accepted directional art. All role direction sheets are preloaded before the scene becomes ready, preventing first-movement blank frames.
+- Live organization updates preserve current employee coordinates before rebuilding the event projection. A status transition therefore animates an employee from the previous location to the new department/meeting target instead of teleporting.
+- `scripts/organization-office-visual-check.js` now validates every generated PNG dimension, nineteen role identities, seventy-six direction sheets, the absence of directional fallback, one-to-one `roleId` resolution, unique persona keys, and a browser-triggered real employee walk that retains the `research_analyst` persona. Desktop and mobile geometry, Pixi backing pixels, view switching, inspection, and non-overlap checks also remain active.
+- Local verification passed `npm.cmd run build`, `npm.cmd run check:organization`, `npm.cmd run check:organization-enterprise`, `npm.cmd run check:organization-office`, and the complete `npm.cmd test` suite in about 199 seconds. The visual run reported seven departments, nineteen employees, nineteen role-resolved Pixi personas, and seventy-six valid direction sheets.
+- This milestone does not include an authored `.riv` binary. `public/ceo-animation.js` remains the integration boundary only. Do not claim final Rive CEO/department-lead animation until a real state-machine asset has been produced, reviewed, checked in, and covered by visual tests.
+- Production pre-rollout backup: `/opt/lamboo/app/deploy-backups/lamboo-full-20260716T185757Z.tar.gcm` (UTC filename, about 420 MB). The isolated restore drill authenticated and decrypted it, verified all archive checksums, restored a temporary PostgreSQL database with 43 public tables including root-control and account-workspace authority, verified the file archive, and cleaned the temporary database.
+- The candidate image passed `build`, `check:organization`, `check:organization-enterprise`, the v3 manifest check, and the ninety-five-file image check on ECS. Production then rolled `app-replica` first and `app-primary` second; each reached Docker `healthy` before proceeding.
+- Final application container IDs are primary `9708eac5b83e9beb180e2c2bf2b74be8c1f75eb8777fd0da1c1da9d89031d9c4` and replica `e438dbda4fe10ebd77025fa014f453d9a557bdefe15fee761b3de13e1c3b8aad`. PostgreSQL remained `4e6fd04673c7f8d33a3c94f12c64208247309930551feeea9134981f217bea65`; Caddy remained `efd5a02a727292e61eb617a4da748b80f0109b6b1277a5fdeef334c16c7fa02d`.
+- Post-rollout health reported HTTP `200`, workflow status `healthy`, no alerts, no pending/retry/conflict/in-flight outbox records, and both runtime instances active and not draining. Public checks returned HTTP `200` for `lamboo.work`, `www.lamboo.work`, `app.lamboo.work`, `admin.lamboo.work`, and `api.lamboo.work/api/health/ready`; public HTML exposed cache revision `20260717-role-atlas-4` and the public atlas exposed `lamboo.office-character-atlas.v3`.
+- The complete desktop/mobile organization visual check was rerun directly against `https://app.lamboo.work` after rollout and passed with seven departments, nineteen employees, nineteen role-resolved Pixi personas, seventy-six valid directional sheets, real movement-state switching, desktop backing pixels, view remounting, and mobile geometry checks.
+
+Sixteenth organization visual-asset milestone completed and deployed to ECS on `2026-07-17` local time:
+
+- The office no longer derives nineteen employees from five generic personas. Four reviewed transparent turnaround batches now cover the complete canonical roster: `public/assets/office/role-turnarounds-a.png` through `role-turnarounds-d.png`. Every one of the nineteen role ids resolves to its own source batch and row; the manifest contains no `sourcePersona` or generic `motion` identity fallback.
+- `scripts/build-office-character-assets.js` now emits `lamboo.office-character-atlas.v4`. The generated role set contains 228 PNG files: nineteen idle images, seventy-six independent directional walk sheets, and 133 activity sheets for `thinking`, `typing`, `meeting`, `reviewing`, `blocked`, `delivering`, and `done`. `public/assets/office/role-roster.png` is the accepted nineteen-role contact sheet.
+- DOM cards, the employee inspector, the mobile floor view, and PixiJS all bind directly to role-specific assets. `public/ceo-animation.js` maps CEO states to the same role atlas as the production fallback and exposes the existing optional Rive adapter boundary. There is still no authored and accepted `.riv` binary in the repository; do not claim final Rive animation until that file is produced and visually accepted.
+- The visual gate now rejects duplicate source batch/row identities, legacy persona fallback, missing role-state images, and incorrect dimensions. It validates 76 directional sheets, 133 activity sheets, nineteen unique Pixi role identities, CEO state switching, desktop canvas pixels, employee inspection, task/office view switching, and mobile viewport geometry.
+- Local verification passed `npm.cmd run build`, the complete `npm.cmd test` suite in about 206 seconds, `npm.cmd run check:organization`, `npm.cmd run check:organization-enterprise`, and `node scripts\\organization-office-visual-check.js`. Enterprise acceptance measured peak concurrency `3`, four completed packages, tenant-isolated identities, and one intentional blocker.
+- Pre-rollout encrypted backup: `/opt/lamboo/app/deploy-backups/sixteenth-predeploy-20260716T203001Z.tar.gcm`. Authenticated decrypt, archive checksums, isolated restore of 43 public PostgreSQL tables, authority-table checks, file extraction, and temporary-database cleanup all passed before rollout.
+- The uploaded package SHA-256 matched locally and on ECS. The candidate replica image passed build, organization regressions, enterprise organization acceptance, and deterministic v4 asset generation before any production instance changed.
+- Production rolled `app-replica` first and `app-primary` second. Both reached Docker `healthy`. Final application container ids are primary `c4df38e84b94fda20226b56181d3bf6e75854f09f0a49a43a7681a87e705de4d` and replica `ee01ed6c1af9b62541db5b0db24b8b4801da4340948fa5d79f878be828d088ff`.
+- PostgreSQL and Caddy were not recreated. Their container ids remain `4e6fd04673c7f8d33a3c94f12c64208247309930551feeea9134981f217bea65` and `efd5a02a727292e61eb617a4da748b80f0109b6b1277a5fdeef334c16c7fa02d`.
+- Final operations health returned HTTP `200`, workflow status `healthy`, no alerts, zero pending/retry/conflict/in-flight records in both durable outboxes, and both runtime instances active and not draining. Public checks returned HTTP `200` for `lamboo.work`, `www.lamboo.work`, `app.lamboo.work`, `admin.lamboo.work`, and `api.lamboo.work/api/health/ready`.
+- The production HTML exposes cache revision `20260717-role-atlas-5`; the public atlas exposes `lamboo.office-character-atlas.v4`. The complete visual check was rerun directly against `https://app.lamboo.work` and passed with seven departments, nineteen independent role personas, seventy-six direction sheets, 133 activity sheets, nineteen animated Pixi employees, desktop backing pixels, and the nineteen-employee mobile projection.
+
+Seventeenth CEO Rive-readiness milestone completed locally on `2026-07-17` (real branded `.riv` authoring is still pending):
+
+- `public/assets/office/ceo-rive-contract.json` is the only accepted runtime contract for the final CEO asset. It reserves `/assets/office/ceo-assistant.riv`, artboard `CEOAssistant`, state machine `CEOStateMachine`, numeric input `state`, optional boolean input `active`, and the six stable state values `idle=0`, `thinking=1`, `working=2`, `reviewing=3`, `blocked=4`, and `done=5`.
+- The contract is deliberately `enabled=false` with `authoringStatus=pending-rive-editor-export` because no genuine Rive Editor export exists yet. Do not add a placeholder binary, rename another format to `.riv`, or set `enabled=true` until the authored file has been visually reviewed.
+- `public/ceo-animation.js` now loads the versioned contract before attempting Rive, rejects incomplete contracts and state machines without the required numeric state input, applies a bounded load timeout, ignores stale asynchronous callbacks after remount, resizes with the host, cleans up timers/observers/runtime instances, and exposes inspectable fallback reasons. It never hides the v4 role-atlas fallback until runtime validation succeeds.
+- `scripts/ceo-rive-contract-check.js` blocks an enabled or strict production contract when the file is missing, undersized, or not marked `rive-editor-exported`. Set `LAMBOO_REQUIRE_CEO_RIVE=1` for the final asset gate.
+- `scripts/ceo-animation-regression-check.js` exercises the enabled six-state path with a deterministic runtime double, verifies cleanup, rejects a missing state input, and verifies the unpublished-asset fallback without requesting a nonexistent `.riv` file.
+- `scripts/organization-office-visual-check.js` waits for contract resolution. While the asset is unpublished it requires the v4 role atlas and the explicit `asset-not-published` reason; after enablement the same gate will require Rive mode for all six states.
+- Local verification passed `npm.cmd run check:ceo-rive`, `npm.cmd run build`, `npm.cmd run check:organization-office`, and the complete `npm.cmd test` suite in about 205 seconds. The visual gate still passed seven departments, nineteen employees, seventy-six directional sheets, 133 activity sheets, desktop Pixi backing pixels, and the mobile floor view.
+- Official Rive web runtimes only load and control exported `.riv` files; they do not author them. The remaining creative step is to build and export the branded CEO/lead state machine in the official Rive Editor, review every state, place the binary at the reserved path, set the contract to `enabled=true` and `authoringStatus=rive-editor-exported`, then run `LAMBOO_REQUIRE_CEO_RIVE=1 npm.cmd run check:ceo-rive` plus the complete visual gate before deployment.
+- Production pre-rollout encrypted backup: `/opt/lamboo/app/deploy-backups/lamboo-full-20260716T211736Z.tar.gcm`. The isolated restore drill authenticated and decrypted it, verified all checksums, restored a temporary PostgreSQL database with 43 public tables including root-control and workspace authority, verified the file archive, and cleaned the temporary database before rollout.
+- The incremental upload SHA-256 was `91adb095b89acc95d883245f7507df8de59d2e7ded4ff170f6ef30a90f4ca765`. The Docker build ran the repository build plus both Rive checks inside the candidate image. Production then rolled `app-replica` first and `app-primary` second; both reached Docker `healthy`.
+- Final application container ids are primary `eda296e0db3abeb1e0b405cbe7e99e5fd4337d04892f45cd8d83d33cbef83864` and replica `4d4325d3fb04421e64084f1f26b421c0fdf768884547fc7ff1239e4881c394bb`. PostgreSQL remained `4e6fd04673c7f8d33a3c94f12c64208247309930551feeea9134981f217bea65`; Caddy remained `efd5a02a727292e61eb617a4da748b80f0109b6b1277a5fdeef334c16c7fa02d`.
+- Final operations health is `healthy`, with no alerts, both runtime instances active/not draining, and zero pending/retry/conflict/in-flight records in both durable outboxes. All five public checks returned HTTP `200`; production HTML exposes cache revision `20260717-ceo-rive-contract-1` and the public Rive contract remains explicitly unpublished.
+- The complete organization visual check was rerun against `https://app.lamboo.work` after rollout and passed for desktop and mobile with seven departments, nineteen employees, nineteen role personas, 76 directional sheets, 133 activity sheets, Pixi backing pixels, and the explicit unpublished-Rive fallback contract.
+
+Eighteenth real-user acceptance and desktop release milestone completed on `2026-07-17`:
+
+- Product decision: the current `lamboo.office-character-atlas.v4` multi-frame office is the accepted final animation shape for this product stage. It has nineteen independent role personas, 76 directional walk sheets, 133 activity sheets, and the event-driven PixiJS office plus mobile floor projection. The optional Rive adapter remains disabled and must not block product development or release unless a future request explicitly reopens branded Rive authoring.
+- Concrete artifact materialization is now governed by the declared output contract. Optional/non-artifact work packages cannot persist arbitrary model-proposed files, and artifact-required packages may persist only declared formats. This is a generic contract rule; do not add task-name or business-domain branches to bypass it.
+- Final mission acceptance now reopens every selected file, recomputes bytes and SHA-256, verifies the accepted producer relationship, and validates format signatures for PDF, PNG, JPEG, ZIP/OOXML, and JSON. A renamed text file cannot pass as PDF even if its stored byte count and hash are internally consistent.
+- The complete live production matrix run `matrix_20260717063139_f34880` exposed one operations-SOP defect: an upstream optional package had persisted an undeclared fake PDF. The generic materialization and format-integrity fixes above were deployed. Focused production rerun `matrix_20260717071240_5b63b0` then passed with a real 5,666-byte Markdown file and an 86,681-byte `%PDF-` document, independent QA, final acceptance score `1`, six real DeepSeek calls, 124,568 tokens, and no unresolved failures.
+- The other live matrix outcomes remained valid: exact CSV, responsive calculator, account-scoped customer-service analysis, and current web research passed; external send and missing-document cases stopped at their intended safety gates. PostgreSQL tenant isolation passed, and the post-run count of `lamboo_matrix_%` tables is `0`.
+- Encrypted pre-acceptance backup `/opt/lamboo/app/deploy-backups/lamboo-full-20260717T060836Z.tar.gcm` was authenticated and restored into an isolated temporary database. Archive checksums, 43 public tables, authority tables, file extraction, and cleanup all passed.
+- Local release gates passed after the final changes: `npm.cmd run build`, the complete `npm.cmd test` suite in about 217 seconds, and `npm.cmd run check:organization-office`. The visual gate verified seven departments, nineteen unique employees, all 209 role-state sheets, nonblank Pixi pixels, real six-frame work animation, Office/Task switching, employee inspection, compact CEO interaction, mobile floor layout, and no horizontal overflow or command-panel overlap.
+- The same complete visual gate was then run read-only against `https://app.lamboo.work` and passed. Production rendered the v4 atlas with seven departments, nineteen independently resolved employee personas, 76 directional sheets, 133 activity sheets, nineteen animated desktop Pixi employees, the mobile nineteen-employee floor projection, Office/Task remounting, employee inspection, and compact CEO interaction.
+- Production workflow health returned HTTP `200`, PostgreSQL mode `healthy`, no execution alerts, no pending/retry/conflict/in-flight outbox records, and both runtime instances active and not draining. Final application container ids are primary `3f5fd838091b055e51d5f4f0d76a89cb29c2d998f1eaf6ca57b3238164b5cc97` and replica `daa9e40fba093eeb954bf5b60fd18ea633402fd98d00e242a693efd2a4c2f578`; PostgreSQL is `4e6fd04673c7f8d33a3c94f12c64208247309930551feeea9134981f217bea65` and Caddy is `efd5a02a727292e61eb617a4da748b80f0109b6b1277a5fdeef334c16c7fa02d`.
+- A low-intensity public concurrency check issued 40 requests each to `lamboo.work`, `app.lamboo.work`, `admin.lamboo.work`, and `api.lamboo.work/api/health/ready` with concurrency 8. All 160 requests returned HTTP `200`, and readiness responses proved traffic reached both `app-primary` and `app-replica`.
+- Desktop release version is now `0.1.2`. The installer is `dist-desktop/lamboo-Setup-0.1.2-x64.exe`, size `226,541,215` bytes, SHA-256 `DE06D18FF3D2D20E275C8883E7338B9248E7D255865CD4F4CC8FCE281E3416E4`. Packaged metadata reports version `0.1.2`, production API `https://api.lamboo.work`, and strict model-gateway enforcement; development scripts, `.env` files, uploads, outputs, and user data are excluded.
+- The installer and blockmap are deployed under `/opt/lamboo/app/dist-desktop`. A real download through `https://lamboo.work/downloads/lamboo-windows-x64.exe` returned `Content-Disposition: attachment; filename="lamboo-Setup-0.1.2-x64.exe"`, exactly `226,541,215` bytes, and the same SHA-256 as the local and ECS files. The public download no longer resolves to the July 8 installer.
+- The Windows installer is currently not Authenticode-signed. This does not change the byte-integrity verification above, but a commercial code-signing certificate remains a release-hardening requirement to reduce Windows SmartScreen warnings before broad external distribution.
+
+Nineteenth Alipay sandbox payment milestone deployed on `2026-07-17`:
+
+- The billing gateway now accepts the canonical Alipay environment names (`AIPAY_*`) and legacy aliases, supports private/public key files, verifies signed synchronous API responses, creates QR checkout orders, actively queries `alipay.trade.query`, and applies paid subscription upgrades idempotently.
+- Alipay asynchronous notifications are RSA2 verified and additionally checked against the expected application, merchant, order number, and amount. The public callback returns exact plain-text `success` only after a valid notification is applied; rejected notifications return plain-text `fail`.
+- Pending desktop checkout orders poll the lamboo order endpoint. The server performs a throttled provider query before returning order state, so a delayed or unavailable asynchronous callback does not leave a genuinely paid order permanently pending.
+- Focused local and ECS candidate gates passed: `check:auth-billing`, `check:commercial-loop`, `check:cloud`, `check:cloud-http`, `check:cloud-production`, and the complete build. The HTTP gate includes a signed Alipay notification through the real route and verifies the exact callback response plus subscription upgrade.
+- Encrypted pre-rollout backup `/opt/lamboo/app/deploy-backups/payment-predeploy-20260717T141532Z.tar.gcm` was authenticated, decrypted, checksum-verified, restored into a temporary PostgreSQL database with 43 public tables including root-control/workspace authority, file-verified, and cleaned successfully.
+- Production rolled `app-replica` first and `app-primary` second. Both are healthy; PostgreSQL and Caddy were not recreated. Public checks returned HTTP `200` for `lamboo.work`, `www.lamboo.work`, `app.lamboo.work`, `admin.lamboo.work`, and `api.lamboo.work/api/health/ready`; both runtime instances are active and not draining.
+- `docker-compose.server.yml` mounts host directory `/opt/lamboo/app/secrets` read-only at `/run/secrets` in both application instances. The directory is excluded from Git and Docker build context. Use `/run/secrets/alipay-private-key.pem` and `/run/secrets/alipay-public-key.pem`; never store payment key material in the repository or image.
+- Real Alipay sandbox precreate/query integration was configured and accepted on `2026-07-18`. The handwritten outbound request signer was replaced with the official `alipay-sdk` `3.6.2`; application requests now use the SDK's RSA2 signing, PKCS8 key handling, response validation, and configured sandbox gateway.
+- Strict application boundary: the historical formal Alipay application named `云栖公社` with APPID `2021006145662478` belongs to an unrelated old project. It must never be referenced, configured, migrated, or treated as lamboo's formal payment application.
+- Lamboo currently uses only the Alipay sandbox APPID `9021000165674377`. A future real-money launch must use a newly created and approved formal application owned by the lamboo merchant entity; do not reuse `云栖公社` or any of its credentials.
+- Production `/api/billing/status` now reports provider `alipay`, status `ready`, mode `sandbox`, no missing configuration, and checkout modes `qr_code` plus `page_pay`. Both the official-SDK smoke and the actual lamboo billing-gateway smoke created 0.01 CNY sandbox QR orders from `app-replica` and `app-primary`. A query before the buyer scans can legitimately return `40004 / ACQ.TRADE_NOT_EXIST`; treat that as pending, not a signature failure.
+- Deployment backup: `/opt/lamboo/app/deploy-backups/alipay-official-sdk-20260718T003850`. Uploaded file SHA-256 values matched locally and remotely. Production rolled `app-replica` first and `app-primary` second; both reached `healthy`, while PostgreSQL and Caddy were not recreated. All five public HTTPS checks returned `200`.
+- Buyer-completion acceptance is still pending: use the Alipay sandbox buyer app to scan a lamboo checkout QR, then verify the asynchronous callback or active query marks the same order paid and upgrades the account exactly once. Do not describe the sandbox as real-money production payment, and rotate any sandbox key pair that was exposed before a formal merchant launch.
+
+Twentieth account-center milestone completed and deployed on `2026-07-18`:
+
+- The personal-center clipping defect came from a global short-height rule that forced every `.enterprise-page` to `overflow:hidden`. The profile route now owns a vertically scrollable `.main-content`; its page height is content-driven, lower sections are reachable, and horizontal overflow remains prohibited.
+- The old hybrid-runtime diagnostics dashboard was removed from the personal-center route. The replacement is a conventional account center with an identity header, profile and plan actions, monthly Token usage, account/device authorization, local-data counts, and a compact runtime/privacy section. Cards are flat, bounded, and responsive rather than nested dashboard tiles.
+- Monthly quota is read from the authoritative account-control payload. The page shows remaining percentage, used Tokens, monthly plan limit, remaining Tokens, and the subscription cycle reset date. There is deliberately no weekly quota. The progress value is clamped to `0..100` and exposed through an accessible progress bar.
+- Cache revision is `20260718-profile-center-1`. Focused gates passed for account control, subscription entitlements, account UI, JavaScript syntax, and desktop/compact profile geometry. `npm.cmd run build` passed, and the complete `npm.cmd test` suite passed in about 244 seconds.
+- `scripts/profile-center-visual-check.js` validates both `1366x768` and `390x844`: the monthly percentage and absolute quota values are present, the legacy runtime panel is absent, a real vertical scroll range exists, the bottom is reachable, and document width never exceeds the viewport. Remote mode checks the public page directly and may only auto-start a server for loopback targets.
+- Pre-rollout encrypted backup is `/opt/lamboo/app/deploy-backups/lamboo-full-20260717T230121Z.tar.gcm`. Its authenticated decrypt, archive checksums, isolated PostgreSQL restore with 43 public tables, authority-table checks, file extraction, and temporary-database cleanup passed before rollout.
+- Production rolled `app-replica` first and `app-primary` second. Both reached Docker `healthy`. Final application container ids are primary `347d3ca5da8d8300723b32e2ffb52409d08091dd4514c9ced03609beeac27eea` and replica `527d98d7194bb55c2f77309eb9440e81ef5fe2b774c5c61ff7ddf472eb9fc53d`.
+- PostgreSQL and Caddy were not recreated by this rollout. Their container ids remained `bf54191542c773b959d6032e9bf63e9216cc4b3b3b0dff7d3475201cd49674ef` and `efd5a02a727292e61eb617a4da748b80f0109b6b1277a5fdeef334c16c7fa02d`. Public readiness returned HTTP `200` with PostgreSQL enabled and customer-service persistence ready.
+- Public HTML exposes `20260718-profile-center-1`. The complete profile visual check was rerun against `https://app.lamboo.work` after rollout and passed on desktop and compact viewports. Measured scroll ranges were `326px` and `769px`, respectively, with `overflow-y:auto`, reachable bottoms, and zero horizontal overflow.
+
+Twenty-first CEO workspace layout milestone completed and deployed on `2026-07-18`:
+
+- Cache revision is `20260718-ceo-workspace-layout-1`. The desktop CEO route now uses one bounded flex-column viewport: the office consumes the remaining height and the natural-language composer remains attached to the visible workspace bottom instead of relying on fixed pixel heights or page scrolling.
+- The PixiJS office renderer now measures the live host element and rebuilds through `ResizeObserver`. Its stage, renderer, canvas, department rooms, and employee positions therefore follow the actual browser viewport at 100%, 90%, and 80% zoom without leaving a large unused strip on the right.
+- The diagonal-line defect was not business handoff data. It came from drawing each room's door arc without first moving the PixiJS graphics cursor, which implicitly connected the arc to canvas origin `(0,0)`. Every door arc now starts with `moveTo`, and the legacy DOM handoff-line projection is disabled on the office view.
+- Department titles have a reserved header band. Desks and employee sprites begin below that band, and their scale is derived from available room height, so all seven department names remain readable and all nineteen employee sprites stay outside title bounds.
+- `scripts/organization-office-visual-check.js` is the mandatory regression gate for future CEO desktop layout work. It checks `1440x900` (`desktop-100`), `1600x1000` (`desktop-90`), `1920x1080` (`desktop-80`), and the compact mobile view. It asserts exact host/canvas geometry, zero office handoff routes, composer-to-bottom distance, all 7 department labels, all 19 employees, and no employee/title overlap.
+- Run production geometry verification with `$env:LAMBOO_VISUAL_BASE_URL='https://app.lamboo.work'; npm.cmd run check:organization-office`. In addition to the automated assertions, visually inspect at least `organization-office-desktop-100.png` and `organization-office-desktop-80.png` before declaring a desktop layout change complete.
+- Current production measurements passed: `desktop-100` office `1055x498` with composer bottom `873/900`; `desktop-90` office `1215x598` with composer bottom `983/1000`; `desktop-80` office `1535x678` with composer bottom `1063/1080`. Pixi layout, host, and canvas dimensions matched exactly in every profile, with `handoffRoutes: 0`.
+- Pre-rollout file backup is `/opt/lamboo/app/deploy-backups/ceo-workspace-layout-20260718T000316Z`. Only `public/index.html`, `public/styles.css`, `public/app.js`, and `public/organization-office.js` were rolled out; uploaded SHA-256 values matched the local files.
+- Production rolled `app-replica` first and `app-primary` second. Both reached Docker `healthy`; PostgreSQL and Caddy were not recreated. The full local build and the post-rollout production office visual gate both passed.
+
+Twenty-second founder-intent and Chinese failure-contract milestone completed and deployed on `2026-07-18`:
+
+- Mission planning now begins with a generic `founderIntent` contract: `outcomeMode` (`answer`, `clarify`, or `execute`), `executionMode` (`none`, `one_time`, or `recurring`), `userLanguage`, requested data scope/sources, desired outcome, side effects, and artifacts. Direct questions and greetings must produce an owner reply with zero tasks, tools, capabilities, or blockers.
+- Do not add task-name, business-domain, or keyword-specific execution branches to solve intent mistakes. Tool and capability requirements must be structurally justified by the declared data source, requested side effect, work-package contract, and configured runtime capability. Generic words such as `workspace`, `docs`, `drive`, or an output filename must not imply Google Workspace or another external provider.
+- Data-source semantics now distinguish consumed input from output destination. Founder-provided inline content uses `founder_input`; one-time cadence aliases such as `once`, `one_time`, `one_off`, `single`, `manual`, `immediate`, and `now` must never create recurring jobs.
+- Every owner-facing planner/verifier/blocker response follows the founder's language. Chinese requests receive Chinese clarification or actionable configuration guidance. Internal capability codes, environment-variable names, provider diagnostics, and English verifier templates must never be shown to end users.
+- `scripts/mission-plan-language-live-smoke.js` contains 25 varied real Chinese cases covering greetings, identity/date/status/capability questions, explanations and comparisons, ambiguous requests, one-time reports and inline summaries, recurring workspace work, recurring notifications, missing configuration, external monitoring, and clarification. It rejects generic internal-code leakage and supports focused production cases through `SMOKE_CASE`.
+- Local verification passed the full 25-case DeepSeek live matrix, `founder-intent-regression-check`, MissionPlan behavior/architecture checks, skill-platform and real-user-demand regressions, `npm.cmd run build`, and the complete `npm.cmd test` suite (about 204 seconds).
+- ECS candidate verification passed greeting, notification capability question, one-time inline summary, ambiguous/missing-input notification, and explicit recurring notification. The recurring notification correctly remained blocked but returned only a Chinese actionable explanation; the other direct-answer cases created zero tasks.
+- Pre-rollout file backup is `/opt/lamboo/app/deploy-backups/founder-intent-before-20260718T150348Z`. The uploaded package SHA-256 was `3D83A5B55BA0D5DEE0C1B77CDEA782B2BC77708236EFDAA471E42EF2B358052D` and matched on ECS.
+- Production rolled `app-replica` first and `app-primary` second. Both reached Docker `healthy`; PostgreSQL and Caddy were not recreated. The two application instances have identical deployed `server.js` and `public/index.html` hashes. Public readiness returned HTTP `200` with PostgreSQL enabled and customer-service persistence ready.
+- Production HTML exposes cache revision `20260718-founder-intent-2`. No one-shot candidate containers remain on ECS.

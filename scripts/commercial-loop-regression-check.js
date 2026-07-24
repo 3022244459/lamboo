@@ -50,8 +50,10 @@ async function main() {
     ALIPAY_APP_ID: "2026000000000001",
     ALIPAY_PRIVATE_KEY: keys.privateKey,
     ALIPAY_PUBLIC_KEY: keys.publicKey,
+    ALIPAY_SELLER_ID: "2088000000000000",
     ALIPAY_NOTIFY_URL: "https://control.test/api/billing/notify/alipay",
     ALIPAY_GATEWAY_URL: "https://openapi-sandbox.dl.alipaydev.com/gateway.do",
+    ALIPAY_VERIFY_SYNC_RESPONSES: "0",
   };
   const data = sampleData();
 
@@ -91,6 +93,7 @@ async function main() {
     trade_no: "2026062422000000000001",
     trade_status: "TRADE_SUCCESS",
     total_amount: "29.00",
+    seller_id: env.ALIPAY_SELLER_ID,
     sign_type: "RSA2",
   };
   notify.sign = alipaySignParams(notify, keys.privateKey);

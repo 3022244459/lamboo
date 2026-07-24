@@ -1,0 +1,66 @@
+{
+  "id": "alibabacloud_tablestore_agent_storage",
+  "version": "1.0.0",
+  "name": "Alibaba Cloud Tablestore Agent Storage",
+  "provider": "Alibaba Cloud / Tablestore Agent Storage",
+  "category": "knowledge",
+  "owner": "Knowledge Agent",
+  "ownedBy": ["Knowledge Agent", "QA Agent"],
+  "capabilities": ["agent storage", "knowledge base listing", "enterprise knowledge retrieval", "tablestore knowledge base", "read-only RAG storage"],
+  "configSchema": [
+    "OTS_ENDPOINT using HTTPS",
+    "OTS_INSTANCE_NAME",
+    "OTS_API_KEY with ots:CallWithBearerToken or an authorized AccessKey credential chain"
+  ],
+  "readyWhenAny": [
+    { "envKeys": ["OTS_ENDPOINT", "OTS_INSTANCE_NAME", "OTS_API_KEY"] }
+  ],
+  "actions": {
+    "execute": "List authorized knowledge bases through the Agent Storage API.",
+    "validate": "Require HTTPS, an Alibaba Cloud Tablestore endpoint, a provider request id, and a read-only operation."
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "action": { "type": "string", "enum": ["list_knowledge_bases"] },
+      "maxResults": { "type": "integer", "minimum": 1, "maximum": 100 },
+      "nextToken": { "type": "string" }
+    }
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "enum": ["tablestore_knowledge_bases_listed"] },
+      "status": { "type": "string" },
+      "knowledgeBases": { "type": "array" },
+      "requestId": { "type": "string" },
+      "realProviderCall": { "type": "boolean" }
+    },
+    "required": ["result", "status", "knowledgeBases", "requestId", "realProviderCall"]
+  },
+  "deliverableTypes": ["knowledge_base_catalog", "enterprise_knowledge_evidence"],
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "external_read_only",
+  "requiresConfig": true,
+  "permissions": ["network_read", "enterprise_knowledge_read"],
+  "officialSkill": {
+    "id": "alibabacloud-tablestore-agent-storage",
+    "portalUrl": "https://skills.aliyun.com/skills/alibabacloud-tablestore-agent-storage",
+    "documentationUrl": "https://help.aliyun.com/en/tablestore/agent-storage-sdk",
+    "publisher": "Alibaba Cloud",
+    "integrationType": "official_skill_contract",
+    "retrievedAt": "2026-07-24"
+  },
+  "runtime": {
+    "officialPythonPackage": "tablestore-agent-storage==1.0.4",
+    "apiOperation": "ListKnowledgeBase",
+    "userAgent": "AlibabaCloud-Agent-Skills",
+    "forbiddenActions": ["delete_knowledge_base", "remove_document", "delete_memory_store"]
+  },
+  "safetyBoundary": "Read-only competition adapter. Delete, remove, upload and mutation actions are rejected before any provider call.",
+  "smokeTest": {
+    "mode": "mock",
+    "action": "list_knowledge_bases",
+    "maxResults": 10
+  }
+}

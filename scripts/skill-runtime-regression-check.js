@@ -363,6 +363,7 @@ async function main() {
       understanding: "Create a GLB 3D model, but no such capability is registered yet.",
       ceoReply: "I need to acquire the missing 3D model capability before execution.",
       requiredCapabilities: ["three_d_model_generation"],
+      requiredTools: ["three_d_model_generation"],
       deliverables: [
         {
           type: "glb_model",
@@ -688,12 +689,14 @@ async function main() {
     missionTitle: "Dynamic capability acquisition regression",
     missionType: "capability_regression",
     requiredCapabilities: [dynamicCapability],
+    requiredTools: [dynamicCapability],
     tasks: [
       {
         worker: "Code Agent",
         stageKey: "code",
         goal: "Use the dynamically acquired regression capability.",
         requiredCapabilities: [dynamicCapability],
+        accessPolicy: { allowedToolIds: [dynamicCapability] },
         acceptanceCriteria: ["Capability is installed, registered, and executed through the common skill adapter."],
       },
     ],
@@ -1280,10 +1283,44 @@ async function main() {
   assert.equal(serverRealApproved.approval.realInstallApproved, true, "server approval should separately record real-install permission");
   fs.rmSync(installRoot, { recursive: true, force: true });
 
-  const unknownVerification = verifyMissionPlan(unknownPlan, buildCeoContextMemory("", null, data), data);
+  const verifierOnlyTool = `verifier_only_tool_${Date.now()}`;
+  const verifierOnlyPlan = normalizeMissionPlan({
+    missionTitle: "Explicit external tool acquisition verification",
+    missionType: "capability_regression",
+    understanding: "Verify that an explicitly requested external tool enters capability acquisition.",
+    ceoReply: "I will acquire the declared tool before execution.",
+    requiredCapabilities: ["business_analysis"],
+    requiredTools: [verifierOnlyTool],
+    tasks: [{
+      worker: "Research Agent",
+      goal: "Use the explicit external tool.",
+      requiredCapabilities: ["business_analysis"],
+      accessPolicy: { allowedToolIds: [verifierOnlyTool] },
+    }],
+    deliverables: [{ type: "report", title: "Verification report", outputFormat: "markdown" }],
+  }, "Verify explicit external tool acquisition.", {});
+  const unknownVerification = verifyMissionPlan(verifierOnlyPlan, buildCeoContextMemory("", null, data), data);
   assert.ok(
-    unknownVerification.issues.some((issue) => issue.code === "UNKNOWN_SKILL_CAPABILITY" && issue.severity === "acquire_capability"),
+    unknownVerification.issues.some((issue) => issue.code === "UNKNOWN_SKILL_CAPABILITY" && issue.severity === "acquire_capability" && issue.message.includes(verifierOnlyTool)),
     "Plan Verifier should route unknown capabilities to acquisition instead of business handler branching",
+  );
+  const employeeCapabilityOnlyPlan = normalizeMissionPlan({
+    missionTitle: "Employee capability namespace verification",
+    missionType: "capability_regression",
+    understanding: "Verify that employee capabilities are handled by staffing, not tool acquisition.",
+    ceoReply: "I will staff the work from the employee capability pool.",
+    requiredCapabilities: ["business_analysis", "artifact_validation"],
+    tasks: [{
+      worker: "Research Agent",
+      goal: "Analyze and validate the result.",
+      requiredCapabilities: ["business_analysis", "artifact_validation"],
+    }],
+    deliverables: [{ type: "report", title: "Employee capability report", outputFormat: "markdown" }],
+  }, "Verify employee capability staffing.", {});
+  const employeeCapabilityVerification = verifyMissionPlan(employeeCapabilityOnlyPlan, buildCeoContextMemory("", null, data), data);
+  assert.ok(
+    !employeeCapabilityVerification.issues.some((issue) => issue.code === "UNKNOWN_SKILL_CAPABILITY" && /business_analysis|artifact_validation/.test(issue.message)),
+    "Employee capabilities must remain staffing requirements instead of installable external tools",
   );
 
   console.log("Skill runtime regression passed: manifest loading, image/web research, source resolution, marketplace validation, runtime security review, local acquisition install, approval-gated external acquisition, isolated install planning, production readiness audit, lock files, and rollback are covered.");

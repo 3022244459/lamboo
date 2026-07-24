@@ -1,0 +1,16 @@
+lamboo
+Copyright 2026 lamboo contributors
+
+This distribution includes work developed before the 2026 GOAI Agent Infra
+competition and competition-specific additions made in July 2026. The
+competition additions include the reproducible complaint-closure cases,
+AgentTeams/HiClaw evidence exporters, Alibaba Cloud Skill adapters, competition
+verification commands, and competition documentation. Git history remains the
+source of truth for authorship and dates.
+
+Alibaba Cloud, AgentTeams, HiClaw, DingTalk, WeCom, DeepSeek, OpenAI, Google,
+Tavily, Alipay, Electron, Remotion, and all other third-party names and marks
+belong to their respective owners. Their mention describes interoperability
+only and does not imply endorsement.
+
+See THIRD_PARTY_NOTICES.md for dependency, hosted-service, and data boundaries.

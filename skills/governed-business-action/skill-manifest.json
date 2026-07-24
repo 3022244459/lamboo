@@ -1,0 +1,49 @@
+{
+  "id": "governed_business_action",
+  "version": "1.0.0",
+  "name": "Governed Business Action",
+  "provider": "lamboo/governed-action-runtime",
+  "category": "business_execution",
+  "owner": "CS Agent",
+  "ownedBy": ["CS Agent", "QA Agent"],
+  "capabilities": ["customer success", "customer service", "ticket execution", "governed refund", "governed compensation", "approval enforcement"],
+  "configSchema": ["Human approval record for approval-gated work", "Official financial-provider authorization before any refund or compensation execution"],
+  "actions": {
+    "execute": "Create or reuse the customer-success ticket, record safe actions, enforce approval, and record the exact financial execution state.",
+    "validate": "Block missing human approval and keep financial actions in needs_config until a real authorized provider exists."
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "caseId": { "type": "string" },
+      "missionId": { "type": "string" },
+      "workPackageId": { "type": "string" },
+      "approval": { "type": "object" },
+      "financialAuthorization": { "type": "boolean" },
+      "providerReference": { "type": "string" },
+      "idempotencyKey": { "type": "string" }
+    }
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "enum": ["governed_business_action_recorded"] },
+      "ticket": { "type": "object" },
+      "actionRecord": { "type": "object" },
+      "customerReply": { "type": "string" },
+      "status": { "type": "string" },
+      "citations": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["result", "ticket", "actionRecord", "customerReply", "status", "citations"]
+  },
+  "deliverableTypes": ["business_action_record", "customer_service_ticket", "approval_record", "customer_reply_draft"],
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "governed_business_write",
+  "requiresConfig": false,
+  "builtIn": true,
+  "runtime": { "permissions": ["customer_record_write"], "dependencies": ["resolution_policy_planner"] },
+  "invocation": { "when": "A verified resolution plan needs safe execution and an auditable high-risk-action gate." },
+  "failureHandling": { "onMissingApproval": "blocked: BUSINESS_ACTION_APPROVAL_REQUIRED", "onMissingFinancialAuthorization": "Complete safe actions, return needs_financial_authorization, and explicitly record that refund/compensation was not executed." },
+  "safetyBoundary": "Never claims a refund or compensation was executed without both a recorded human approval and real financial-provider authorization.",
+  "smokeTest": { "mode": "mock", "caseId": "complaint_case_smoke" }
+}

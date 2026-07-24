@@ -44,10 +44,10 @@ Codex CLI mode for Code / QA:
 
 ```env
 AI_PROVIDER=codex-cli
-CODEX_HOME=C:\Users\LX\.codex
+CODEX_HOME=
 CODEX_CLI_COMMAND=codex
 CODEX_CLI_STAGES=code,qa
-CODEX_OUTPUT_ROOT=E:\职业规划\agent-output
+CODEX_OUTPUT_ROOT=./agent-output
 CODEX_SANDBOX=workspace-write
 CODEX_TIMEOUT_MS=900000
 ```
@@ -58,7 +58,8 @@ Before using Codex CLI:
 codex login
 ```
 
-`codex login` can use ChatGPT subscription access. Treat `C:\Users\LX\.codex\auth.json` like a password.
+`codex login` can use ChatGPT subscription access. Treat the current user's
+`.codex/auth.json` file like a password.
 
 Optional Design model provider:
 

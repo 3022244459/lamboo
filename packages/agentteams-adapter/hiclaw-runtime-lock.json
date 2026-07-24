@@ -1,0 +1,17 @@
+{
+  "provider": "AgentTeams",
+  "engine": "HiClaw",
+  "repository": "https://github.com/agentscope-ai/HiClaw",
+  "version": "v1.1.2",
+  "commit": "a99457830fafb99c991bdb666aa8a1eef2f83b12",
+  "apiVersion": "hiclaw.io/v1beta1",
+  "controllerApiBasePath": "/api/v1",
+  "resourceKinds": ["Manager", "Worker", "Team", "Human"],
+  "verifiedAt": "2026-07-22",
+  "sourceFiles": [
+    "docs/declarative-resource-management.md",
+    "hiclaw-controller/api/v1beta1/types.go",
+    "hiclaw-controller/cmd/hiclaw/apply.go",
+    "hiclaw-controller/internal/server/http.go"
+  ]
+}

@@ -4,13 +4,15 @@ const path = require("node:path");
 
 const {
   buildCeoContextMemory,
-  buildCeoFastReplyResult,
+  buildFounderIntentDirectReplyPlan,
+  buildWebResearchRequirement,
   createMissionShellFromPlan,
   executeCeoCommand,
   executeMissionPlanCapabilityAdapters,
   missionPlanExecutionBlocker,
   normalizeMissionPlan,
   runMissionPipeline,
+  selectWebResearchAdapter,
   skillIdsFromMissionPlan,
   verifyMissionPlan,
 } = require("../server");
@@ -43,6 +45,18 @@ function baseContext(data = makeData(), prompt = "") {
   return buildCeoContextMemory(prompt, null, data);
 }
 
+function directReplyPlanned(prompt, ownerReply) {
+  const missionPlan = buildFounderIntentDirectReplyPlan(prompt, {
+    outcomeMode: "answer",
+    executionMode: "none",
+    userLanguage: /[\u3400-\u9fff]/.test(prompt) ? "zh-CN" : "other",
+    requestedOutcome: prompt,
+    ownerReply,
+    confidence: 0.99,
+  });
+  return { missionPlan, verification: missionPlan.verification };
+}
+
 function task(worker, stageKey, goal) {
   return {
     worker,
@@ -57,6 +71,62 @@ function task(worker, stageKey, goal) {
 }
 
 function plan(raw, prompt, context = {}) {
+  const sourceTasks = (raw.tasks || []).map((item, index) => ({
+    ...item,
+    id: item.id || `task_${item.stageKey || "dynamic"}_${index + 1}`,
+  }));
+  const producer = sourceTasks.find((item) => item.stageKey === "code")
+    || sourceTasks.find((item) => !["qa", "cs"].includes(item.stageKey));
+  const reviewer = sourceTasks.find((item) => item.stageKey === "qa");
+  const deliverables = (raw.deliverables || []).map((item) => ({
+    ...item,
+    producerWorkPackageId: item.producerWorkPackageId || producer?.id || "",
+  }));
+  const deliverableCapabilities = deliverables.flatMap((item) => [
+    item.type,
+    item.outputFormat,
+    item.sourceType,
+  ]).filter(Boolean);
+  const tasks = sourceTasks.map((item) => {
+    if (producer && item.id === producer.id) {
+      return {
+        ...item,
+        requiredCapabilities: [...new Set([
+          ...(item.requiredCapabilities || []),
+          ...(raw.requiredCapabilities || []),
+          ...deliverableCapabilities,
+          "artifact_materialization",
+        ])],
+        outputContract: item.outputContract || {
+          type: deliverables[0]?.type || "artifact",
+          formats: deliverables.map((deliverable) => deliverable.outputFormat).filter(Boolean),
+          artifactRequired: true,
+          description: item.expectedOutput || item.goal,
+        },
+        acceptanceContract: item.acceptanceContract || {
+          reviewerCapabilities: ["artifact_validation"],
+          criteria: item.acceptanceCriteria || ["Result is traceable", "No fake success"],
+        },
+      };
+    }
+    if (reviewer && item.id === reviewer.id) {
+      return {
+        ...item,
+        requiredCapabilities: [...new Set([...(item.requiredCapabilities || []), "artifact_validation"])],
+        dependsOn: [...new Set([...(item.dependsOn || []), producer?.id].filter(Boolean))],
+        acceptanceContract: item.acceptanceContract || {
+          criteria: item.acceptanceCriteria || ["Result is traceable", "No fake success"],
+        },
+      };
+    }
+    if (item.stageKey === "cs" && reviewer) {
+      return {
+        ...item,
+        dependsOn: [...new Set([...(item.dependsOn || []), reviewer.id])],
+      };
+    }
+    return item;
+  });
   return normalizeMissionPlan(
     {
       planVersion: "mission-plan.v1",
@@ -73,9 +143,11 @@ function plan(raw, prompt, context = {}) {
         assumptions: [],
       },
       inputs: [],
-      tasks: [],
-      deliverables: [],
+      tasks,
+      deliverables,
       ...raw,
+      tasks,
+      deliverables,
     },
     prompt,
     context,
@@ -117,30 +189,26 @@ async function main() {
     "Capability report modal should read the persisted report from the backend API",
   );
 
-  const fastReply = buildCeoFastReplyResult(makeData(), {
-    prompt: "你好，你能做什么",
-    attachments: [],
-  });
-  assert.ok(fastReply, "simple capability question should use fast CEO reply");
-  assert.ok(["direct_reply", "fast_reply"].includes(fastReply.commandMode), "simple capability question should return a direct CEO reply");
-  assert.equal(fastReply.mission, null, "fast CEO reply should not dispatch worker tasks");
-
-  for (const prompt of [
-    "\u4f60\u597d\uff0c\u4f60\u80fd\u505a\u4ec0\u4e48",
-    "\u4f60\u80fd\u505a\u4ec0\u4e48\uff1f",
-    "\u4f60\u6709\u54ea\u4e9b\u80fd\u529b",
-    "what can you do",
-  ]) {
+  const directReplyCases = [
+    ["\u4f60\u597d\uff0c\u4f60\u80fd\u505a\u4ec0\u4e48", "我可以理解你的目标、读取当前工作区上下文，并根据需要组织员工完成调研、设计、开发、验证和交付；如果只是咨询，我会直接用中文回答。"],
+    ["\u4f60\u80fd\u505a\u4ec0\u4e48\uff1f", "我可以直接回答问题，也可以把明确的交付目标规划成工作包，按能力选择员工并在验收通过后把真实产物交付给你。"],
+    ["\u4f60\u6709\u54ea\u4e9b\u80fd\u529b", "我的能力包括理解业务目标、调研与分析、内容和视觉设计、代码实现、质量验收、自动化流程以及多渠道交付。"],
+    ["what can you do", "I can answer questions directly or organize research, design, implementation, quality review, and delivery when you request a concrete outcome."],
+  ];
+  for (const [prompt, ownerReply] of directReplyCases) {
     const data = makeData();
-    const startedAt = Date.now();
-    const result = await executeCeoCommand(data, { prompt, attachments: [], autoRun: true });
-    assert.ok(Date.now() - startedAt < 1000, `capability question should bypass model planning quickly: ${prompt}`);
-    assert.ok(result.ceoReply && result.ceoReply.length > 50, "fast CEO reply should include a useful capability answer");
-    assert.ok(["direct_reply", "fast_reply"].includes(result.commandMode), "executeCeoCommand should return direct reply mode");
-    assert.equal(result.mission, null, "executeCeoCommand fast reply should not create a mission");
-    assert.equal(data.missions.length, 0, "executeCeoCommand fast reply should not mutate missions");
-    assert.equal(data.agentRuns.length, 0, "executeCeoCommand fast reply should not dispatch worker runs");
-    assert.equal(data.toolRuns.length, 0, "executeCeoCommand fast reply should not create meaningless tool runs");
+    const result = await executeCeoCommand(data, {
+      prompt,
+      attachments: [],
+      autoRun: true,
+      plannedOverride: directReplyPlanned(prompt, ownerReply),
+    });
+    assert.ok(result.ceoReply && result.ceoReply.length > 30, "semantic direct reply should include a useful answer");
+    assert.equal(result.commandMode, "direct_reply", "executeCeoCommand should return direct reply mode");
+    assert.equal(result.mission, null, "semantic direct reply should not create a mission");
+    assert.equal(data.missions.length, 0, "semantic direct reply should not mutate missions");
+    assert.equal(data.agentRuns.length, 0, "semantic direct reply should not dispatch worker runs");
+    assert.equal(data.toolRuns.length, 0, "semantic direct reply should not create meaningless tool runs");
   }
 
   const blockedDigestMission = {
@@ -182,8 +250,12 @@ async function main() {
     currentMissionId: blockedDigestMission.id,
     attachments: [],
     autoRun: true,
+    plannedOverride: directReplyPlanned(
+      "\u4f60\u597d\uff0c\u4f60\u80fd\u505a\u4ec0\u4e48",
+      "我可以直接回答问题，也可以在你给出明确目标后组织合适的员工完成任务；当前这次提问不需要沿用之前被阻塞的任务。",
+    ),
   });
-  assert.ok(["direct_reply", "fast_reply"].includes(contextFastReply.commandMode), "capability question inside a blocked mission should still return direct reply mode");
+  assert.equal(contextFastReply.commandMode, "direct_reply", "capability question inside a blocked mission should still return direct reply mode");
   assert.equal(contextFastReply.mission, null, "context-heavy fast reply should not reuse the blocked mission as work");
   assert.equal(contextHeavyData.missions.length, 1, "context-heavy fast reply should not create another mission");
   assert.equal(contextHeavyData.agentRuns.length, 0, "context-heavy fast reply should not dispatch workers from previous context");
@@ -192,13 +264,10 @@ async function main() {
   assert.deepEqual(contextFastReply.missionPlan.requiredCapabilities, [], "context-heavy fast reply should not inherit stale required capabilities");
   assert.equal(contextFastReply.missionPlan.deliverables[0]?.type, "owner_reply", "context-heavy fast reply should remain an owner reply deliverable");
 
-  assert.equal(
-    buildCeoFastReplyResult(makeData(), {
-      prompt: "\u8bfb\u53d6\u8fd9\u4e2a PDF\uff0c\u63d0\u53d6\u6240\u6709\u4ef7\u683c\u6761\u6b3e",
-      attachments: [],
-    }),
-    null,
-    "concrete document tasks must not be swallowed by the fast capability reply",
+  assert.doesNotMatch(
+    serverSource,
+    /function\s+buildCeoFastReplyResult|function\s+isCeoFastReplyPrompt/,
+    "production routing must not reintroduce keyword-based fast reply branches",
   );
 
   const savedDeepSeekApiKey = process.env.DEEPSEEK_API_KEY;
@@ -277,33 +346,85 @@ async function main() {
   );
   assertBlocked(webWatchPlan, makeData(), "SKILL_CAPABILITY_NOT_READY");
 
-  const githubPublicPlan = plan(
+  const repositoryResearchPlan = plan(
     {
       missionTitle: "GitHub daily popular Agent Skills",
       missionType: "web_research",
       understanding: "Research GitHub and return today's top ten public Agent Skill repositories.",
       ceoReply: "I will search public GitHub repositories and return a cited top-ten list.",
-      requiredCapabilities: ["web_research", "firecrawl_web_access"],
-      tasks: [task("Code Agent", "code", "Search public GitHub repositories")],
+      requiredCapabilities: ["web_research"],
+      tasks: [task("Code Agent", "code", "Research public repositories")],
       deliverables: [{
         type: "source_list",
-        sourceType: "github",
+        sourceType: "repository",
         ownerVisibleResult: "A cited list of ten public GitHub Agent Skill repositories.",
         outputLimit: 10,
+        researchSpec: {
+          query: "agent skill",
+          sourceType: "repository",
+          requiredFields: ["title", "url", "stars", "language", "updated_at"],
+          sortBy: "stars",
+          sortOrder: "desc",
+          timeRange: "today",
+          updatedAfter: "",
+          limit: 10,
+        },
       }],
     },
     "GitHub今日前十热门Skill清单",
   );
-  const githubSkillIds = skillIdsFromMissionPlan(githubPublicPlan);
-  assert.ok(githubSkillIds.includes("web_research"), "GitHub public research should retain web_research");
-  assert.ok(!githubSkillIds.includes("firecrawl_web_access"), "GitHub public research should not require Firecrawl");
-  const githubVerification = verifyMissionPlan(githubPublicPlan, {
+  const repositorySkillIds = skillIdsFromMissionPlan(repositoryResearchPlan);
+  assert.ok(repositorySkillIds.includes("web_research"), "Structured repository research should retain web_research");
+  assert.ok(!repositorySkillIds.includes("firecrawl_web_access"), "Research contracts should not silently inject Firecrawl");
+  const repositoryRequirement = buildWebResearchRequirement({
+    missionPlan: repositoryResearchPlan,
+    deliverables: repositoryResearchPlan.deliverables,
+    researchSpec: repositoryResearchPlan.deliverables[0].researchSpec,
+  });
+  const repositorySelection = selectWebResearchAdapter({}, {
+    missionPlan: repositoryResearchPlan,
+    deliverables: repositoryResearchPlan.deliverables,
+    researchSpec: repositoryResearchPlan.deliverables[0].researchSpec,
+  });
+  assert.equal(repositoryRequirement.sourceType, "repository");
+  assert.equal(repositorySelection.adapter.id, "github_repository_search", "Adapter selection should follow the output contract, not prompt keywords");
+  const defaultSearchSelection = selectWebResearchAdapter({ tavilyApiKey: "test-key" }, {
+    query: "GitHub Agent Skill ranking",
+    limit: 10,
+  });
+  assert.equal(defaultSearchSelection.adapter.id, "configured_web_search", "A GitHub word in free text must not force a specialized adapter");
+  assert.throws(
+    () => selectWebResearchAdapter({ tavilyApiKey: "test-key" }, {
+      researchSpec: {
+        query: "rank repositories",
+        sourceType: "repository",
+        requiredFields: ["title", "url", "unregistered_business_metric"],
+        sortBy: "stars",
+        sortOrder: "desc",
+        limit: 10,
+      },
+    }),
+    (error) => error.code === "RESEARCH_TOOL_CONTRACT_UNSATISFIED",
+    "Configured general search must not bypass an incompatible structured research contract",
+  );
+  const repositoryVerification = verifyMissionPlan(repositoryResearchPlan, {
     founderCommand: "GitHub今日前十热门Skill清单",
     profile: { email: { enabled: false }, deployment: { ready: false } },
   }, makeData());
   assert.ok(
-    !githubVerification.issues.some((issue) => issue.code === "SKILL_CAPABILITY_NOT_READY" && issue.target === "web_research"),
-    "GitHub public research should accept the read-only GitHub API fallback when Tavily is unavailable",
+    !repositoryVerification.issues.some((issue) => issue.code === "SKILL_CAPABILITY_NOT_READY" && issue.target === "web_research"),
+    "A ready adapter that satisfies the research contract should pass capability verification",
+  );
+  const wrongLimitPlan = JSON.parse(JSON.stringify(repositoryResearchPlan));
+  wrongLimitPlan.deliverables[0].outputLimit = 15;
+  wrongLimitPlan.deliverables[0].researchSpec.limit = 15;
+  const wrongLimitVerification = verifyMissionPlan(wrongLimitPlan, {
+    founderCommand: "Research the top ten public repositories",
+    profile: { email: { enabled: false }, deployment: { ready: false } },
+  }, makeData());
+  assert.ok(
+    wrongLimitVerification.issues.some((issue) => issue.code === "EXPLICIT_OUTPUT_LIMIT_MISMATCH"),
+    "Plan Verifier should reject research limits that contradict an explicit founder quantity",
   );
 
   const emailDocumentPlan = plan(
@@ -343,7 +464,7 @@ async function main() {
     {
       missionTitle: "Send generated PDF",
       missionType: "document_delivery",
-      understanding: "Send a PDF but no recipient was provided.",
+      understanding: "Send a PDF by email but no recipient was provided.",
       ceoReply: "I need a recipient before sending.",
       requiredCapabilities: ["document_office"],
       tasks: [
@@ -368,7 +489,7 @@ async function main() {
         },
       ],
     },
-    "把这个 PDF 发出去",
+    "把这个 PDF 通过邮件发出去",
   );
   assertBlocked(missingRecipientPlan, makeData(), "MISSING_RECIPIENT");
 
@@ -580,10 +701,14 @@ async function main() {
     "生成一个可验收的小程序",
   );
   const appWithoutCraftVerification = verifyMissionPlan(appWithoutCraftPlan, baseContext(makeData(), appWithoutCraftPlan.understanding), makeData());
-  assert.equal(appWithoutCraftVerification.status, "needs_replan", "app plan without Craft should require replan");
+  assert.equal(
+    appWithoutCraftVerification.status,
+    "ready",
+    "dynamic staffing should accept an app plan with a concrete producer and independent QA without forcing a fixed Craft carrier",
+  );
   assert.ok(
-    appWithoutCraftVerification.issues.some((issue) => issue.code === "APP_WITHOUT_CRAFT"),
-    "app plan without Craft should expose APP_WITHOUT_CRAFT",
+    !appWithoutCraftVerification.issues.some((issue) => issue.code === "APP_WITHOUT_CRAFT"),
+    "dynamic staffing must not reintroduce the retired four-carrier requirement",
   );
 
   const configuredData = makeData({

@@ -1,0 +1,65 @@
+{
+  "id": "enterprise_webhook_connector",
+  "version": "1.0.0",
+  "name": "Signed Enterprise Webhook Connector",
+  "provider": "customer-authorized enterprise integration gateway",
+  "category": "connector",
+  "owner": "Integration Agent",
+  "ownedBy": ["Integration Agent", "Security Agent", "QA Agent"],
+  "capabilities": ["enterprise connector", "signed webhook", "crm notification", "dingtalk notification", "wecom notification", "slack notification", "teams notification"],
+  "configSchema": [
+    "ENTERPRISE_WEBHOOK_URL using HTTPS",
+    "ENTERPRISE_WEBHOOK_SIGNING_SECRET",
+    "Optional ENTERPRISE_WEBHOOK_BEARER_TOKEN",
+    "Optional ENTERPRISE_CONNECTOR_PROVIDER label"
+  ],
+  "envKeys": ["ENTERPRISE_WEBHOOK_URL", "ENTERPRISE_WEBHOOK_SIGNING_SECRET"],
+  "actions": {
+    "execute": "Send one signed, idempotent JSON notification to the authorized enterprise gateway.",
+    "validate": "Require HTTPS, a public endpoint, explicit network-write approval, HTTP 2xx, and a traceable request digest."
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "eventType": { "type": "string" },
+      "subject": { "type": "string" },
+      "summary": { "type": "string" },
+      "missionId": { "type": "string" },
+      "idempotencyKey": { "type": "string" },
+      "approval": { "type": "object" }
+    },
+    "required": ["eventType", "subject", "summary", "idempotencyKey"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "enum": ["enterprise_webhook_delivered"] },
+      "status": { "type": "string" },
+      "provider": { "type": "string" },
+      "httpStatus": { "type": "integer" },
+      "requestDigest": { "type": "string" },
+      "realProviderCall": { "type": "boolean" }
+    },
+    "required": ["result", "status", "provider", "httpStatus", "requestDigest", "realProviderCall"]
+  },
+  "deliverableTypes": ["enterprise_notification_receipt", "connector_evidence"],
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "requires_approval",
+  "requiresConfig": true,
+  "requiresExecutionApproval": true,
+  "permissions": ["network_write", "secret_read"],
+  "runtime": {
+    "signature": "HMAC-SHA256(timestamp.nonce.body)",
+    "idempotencyHeader": "Idempotency-Key",
+    "timeoutMs": 20000,
+    "retries": 1
+  },
+  "safetyBoundary": "One non-destructive notification only. The connector rejects HTTP, localhost, private-network and .local targets, excludes secrets from evidence, and never retries without the same idempotency key.",
+  "smokeTest": {
+    "mode": "mock",
+    "eventType": "lamboo.competition.connector_test",
+    "subject": "Lamboo connector verification",
+    "summary": "Synthetic non-customer test notification",
+    "idempotencyKey": "competition-connector-smoke-v1"
+  }
+}

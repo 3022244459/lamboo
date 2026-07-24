@@ -13,6 +13,7 @@ const {
   buildBillingGatewayState,
   createCheckoutOrder,
   providerStatus,
+  queryAlipayOrder,
 } = require("../packages/billing-gateway");
 const {
   bindCurrentDevice,
@@ -24,6 +25,7 @@ const {
   emailLoginPlanPayload,
   ensureLegacyRootOwnerAccountRecord,
   findEmailLoginUser,
+  repairConfiguredBillingOrderEmails,
   repairInheritedEmailUserUsageRecords,
   upsertEmailLoginUser,
 } = require("../server");
@@ -45,6 +47,21 @@ function createRsaPair() {
     publicKeyEncoding: { type: "spki", format: "pem" },
     privateKeyEncoding: { type: "pkcs8", format: "pem" },
   });
+}
+
+function signedAlipayResponse(method, result, privateKey) {
+  const responseKey = `${method.replace(/\./g, "_")}_response`;
+  const signedContent = JSON.stringify(result);
+  const signer = crypto.createSign("RSA-SHA256");
+  signer.update(signedContent, "utf8");
+  signer.end();
+  const sign = signer.sign(privateKey, "base64");
+  const raw = `{${JSON.stringify(responseKey)}:${signedContent},"sign":${JSON.stringify(sign)}}`;
+  return {
+    ok: true,
+    status: 200,
+    text: async () => raw,
+  };
 }
 
 function encryptWechatResource(resource, apiV3Key) {
@@ -84,11 +101,12 @@ async function main() {
     APP_AUTH_SECRET: "test-secret",
     APP_MONTHLY_TOKEN_LIMIT: "3000000",
     BILLING_PROVIDER: "alipay",
-    ALIPAY_APP_ID: "2026000000000001",
-    ALIPAY_PRIVATE_KEY: alipayKeys.privateKey,
-    ALIPAY_PUBLIC_KEY: alipayKeys.publicKey,
-    ALIPAY_NOTIFY_URL: "https://control.test/api/billing/notify/alipay",
-    ALIPAY_GATEWAY_URL: "https://openapi-sandbox.dl.alipaydev.com/gateway.do",
+    AIPAY_APP_ID: "2026000000000001",
+    AIPAY_PRIVATE_PKCS_KEY: alipayKeys.privateKey,
+    AIPAY_ALIPAY_PUBLIC_KEY: alipayKeys.publicKey,
+    AIPAY_SELLER_ID: "2088000000000000",
+    AIPAY_NOTIFY_URL: "https://control.test/api/billing/notify/alipay",
+    AIPAY_GATEWAY_URL: "https://openapi-sandbox.dl.alipaydev.com/gateway.do",
     WECHAT_PAY_MCH_ID: "1900000001",
     WECHAT_PAY_APP_ID: "wx1234567890abcdef",
     WECHAT_PAY_API_V3_KEY: "12345678901234567890123456789012",
@@ -305,37 +323,35 @@ async function main() {
 
   const missingBilling = buildBillingGatewayState(data, { env: { BILLING_PROVIDER: "alipay" } });
   assert.strictEqual(missingBilling.provider.status, "needs_config");
-  assert(missingBilling.provider.missing.includes("ALIPAY_APP_ID"));
+  assert(missingBilling.provider.missing.includes("AIPAY_APP_ID"));
   assert.strictEqual(providerStatus(env).status, "ready");
+  const alipayEnvWithoutSeller = { ...env };
+  delete alipayEnvWithoutSeller.AIPAY_SELLER_ID;
+  assert.strictEqual(providerStatus(alipayEnvWithoutSeller).status, "ready");
   assert.strictEqual(providerStatus(env, "wechat_pay").status, "ready");
 
   await assertRejectsCode(() => createCheckoutOrder(data, { plan: "free" }, { env }), "CHECKOUT_NOT_REQUIRED");
 
   let alipayCalled = false;
-  const alipayCheckout = await createCheckoutOrder(data, { plan: "plus", email: "boss@example.com", provider: "alipay" }, {
+  const alipayCheckout = await createCheckoutOrder(data, { plan: "plus", email: "<configured>", provider: "alipay" }, {
     env,
     fetchImpl: async (url, request) => {
       alipayCalled = true;
-      assert.strictEqual(url, env.ALIPAY_GATEWAY_URL);
+      assert.strictEqual(url, env.AIPAY_GATEWAY_URL);
       assert.strictEqual(request.method, "POST");
       const params = Object.fromEntries(new URLSearchParams(request.body));
       assert.strictEqual(params.method, "alipay.trade.precreate");
-      assert.strictEqual(params.app_id, env.ALIPAY_APP_ID);
+      assert.strictEqual(params.app_id, env.AIPAY_APP_ID);
       assert(params.sign);
       const biz = JSON.parse(params.biz_content);
       assert.strictEqual(biz.total_amount, "29.00");
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          alipay_trade_precreate_response: {
-            code: "10000",
-            msg: "Success",
-            out_trade_no: biz.out_trade_no,
-            qr_code: "https://qr.alipay.test/plus",
-          },
-        }),
-      };
+      assert.strictEqual(biz.subject, "lamboo Plus 月度套餐升级");
+      return signedAlipayResponse("alipay.trade.precreate", {
+        code: "10000",
+        msg: "Success",
+        out_trade_no: biz.out_trade_no,
+        qr_code: "https://qr.alipay.test/plus",
+      }, alipayKeys.privateKey);
     },
   });
   assert(alipayCalled);
@@ -343,14 +359,100 @@ async function main() {
   assert.strictEqual(alipayCheckout.publicOrder.plan, "plus");
   assert.strictEqual(alipayCheckout.publicOrder.checkoutUrl, "https://qr.alipay.test/plus");
   assert.strictEqual(alipayCheckout.order.qrCode, "https://qr.alipay.test/plus");
+  assert.strictEqual(alipayCheckout.order.customerEmail, "boss@example.com");
+
+  alipayCheckout.order.customerEmail = "<configured>";
+  assert.strictEqual(repairConfiguredBillingOrderEmails(data), 1);
+  assert.strictEqual(alipayCheckout.order.customerEmail, "boss@example.com");
+
+  let alipayRetryCalls = 0;
+  const retriedAlipayCheckout = await createCheckoutOrder(data, { plan: "pro", email: "boss@example.com", provider: "alipay" }, {
+    env,
+    fetchImpl: async (url, request) => {
+      alipayRetryCalls += 1;
+      if (alipayRetryCalls === 1) {
+        const transportError = new Error("socket hang up");
+        transportError.code = "ECONNRESET";
+        throw transportError;
+      }
+      const params = Object.fromEntries(new URLSearchParams(request.body));
+      const biz = JSON.parse(params.biz_content);
+      return signedAlipayResponse("alipay.trade.precreate", {
+        code: "10000",
+        msg: "Success",
+        out_trade_no: biz.out_trade_no,
+        qr_code: "https://qr.alipay.test/pro-after-retry",
+      }, alipayKeys.privateKey);
+    },
+  });
+  assert.strictEqual(alipayRetryCalls, 2);
+  assert.strictEqual(retriedAlipayCheckout.publicOrder.checkoutUrl, "https://qr.alipay.test/pro-after-retry");
+
+  let alipayQueryCalled = false;
+  const pendingQuery = await queryAlipayOrder(data, alipayCheckout.order.id, {
+    env,
+    minimumIntervalMs: 0,
+    fetchImpl: async (url, request) => {
+      alipayQueryCalled = true;
+      assert.strictEqual(url, env.AIPAY_GATEWAY_URL);
+      const params = Object.fromEntries(new URLSearchParams(request.body));
+      assert.strictEqual(params.method, "alipay.trade.query");
+      const biz = JSON.parse(params.biz_content);
+      assert.strictEqual(biz.out_trade_no, alipayCheckout.order.id);
+      return signedAlipayResponse("alipay.trade.query", {
+        code: "10000",
+        msg: "Success",
+        out_trade_no: biz.out_trade_no,
+        trade_status: "WAIT_BUYER_PAY",
+        total_amount: "29.00",
+        seller_id: env.AIPAY_SELLER_ID,
+      }, alipayKeys.privateKey);
+    },
+  });
+  assert(alipayQueryCalled);
+  assert.strictEqual(pendingQuery.activated, false);
+  assert.strictEqual(pendingQuery.providerStatus, "WAIT_BUYER_PAY");
+  assert(pendingQuery.order.providerCheckedAt);
+
+  const pendingQueryWithoutSellerIdentity = await queryAlipayOrder(data, alipayCheckout.order.id, {
+    env,
+    minimumIntervalMs: 0,
+    fetchImpl: async (url, request) => {
+      assert.strictEqual(url, env.AIPAY_GATEWAY_URL);
+      const params = Object.fromEntries(new URLSearchParams(request.body));
+      const biz = JSON.parse(params.biz_content);
+      return signedAlipayResponse("alipay.trade.query", {
+        code: "10000",
+        msg: "Success",
+        out_trade_no: biz.out_trade_no,
+        trade_status: "WAIT_BUYER_PAY",
+        total_amount: "29.00",
+      }, alipayKeys.privateKey);
+    },
+  });
+  assert.strictEqual(pendingQueryWithoutSellerIdentity.providerStatus, "WAIT_BUYER_PAY");
+
+  const alipayNotifyWithoutSellerIdentity = {
+    app_id: env.AIPAY_APP_ID,
+    out_trade_no: alipayCheckout.order.id,
+    trade_no: "2026062322000000000000",
+    trade_status: "TRADE_SUCCESS",
+    total_amount: "29.00",
+    sign_type: "RSA2",
+  };
+  alipayNotifyWithoutSellerIdentity.sign = alipaySignParams(alipayNotifyWithoutSellerIdentity, alipayKeys.privateKey);
+  await assertRejectsCode(
+    () => Promise.resolve(applyPaymentNotification(data, "alipay", alipayNotifyWithoutSellerIdentity, { env })),
+    "ALIPAY_SELLER_IDENTITY_MISSING",
+  );
 
   const alipayNotify = {
-    app_id: env.ALIPAY_APP_ID,
+    app_id: env.AIPAY_APP_ID,
     out_trade_no: alipayCheckout.order.id,
     trade_no: "2026062322000000000001",
     trade_status: "TRADE_SUCCESS",
     total_amount: "29.00",
-    seller_id: "2088000000000000",
+    seller_id: env.AIPAY_SELLER_ID,
     sign_type: "RSA2",
   };
   alipayNotify.sign = alipaySignParams(alipayNotify, alipayKeys.privateKey);
@@ -358,6 +460,8 @@ async function main() {
   assert.strictEqual(alipayResult.activated, true);
   const alipayUpgrade = applyPaidSubscriptionUpgrade(data, alipayResult, "alipay", { env });
   assert.strictEqual(alipayUpgrade.accountControl.subscription.plan, "plus");
+  assert.strictEqual(alipayUpgrade.accountControl.subscription.entitlements.plan, "plus");
+  assert.strictEqual(alipayUpgrade.accountControl.subscription.features.longRunningTasks, false);
   assert.strictEqual(alipayUpgrade.accountControl.subscription.paymentProvider, "alipay");
   assert.strictEqual(data.accountControl.subscription.plan, "plus");
   assert.strictEqual(data.accountControl.subscription.paymentProvider, "alipay");
@@ -422,6 +526,8 @@ async function main() {
   assert.strictEqual(wechatResult.activated, true);
   const wechatUpgrade = applyPaidSubscriptionUpgrade(data, wechatResult, "wechat_pay", { env });
   assert.strictEqual(wechatUpgrade.accountControl.subscription.plan, "pro");
+  assert.strictEqual(wechatUpgrade.accountControl.subscription.entitlements.plan, "pro");
+  assert.strictEqual(wechatUpgrade.accountControl.subscription.features.longRunningTasks, true);
   assert.strictEqual(wechatUpgrade.accountControl.subscription.paymentProvider, "wechat_pay");
   assert.strictEqual(data.accountControl.subscription.plan, "pro");
   assert.strictEqual(data.accountControl.subscription.paymentProvider, "wechat_pay");

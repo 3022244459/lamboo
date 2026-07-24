@@ -37,8 +37,16 @@ function makeImageFixture() {
     "draw.text((460, 235), 'Visible text test', fill=(71, 85, 105))",
     `img.save(r'''${filePath}''')`,
   ].join("\n");
-  const result = spawnSync("python", ["-c", py], { encoding: "utf8" });
+  const localPython = process.platform === "win32"
+    ? path.join(root, ".venv", "Scripts", "python.exe")
+    : path.join(root, ".venv", "bin", "python");
+  const pythonCommand = process.env.PYTHON_EXECUTABLE
+    || process.env.PYTHON_BIN
+    || (fs.existsSync(localPython) ? localPython : "")
+    || (process.platform === "win32" ? "python" : "python3");
+  const result = spawnSync(pythonCommand, ["-c", py], { encoding: "utf8" });
   assert(result.status === 0 && fs.existsSync(filePath), "failed to create image fixture with Python/Pillow", {
+    pythonCommand,
     stdout: result.stdout,
     stderr: result.stderr,
   });

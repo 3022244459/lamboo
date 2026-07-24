@@ -95,11 +95,24 @@ function main() {
   assert.equal(dashboard.errorLogs.length, 1);
   assert.equal(dashboard.devices.length, 1);
 
+  const duplicateData = sampleData();
+  createAdminUser(duplicateData, {
+    email: "owner@example.com",
+    displayName: "Canonical Owner",
+    workspaceName: "Canonical Workspace",
+    plan: "plus",
+  }, { env });
+  const duplicateDashboard = buildAdminDashboard(duplicateData, { env });
+  assert.equal(duplicateDashboard.users.length, 1, "local guest/runtime identity must merge with the canonical user sharing the same email");
+  assert.notEqual(duplicateDashboard.users[0].accountId, "local_guest");
+
   const configuredPro = updateAdminPlanConfig(data, "pro", {
     label: "Pro Custom",
     amountCny: 129,
     monthlyTokens: 4200000,
     seats: 2,
+    desktopDeviceLimit: 2,
+    mobileDeviceLimit: 3,
     features: {
       localRuntime: true,
       longRunningTasks: true,
@@ -111,12 +124,16 @@ function main() {
   assert.equal(configuredPro.plan.amountCny, 129);
   assert.equal(configuredPro.plan.monthlyTokens, 4200000);
   assert.equal(configuredPro.plan.seats, 2);
+  assert.equal(configuredPro.plan.desktopDeviceLimit, 2);
+  assert.equal(configuredPro.plan.mobileDeviceLimit, 3);
   dashboard = buildAdminDashboard(data, { env });
   const proPlan = dashboard.plans.find((plan) => plan.id === "pro");
   assert.equal(proPlan.label, "Pro Custom");
   assert.equal(proPlan.amountCny, 129);
   assert.equal(proPlan.monthlyTokens, 4200000);
   assert.equal(proPlan.seats, 2);
+  assert.equal(proPlan.desktopDeviceLimit, 2);
+  assert.equal(proPlan.mobileDeviceLimit, 3);
 
   const created = createAdminUser(data, {
     email: "client@example.com",
@@ -144,7 +161,7 @@ function main() {
     status: "paid",
     amount: 7900,
     currency: "cny",
-    customerEmail: "client@example.com",
+    customerEmail: "<configured>",
     providerOrderId: "202606230002",
     createdAt: "2026-06-23T00:04:00.000Z",
     paidAt: "2026-06-23T00:05:00.000Z",
@@ -182,6 +199,7 @@ function main() {
   assert.equal(clientUser.usedTokens, 3500);
   assert.equal(clientUser.estimatedModelCostCny, 0.05);
   assert.equal(dashboard.orders.find((order) => order.id === "bill_paid_2").accountId, clientAccountId);
+  assert.equal(dashboard.orders.find((order) => order.id === "bill_paid_2").customerEmail, "client@example.com");
 
   data.costControl = {
     records: [

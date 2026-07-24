@@ -76,6 +76,35 @@ function main() {
   assert.equal(state.device.status, "bound");
   assert.equal(state.device.boundCount, 1);
 
+  const multiDeviceData = sampleData();
+  loginAccount(multiDeviceData, {
+    email: "devices@example.com",
+    plan: "free",
+    desktopDeviceLimit: 1,
+    mobileDeviceLimit: 1,
+  }, { env });
+  const desktopState = bindCurrentDevice(multiDeviceData, {}, { env });
+  assert.equal(desktopState.device.categoryCounts.desktop, 1);
+  const mobileEnv = { ...env, APP_DEVICE_ID: "account-control-mobile", DESKTOP_RUNTIME: "0" };
+  const mobileState = bindCurrentDevice(multiDeviceData, {
+    deviceId: "account-control-mobile",
+    deviceName: "Regression Phone",
+    devicePlatform: "android",
+    deviceRuntime: "mobile",
+  }, { env: mobileEnv });
+  assert.equal(mobileState.device.boundCount, 2);
+  assert.equal(mobileState.device.categoryCounts.mobile, 1);
+  const secondDesktopEnv = { ...env, APP_DEVICE_ID: "account-control-second-desktop" };
+  assert.throws(
+    () => bindCurrentDevice(multiDeviceData, {
+      deviceId: "account-control-second-desktop",
+      deviceName: "Second Desktop",
+      devicePlatform: "win32",
+      deviceRuntime: "desktop",
+    }, { env: secondDesktopEnv }),
+    /Device limit reached/,
+  );
+
   const switchData = sampleData();
   const firstLogin = loginAccount(switchData, { email: "first@example.com", displayName: "First" }, { env });
   const firstAccountId = firstLogin.account.accountId;
@@ -105,6 +134,9 @@ function main() {
   assert.equal(state.subscription.plan, "pro");
   assert.equal(data.hybrid.subscription.plan, "pro");
   assert.ok(state.subscription.monthlyTokens > 50000);
+  assert.equal(state.subscription.entitlements.plan, "pro");
+  assert.equal(data.accountControl.subscription.entitlements.plan, "pro");
+  assert.equal(data.accountControl.subscription.features.longRunningTasks, true);
 
   state = consumeAccountTokens(data, { tokens: 1200, reason: "mission_plan", missionId: "mission_test" }, { env });
   assert.equal(state.quota.usedTokens, 1200);

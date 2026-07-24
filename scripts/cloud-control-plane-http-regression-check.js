@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { Readable } = require("node:stream");
@@ -13,6 +14,13 @@ process.env.MODEL_GATEWAY_ADAPTER = "mock";
 process.env.MODEL_GATEWAY_HIGH_COST_TOKEN_THRESHOLD = "1000";
 
 const { handleCloudRequest, server } = require("../cloud-control-plane/server");
+const {
+  createBillingCheckout,
+  defaultCloudData,
+  requestLoginCode,
+  verifyLoginCode,
+} = require("../cloud-control-plane");
+const { alipaySignParams } = require("../packages/billing-gateway");
 
 function listen() {
   return new Promise((resolve) => {
@@ -91,6 +99,40 @@ function directJsonRequest(pathname, options = {}) {
           status: this.statusCode,
           headers: this.headers,
           payload: text ? JSON.parse(text) : {},
+        });
+      },
+    };
+    handleCloudRequest(req, res, options).catch(reject);
+  });
+}
+
+function directTextRequest(pathname, options = {}) {
+  return new Promise((resolve, reject) => {
+    const body = String(options.body || "");
+    let sent = false;
+    const req = new Readable({
+      read() {
+        if (sent) return;
+        sent = true;
+        if (body) this.push(body);
+        this.push(null);
+      },
+    });
+    req.method = options.method || "GET";
+    req.url = pathname;
+    req.headers = options.headers || {};
+    const res = {
+      statusCode: 200,
+      headers: {},
+      writeHead(statusCode, headers = {}) {
+        this.statusCode = statusCode;
+        this.headers = headers;
+      },
+      end(responseBody = "") {
+        resolve({
+          status: this.statusCode,
+          headers: this.headers,
+          text: Buffer.isBuffer(responseBody) ? responseBody.toString("utf8") : String(responseBody || ""),
         });
       },
     };
@@ -180,6 +222,77 @@ async function main() {
     });
     assert.match(invoke.payload.text, /Mock deepseek response/);
     assert.equal(invoke.payload.usage.totalTokens, 1100);
+
+    const alipayKeys = crypto.generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    const paymentEnv = {
+      APP_AUTH_SECRET: "payment-http-secret",
+      CLOUD_AUTH_RETURN_CODE: "1",
+      BILLING_PROVIDER: "alipay",
+      AIPAY_APP_ID: "2026000000000001",
+      AIPAY_PRIVATE_PKCS_KEY: alipayKeys.privateKey,
+      AIPAY_ALIPAY_PUBLIC_KEY: alipayKeys.publicKey,
+      AIPAY_SELLER_ID: "2088000000000000",
+      AIPAY_NOTIFY_URL: "https://api.lamboo.test/api/billing/notify/alipay",
+      AIPAY_GATEWAY_URL: "https://openapi-sandbox.dl.alipaydev.com/gateway.do",
+      AIPAY_VERIFY_SYNC_RESPONSES: "0",
+    };
+    const paymentData = defaultCloudData();
+    const paymentChallenge = requestLoginCode(paymentData, { email: "payment-http@example.com" }, { env: paymentEnv });
+    const paymentLogin = verifyLoginCode(paymentData, {
+      challengeId: paymentChallenge.challenge.id,
+      code: paymentChallenge.devCode,
+    }, { env: paymentEnv });
+    const paymentHeaders = { authorization: `Bearer ${paymentLogin.sessionToken}` };
+    const paymentCheckout = await createBillingCheckout(paymentData, paymentHeaders, {
+      plan: "plus",
+      provider: "alipay",
+    }, {
+      env: paymentEnv,
+      fetchImpl: async (url, request) => {
+        assert.equal(url, paymentEnv.AIPAY_GATEWAY_URL);
+        const params = Object.fromEntries(new URLSearchParams(request.body));
+        const biz = JSON.parse(params.biz_content);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            alipay_trade_precreate_response: {
+              code: "10000",
+              msg: "Success",
+              out_trade_no: biz.out_trade_no,
+              qr_code: "https://qr.alipay.test/http",
+            },
+          }),
+        };
+      },
+    });
+    const alipayNotify = {
+      app_id: paymentEnv.AIPAY_APP_ID,
+      out_trade_no: paymentCheckout.checkout.id,
+      trade_no: "2026071722000000000001",
+      trade_status: "TRADE_SUCCESS",
+      total_amount: "29.00",
+      seller_id: paymentEnv.AIPAY_SELLER_ID,
+      sign_type: "RSA2",
+    };
+    alipayNotify.sign = alipaySignParams(alipayNotify, alipayKeys.privateKey);
+    const notifyResponse = await directTextRequest("/api/billing/notify/alipay", {
+      method: "POST",
+      body: new URLSearchParams(alipayNotify).toString(),
+      env: paymentEnv,
+      storage: {
+        async load() { return paymentData; },
+        async save(nextData) { Object.assign(paymentData, nextData); },
+      },
+    });
+    assert.equal(notifyResponse.status, 200);
+    assert.equal(notifyResponse.text, "success");
+    assert.match(String(notifyResponse.headers["Content-Type"] || ""), /^text\/plain/);
+    assert.equal(paymentData.users[0].data.accountControl.subscription.plan, "plus");
 
     const adminHeaders = { "x-admin-token": process.env.ADMIN_TOKEN };
     const adminDashboard = await jsonFetch(baseUrl, "/api/admin/dashboard", { headers: adminHeaders });
@@ -321,7 +434,7 @@ async function main() {
     assert.equal(missingSmtpError?.code, "CLOUD_AUTH_EMAIL_NOT_CONFIGURED");
     assert.ok(missingSmtpError.payload.details.missing.includes("CLOUD_SMTP_HOST"));
 
-    console.log("Cloud control plane HTTP regression passed: login, cookie session, device binding, preflight, and production email blocking work.");
+    console.log("Cloud control plane HTTP regression passed: login, device binding, model preflight, signed Alipay notification, paid upgrade, and production email blocking work.");
   } finally {
     await close();
     fs.rmSync(tempDataPath, { force: true });

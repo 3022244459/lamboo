@@ -97,6 +97,7 @@ function makeData(overrides = {}) {
 }
 
 function makePlan(requiredCapabilities = []) {
+  const usesCourier = requiredCapabilities.includes("courier_notifications");
   return normalizeMissionPlan(
     {
       planVersion: "mission-plan.v1",
@@ -108,7 +109,8 @@ function makePlan(requiredCapabilities = []) {
       requiresUserInput: false,
       priority: "normal",
       ceoReply: "I will execute the registered capabilities through the MissionPlan executor.",
-      requiredCapabilities,
+      requiredCapabilities: [],
+      requiredTools: requiredCapabilities,
       blockingConfig: [],
       missingInformation: [],
       contextUsed: {
@@ -128,6 +130,7 @@ function makePlan(requiredCapabilities = []) {
           expectedOutput: "Traceable adapter runs",
           acceptanceCriteria: ["Every referenced capability creates a tool run"],
           dependsOn: [],
+          accessPolicy: { allowedToolIds: requiredCapabilities },
           reason: "Code Agent owns connector execution.",
         },
         {
@@ -143,12 +146,14 @@ function makePlan(requiredCapabilities = []) {
       ],
       deliverables: [
         {
-          type: "markdown",
-          title: "Goal coverage audit report",
-          ownerVisibleResult: "A Markdown report describing capability execution coverage.",
-          outputFormat: "markdown",
-          channel: "workspace",
-          recipient: "",
+          type: usesCourier ? "notification" : "markdown",
+          title: usesCourier ? "Goal coverage audit notification" : "Goal coverage audit report",
+          ownerVisibleResult: usesCourier
+            ? "A notification describing capability execution coverage."
+            : "A Markdown report describing capability execution coverage.",
+          outputFormat: usesCourier ? "notification" : "markdown",
+          channel: usesCourier ? "notification" : "workspace",
+          recipient: usesCourier ? "audit@example.com" : "",
           artifactId: "",
           sourceType: "skills",
           watchRule: "",
@@ -413,7 +418,10 @@ async function main() {
     }
 
     for (const evidence of [
-      "fast CEO reply",
+      "semantic direct reply should not create a mission",
+      "semantic direct reply should not dispatch worker runs",
+      "semantic direct reply should not create meaningless tool runs",
+      "production routing must not reintroduce keyword-based fast reply branches",
       "concrete commands must not fall back to legacy keyword dispatch when CEO Brain is unavailable",
       "SKILL_CAPABILITY_NOT_READY",
       "MISSING_SMTP_CONFIG",

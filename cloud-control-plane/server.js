@@ -78,6 +78,17 @@ function sendJson(res, status, payload, headers = {}) {
   res.end(JSON.stringify(payload));
 }
 
+function sendText(res, status, payload, headers = {}) {
+  res.writeHead(status, {
+    "Content-Type": "text/plain; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Access-Control-Allow-Origin": process.env.CLOUD_CONTROL_PLANE_CORS_ORIGIN || "http://127.0.0.1:4179",
+    "Access-Control-Allow-Credentials": "true",
+    ...headers,
+  });
+  res.end(String(payload || ""));
+}
+
 function sendError(res, error) {
   sendJson(res, error.statusCode || 500, {
     error: error.message || "Cloud control plane error",
@@ -407,15 +418,25 @@ async function handleCloudRequest(req, res, options = {}) {
 
     const billingOrder = routeMatch(pathname, "/api/billing/orders/:orderId");
     if (method === "GET" && billingOrder) {
-      return sendJson(res, 200, getBillingOrder(data, headers, billingOrder.orderId, { env }));
+      const result = await getBillingOrder(data, headers, billingOrder.orderId, {
+        env,
+        fetchImpl: options.fetchImpl || global.fetch,
+      });
+      await persist(data);
+      return sendJson(res, 200, result);
     }
 
     if (method === "POST" && pathname === "/api/billing/notify/alipay") {
-      const rawBody = await parseRawBody(req);
-      const payload = parseUrlEncodedBody(rawBody);
-      const result = applyBillingNotification(data, "alipay", payload, { env });
-      await persist(data);
-      return sendJson(res, 200, { ok: true, ...result });
+      try {
+        const rawBody = await parseRawBody(req);
+        const payload = parseUrlEncodedBody(rawBody);
+        applyBillingNotification(data, "alipay", payload, { env });
+        await persist(data);
+        return sendText(res, 200, "success");
+      } catch (error) {
+        console.warn(`[billing] Alipay notification rejected: ${error.code || "ALIPAY_NOTIFY_FAILED"}`);
+        return sendText(res, error.statusCode || 400, "fail");
+      }
     }
 
     if (method === "POST" && pathname === "/api/billing/notify/wechat") {

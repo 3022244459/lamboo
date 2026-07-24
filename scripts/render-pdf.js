@@ -24,8 +24,14 @@ function registerFont(doc, font) {
 function renderLine(doc, value) {
   const line = String(value || "").trim();
   if (!line) return;
-  if (/^[^：]{1,16}：$/.test(line)) {
-    doc.moveDown(0.25).fillColor("#0f172a").fontSize(12.5).text(line, { lineGap: 3 });
+  const heading = line.match(/^(#{1,6})\s+(.+)$/);
+  if (heading) {
+    const level = heading[1].length;
+    const fontSize = level === 1 ? 16 : level === 2 ? 13.5 : 11.5;
+    doc.moveDown(level <= 2 ? 0.35 : 0.2).fillColor("#0f172a").fontSize(fontSize).text(heading[2], {
+      lineGap: 3,
+      paragraphGap: level <= 2 ? 5 : 3,
+    });
     return;
   }
   const isBullet = line.startsWith("- ");
@@ -56,7 +62,10 @@ function renderPdf(payload) {
   doc.fillColor("#0f172a").fontSize(20).text(String(payload.title || "交付文档"), { lineGap: 6 });
   doc.moveDown(0.35).strokeColor("#2563eb").lineWidth(2).moveTo(58, doc.y).lineTo(537, doc.y).stroke();
   doc.moveDown(0.8);
-  for (const line of payload.lines || []) renderLine(doc, line);
+  const title = String(payload.title || "交付文档").trim();
+  const lines = Array.isArray(payload.lines) ? payload.lines.slice() : [];
+  if (String(lines[0] || "").replace(/^#\s+/, "").trim() === title) lines.shift();
+  for (const line of lines) renderLine(doc, line);
 
   const range = doc.bufferedPageRange();
   for (let index = range.start; index < range.start + range.count; index += 1) {
@@ -68,7 +77,15 @@ function renderPdf(payload) {
       doc.restore();
     }
     doc.opacity(1).fillColor("#94a3b8").fontSize(8.5);
-    doc.text(`lamboo 科技  |  ${index - range.start + 1} / ${range.count}`, 58, 806, { width: 479, align: "center", lineBreak: false });
+    const previousBottomMargin = doc.page.margins.bottom;
+    doc.page.margins.bottom = 0;
+    doc.text(`lamboo 科技  |  ${index - range.start + 1} / ${range.count}`, 58, 808, {
+      width: 479,
+      height: 12,
+      align: "center",
+      lineBreak: false,
+    });
+    doc.page.margins.bottom = previousBottomMargin;
   }
   doc.end();
 }

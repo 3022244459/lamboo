@@ -802,19 +802,23 @@ async function main() {
       ],
     });
     const wrongVideoWorkerVerification = verifyMissionPlan(wrongVideoWorkerPlan, {}, remotionDeliveryData);
-    assert.equal(wrongVideoWorkerVerification.status, "needs_replan", "Video generation assigned to Craft should trigger replan, not final blocking");
+    assert.equal(wrongVideoWorkerVerification.status, "needs_replan", "Video generation assigned without the rendering capability should trigger replan, not final blocking");
     assert.ok(
-      wrongVideoWorkerVerification.issues.some((issue) => issue.code === "MISMATCHED_WORKER_CAPABILITY"),
-      "Verifier should catch Craft-owned MP4 materialization as a worker capability mismatch",
+      wrongVideoWorkerVerification.issues.some((issue) => issue.code === "DELIVERABLE_PRODUCER_CAPABILITY_MISMATCH"),
+      "Verifier should catch MP4 materialization when the selected dynamic producer lacks the rendering capability",
     );
     const blockedVideoReply = blockedCeoResultFromError({
       statusCode: 409,
-      code: "MISMATCHED_WORKER_CAPABILITY",
+      code: "DELIVERABLE_PRODUCER_CAPABILITY_MISMATCH",
       message: "Wrong worker for MP4 generation.",
       missionPlan: { ...wrongVideoWorkerPlan, verification: wrongVideoWorkerVerification },
       verification: wrongVideoWorkerVerification,
     });
-    assert.ok(/还没有开始执行|还没有执行|Plan Verifier/.test(blockedVideoReply.ceoReply), "Blocked CEO reply should expose the verifier state instead of the original promise");
+    assert.ok(
+      /任务尚未开始|执行前检查/.test(blockedVideoReply.ceoReply)
+        && !/This mission|Plan Verifier/i.test(blockedVideoReply.ceoReply),
+      "Blocked CEO reply should explain the verifier state in Chinese instead of repeating the original promise",
+    );
     await executeMissionPlanCapabilityAdapters(remotionDeliveryData, remotionDeliveryMission, remotionDeliveryPlan, {
       mode: "real",
       prompt: "Generate a 3 second product video and put the MP4 in deliverables.",
@@ -1020,6 +1024,10 @@ async function main() {
     for (const id of ["cloudflare_runtime", "courier_notifications", "remotion_video", "typefully_social"]) {
       assert.ok(inferredIds.includes(id), `structured deliverables should infer ${id}`);
     }
+    assert.ok(
+      !inferredIds.includes("image_generation"),
+      "a video deliverable must not infer image_generation without a separate concrete image deliverable",
+    );
     const webAppQaInferredPlan = normalizeMissionPlan(
       {
         missionTitle: "Owner-facing web app",

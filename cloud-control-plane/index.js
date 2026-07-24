@@ -18,6 +18,7 @@ const {
   createCheckoutOrder,
   getPublicBillingOrder,
   publicOrder,
+  queryAlipayOrder,
 } = require("../packages/billing-gateway");
 const {
   buildAdminDashboard,
@@ -189,6 +190,8 @@ function cloudPlanFor(data = {}, planId = "") {
     label: configured.label || base.label,
     monthlyTokens: Number(configured.monthlyTokens ?? base.monthlyTokens),
     seats: Number(configured.seats ?? base.seats ?? 1),
+    desktopDeviceLimit: Math.max(0, Number(configured.desktopDeviceLimit ?? configured.deviceLimits?.desktop ?? 1)),
+    mobileDeviceLimit: Math.max(0, Number(configured.mobileDeviceLimit ?? configured.deviceLimits?.mobile ?? 1)),
   };
 }
 
@@ -336,6 +339,19 @@ function deviceEnvFromPayload(payload = {}, env = process.env) {
   };
 }
 
+function deviceEnvFromHeaders(headers = {}, env = process.env) {
+  const value = (name) => String(headers[name] || headers[name.toLowerCase()] || "").trim();
+  const runtime = value("x-lamboo-device-runtime").toLowerCase();
+  return {
+    ...env,
+    DESKTOP_RUNTIME: runtime === "desktop" ? "1" : "0",
+    APP_DEVICE_ID: value("x-lamboo-device-id") || env.APP_DEVICE_ID || "",
+    APP_DEVICE_NAME: value("x-lamboo-device-name") || env.APP_DEVICE_NAME || "",
+    APP_DEVICE_PLATFORM: value("x-lamboo-device-platform") || env.APP_DEVICE_PLATFORM || "",
+    APP_DEVICE_RUNTIME: runtime || env.APP_DEVICE_RUNTIME || "",
+  };
+}
+
 function requestLoginCode(data = {}, payload = {}, options = {}) {
   const cloud = ensureCloudData(data);
   const result = createEmailAuthChallenge(cloud.auth, payload, options);
@@ -359,16 +375,20 @@ function verifyLoginCode(data = {}, payload = {}, options = {}) {
     workspaceName: payload.workspaceName || `${verified.email.split("@")[0]} Workspace`,
     plan: payload.plan || "free",
   });
+  const activePlan = cloudPlanFor(cloud, user.data?.accountControl?.subscription?.plan || "free");
   const accountControl = loginAccount(user.data, {
     email: verified.email,
     displayName: user.displayName,
     workspaceName: user.workspaceName,
     sessionHash: verified.sessionHash,
     loginMethod: "email_otp",
-    plan: user.data?.accountControl?.subscription?.plan || "free",
+    plan: activePlan.id,
     monthlyTokens: positiveNumberOrFallback([
       user.data?.accountControl?.subscription?.monthlyTokens,
-    ], planFor(user.data?.accountControl?.subscription?.plan || "free").monthlyTokens),
+    ], activePlan.monthlyTokens),
+    seats: activePlan.seats,
+    desktopDeviceLimit: activePlan.desktopDeviceLimit,
+    mobileDeviceLimit: activePlan.mobileDeviceLimit,
   }, options);
   user.status = user.status === "banned" ? "banned" : "active";
   user.updatedAt = nowIso();
@@ -387,9 +407,10 @@ function verifyLoginCode(data = {}, payload = {}, options = {}) {
 
 function getAccountStatus(data = {}, headers = {}, options = {}) {
   const { user } = requireSession(data, headers, options.env);
+  const env = deviceEnvFromHeaders(headers, options.env || process.env);
   return {
-    user: publicUser(user, options.env || process.env),
-    accountControl: publicAccountControlState(user.data, options),
+    user: publicUser(user, env),
+    accountControl: publicAccountControlState(user.data, { ...options, env }),
   };
 }
 
@@ -419,9 +440,10 @@ function logoutSession(data = {}, headers = {}, options = {}) {
 
 function getBillingStatus(data = {}, headers = {}, options = {}) {
   const { user } = requireSession(data, headers, options.env);
+  const env = deviceEnvFromHeaders(headers, options.env || process.env);
   return {
     billingGateway: buildBillingGatewayState(user.data, options),
-    accountControl: publicAccountControlState(user.data, options),
+    accountControl: publicAccountControlState(user.data, { ...options, env }),
   };
 }
 
@@ -445,19 +467,31 @@ async function createBillingCheckout(data = {}, headers = {}, payload = {}, opti
   };
 }
 
-function getBillingOrder(data = {}, headers = {}, orderId = "", options = {}) {
+async function getBillingOrder(data = {}, headers = {}, orderId = "", options = {}) {
   const { user } = requireSession(data, headers, options.env);
-  const order = getPublicBillingOrder(user.data, orderId);
+  let order = getPublicBillingOrder(user.data, orderId);
   if (!order) {
     const error = new Error("Billing order not found");
     error.statusCode = 404;
     error.code = "BILLING_ORDER_NOT_FOUND";
     throw error;
   }
+  let accountControl = publicAccountControlState(user.data, options);
+  if (order.provider === "alipay" && order.status === "pending") {
+    const result = await queryAlipayOrder(user.data, orderId, options);
+    accountControl = applyBillingResultToCloudUser(data, user, result, "alipay", options);
+    syncBillingOrders(data);
+    order = getPublicBillingOrder(user.data, orderId);
+    writeCloudAudit(data, {
+      action: "payment_query",
+      accountId: user.accountId,
+      detail: { orderId, provider: "alipay", providerStatus: result.providerStatus || "", activated: Boolean(result.activated) },
+    });
+  }
   return {
     order,
     billingGateway: buildBillingGatewayState(user.data, options),
-    accountControl: publicAccountControlState(user.data, options),
+    accountControl,
   };
 }
 
@@ -475,6 +509,32 @@ function syncBillingOrders(data = {}) {
     }
   }
   cloud.billing.orders = orders.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || ""))).slice(0, 500);
+}
+
+function applyBillingResultToCloudUser(data = {}, user = {}, result = {}, provider = "", options = {}) {
+  const cloud = ensureCloudData(data);
+  let accountControl = publicAccountControlState(user.data, options);
+  const alreadyApplied = Boolean(result.order?.subscriptionAppliedAt);
+  if (result.activated && !alreadyApplied) {
+    const activePlan = cloudPlanFor(cloud, result.order.plan);
+    accountControl = updateSubscriptionPlan(user.data, {
+      plan: activePlan.id,
+      monthlyTokens: activePlan.monthlyTokens,
+      seats: activePlan.seats,
+      desktopDeviceLimit: activePlan.desktopDeviceLimit,
+      mobileDeviceLimit: activePlan.mobileDeviceLimit,
+      activatedByOrderId: result.order.id,
+      paymentProvider: provider,
+    }, options);
+    const appliedAt = nowIso();
+    result.order.subscriptionAppliedAt = appliedAt;
+    result.order.updatedAt = appliedAt;
+    user.updatedAt = appliedAt;
+  } else if (result.activated && alreadyApplied) {
+    result.idempotent = true;
+    result.activated = false;
+  }
+  return accountControl;
 }
 
 function applyBillingNotification(data = {}, provider = "", payload = {}, options = {}) {
@@ -496,22 +556,7 @@ function applyBillingNotification(data = {}, provider = "", payload = {}, option
     throw error;
   }
   const result = applyPaymentNotification(user.data, provider, payload, options);
-  let accountControl = publicAccountControlState(user.data, options);
-  const alreadyApplied = Boolean(result.order?.subscriptionAppliedAt);
-  if (result.activated && !alreadyApplied) {
-    accountControl = updateSubscriptionPlan(user.data, {
-      plan: result.order.plan,
-      activatedByOrderId: result.order.id,
-      paymentProvider: provider,
-    }, options);
-    const appliedAt = nowIso();
-    result.order.subscriptionAppliedAt = appliedAt;
-    result.order.updatedAt = appliedAt;
-    user.updatedAt = appliedAt;
-  } else if (result.activated && alreadyApplied) {
-    result.idempotent = true;
-    result.activated = false;
-  }
+  const accountControl = applyBillingResultToCloudUser(cloud, user, result, provider, options);
   syncBillingOrders(cloud);
   writeCloudAudit(cloud, {
     action: "payment_notify",
@@ -982,6 +1027,8 @@ function setAdminPlan(data = {}, accountId = "", payload = {}, options = {}) {
     plan: plan.id,
     monthlyTokens: plan.monthlyTokens,
     seats: plan.seats,
+    desktopDeviceLimit: plan.desktopDeviceLimit,
+    mobileDeviceLimit: plan.mobileDeviceLimit,
     activatedByOrderId: "admin_manual",
     paymentProvider: "admin",
   }, options);
@@ -994,6 +1041,15 @@ function setAdminPlan(data = {}, accountId = "", payload = {}, options = {}) {
 function updateCloudPlanConfig(data = {}, planId = "", payload = {}, options = {}) {
   requireAdmin(options.headers || {}, options.env || process.env);
   const result = updateAdminPlanConfig(data, planId, payload, options);
+  const cloud = ensureCloudData(data);
+  for (const user of cloud.users) {
+    const subscription = user.data?.accountControl?.subscription || {};
+    if (subscription.plan !== result.plan.id) continue;
+    subscription.desktopDeviceLimit = result.plan.desktopDeviceLimit;
+    subscription.mobileDeviceLimit = result.plan.mobileDeviceLimit;
+    subscription.seats = result.plan.seats;
+    user.updatedAt = nowIso();
+  }
   writeCloudAudit(data, {
     action: "admin_update_plan_config",
     accountId: "",
@@ -1002,6 +1058,8 @@ function updateCloudPlanConfig(data = {}, planId = "", payload = {}, options = {
       amountCny: result.plan.amountCny,
       monthlyTokens: result.plan.monthlyTokens,
       seats: result.plan.seats,
+      desktopDeviceLimit: result.plan.desktopDeviceLimit,
+      mobileDeviceLimit: result.plan.mobileDeviceLimit,
     },
   });
   return { plan: result.plan, admin: buildCloudAdminDashboard(data, options) };

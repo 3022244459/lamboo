@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "competition-alibaba-cloud-skills-evidence.v1",
+  "generatedAt": "2026-07-24T15:29:18.264Z",
+  "status": "passed",
+  "accountId": "acct_lamboo_agentteams",
+  "skills": [
+    {
+      "skillId": "alibabacloud_sls_query",
+      "status": "completed",
+      "code": "",
+      "result": "sls_query_completed",
+      "operation": "GetIndex+GetLogsV2",
+      "toolRunId": "tool_d808e37e",
+      "provider": "Alibaba Cloud / Simple Log Service",
+      "requestIdRecorded": false,
+      "resultCount": 0,
+      "realProviderCall": true,
+      "adapterMode": "real",
+      "missingConfig": [],
+      "secretMaterialIncluded": false
+    },
+    {
+      "skillId": "alibabacloud_tablestore_agent_storage",
+      "status": "completed",
+      "code": "",
+      "result": "tablestore_knowledge_bases_listed",
+      "operation": "ListKnowledgeBase",
+      "toolRunId": "tool_74ed3386",
+      "provider": "Alibaba Cloud / Tablestore Agent Storage",
+      "requestIdRecorded": true,
+      "resultCount": 0,
+      "realProviderCall": true,
+      "adapterMode": "real",
+      "missingConfig": [],
+      "secretMaterialIncluded": false
+    },
+    {
+      "skillId": "alibabacloud_iqs_search",
+      "status": "completed",
+      "code": "",
+      "result": "iqs_search_completed",
+      "operation": "UnifiedSearch",
+      "toolRunId": "tool_882e6053",
+      "provider": "Alibaba Cloud / Information Query Service",
+      "requestIdRecorded": true,
+      "resultCount": 3,
+      "realProviderCall": true,
+      "adapterMode": "real",
+      "missingConfig": [],
+      "secretMaterialIncluded": false
+    }
+  ],
+  "policy": {
+    "officialSkillsOnly": true,
+    "realProviderCallRequired": true,
+    "readOnly": true,
+    "secretsExcluded": true,
+    "simulatedSuccessForbidden": true
+  },
+  "secretMaterialIncluded": false
+}

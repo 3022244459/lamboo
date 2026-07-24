@@ -11,8 +11,18 @@ const DEFAULT_DATA_PATH = path.join(__dirname, "data", "cloud-control-plane.json
 const STATE_KEY = "primary";
 const DEFAULT_TABLE_PREFIX = "lamboo_cp";
 
+function portableConfiguredPath(value, fallback) {
+  const configured = String(value || "").trim();
+  const fallbackPath = path.resolve(fallback);
+  if (!configured) return fallbackPath;
+  if (process.platform !== "win32" && /^[a-zA-Z]:[\\/]/.test(configured)) {
+    return fallbackPath;
+  }
+  return path.resolve(configured);
+}
+
 function cloudDataPath(env = process.env) {
-  return env.CLOUD_CONTROL_PLANE_DATA || DEFAULT_DATA_PATH;
+  return portableConfiguredPath(env.CLOUD_CONTROL_PLANE_DATA, DEFAULT_DATA_PATH);
 }
 
 function cloudStorageMode(env = process.env) {

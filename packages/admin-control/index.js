@@ -30,6 +30,15 @@ function maskSecret(value = "") {
   return `${text.slice(0, 4)}***${text.slice(-4)}`;
 }
 
+function visibleCustomerEmail(...values) {
+  for (const value of values) {
+    const email = safeString(value, "");
+    if (!email || email.toLowerCase() === "<configured>") continue;
+    return email;
+  }
+  return "";
+}
+
 function moneyYuan(amountFen = 0) {
   return Number((Number(amountFen || 0) / 100).toFixed(2));
 }
@@ -159,6 +168,8 @@ function normalizePlanConfig(id = "", payload = {}) {
     label: safeString(payload.label, base.label),
     monthlyTokens: Math.max(0, Math.floor(Number(payload.monthlyTokens ?? base.monthlyTokens ?? 0))),
     seats: Math.max(1, Math.floor(Number(payload.seats ?? base.seats ?? 1))),
+    desktopDeviceLimit: Math.max(0, Math.floor(Number(payload.desktopDeviceLimit ?? payload.deviceLimits?.desktop ?? 1))),
+    mobileDeviceLimit: Math.max(0, Math.floor(Number(payload.mobileDeviceLimit ?? payload.deviceLimits?.mobile ?? 1))),
     amountCny: Math.max(0, Number(Number(payload.amountCny ?? payload.amount ?? 0).toFixed(2))),
     currency: safeString(payload.currency, "cny").toLowerCase(),
     features,
@@ -272,22 +283,29 @@ function adminStoredUsers(data = {}) {
 function adminUserBases(data = {}, options = {}) {
   const current = currentUserBase(data, options);
   const users = adminStoredUsers(data);
-  const currentOverlay = users.find((user) => user.accountId === current.accountId);
+  const normalizeEmail = (value = "") => String(value || "").trim().toLowerCase();
+  const currentEmail = normalizeEmail(current.email);
+  const currentOverlay = users.find((user) => user.accountId === current.accountId)
+    || users.find((user) => currentEmail && normalizeEmail(user.email) === currentEmail);
   const mergedCurrent = {
     ...current,
     ...(currentOverlay || {}),
     email: currentOverlay?.email || current.email,
     displayName: currentOverlay?.displayName || current.displayName,
     workspaceName: currentOverlay?.workspaceName || current.workspaceName,
-    plan: current.plan,
-    planLabel: current.planLabel,
-    subscriptionStatus: current.subscriptionStatus,
-    monthlyTokens: current.monthlyTokens,
-    usedTokens: current.usedTokens,
-    devices: current.devices,
+    accountId: currentOverlay?.accountId || current.accountId,
+    plan: current.accountId === "local_guest" && currentOverlay ? currentOverlay.plan : current.plan,
+    planLabel: current.accountId === "local_guest" && currentOverlay ? currentOverlay.planLabel : current.planLabel,
+    subscriptionStatus: current.accountId === "local_guest" && currentOverlay ? currentOverlay.subscriptionStatus : current.subscriptionStatus,
+    monthlyTokens: current.accountId === "local_guest" && currentOverlay ? currentOverlay.monthlyTokens : current.monthlyTokens,
+    usedTokens: Math.max(Number(current.usedTokens || 0), Number(currentOverlay?.usedTokens || 0)),
+    devices: current.devices?.length ? current.devices : currentOverlay?.devices || [],
     source: "current_runtime",
   };
-  const others = users.filter((user) => user.accountId !== current.accountId);
+  const others = users.filter((user) => (
+    user.accountId !== mergedCurrent.accountId
+    && (!currentEmail || normalizeEmail(user.email) !== currentEmail)
+  ));
   return [mergedCurrent, ...others];
 }
 
@@ -357,6 +375,8 @@ function adminPlans(data = {}, options = {}) {
       label: configured.label || plan.label,
       monthlyTokens: configured.monthlyTokens,
       seats: configured.seats,
+      desktopDeviceLimit: configured.desktopDeviceLimit,
+      mobileDeviceLimit: configured.mobileDeviceLimit,
       amount: Math.round(amountCny * 100),
       amountCny,
       currency: configured.currency || billing.currency || "cny",
@@ -377,7 +397,7 @@ function adminOrders(data = {}, users = []) {
       amount: Number(order.amount || 0),
       amountCny: moneyYuan(order.amount || 0),
       currency: order.currency || "cny",
-      customerEmail: order.customerEmail || user.email || "",
+      customerEmail: visibleCustomerEmail(order.customerEmail, user.email),
       customerName: user.displayName || "",
       providerOrderId: order.providerOrderId ? maskSecret(order.providerOrderId) : "",
       createdAt: order.createdAt || "",
@@ -806,6 +826,8 @@ function setAdminUserPlan(data = {}, accountId = "", payload = {}, options = {})
       label: plan.label,
       monthlyTokens: plan.monthlyTokens,
       seats: plan.seats,
+      desktopDeviceLimit: plan.desktopDeviceLimit,
+      mobileDeviceLimit: plan.mobileDeviceLimit,
       activatedByOrderId: "admin_manual",
       paymentProvider: "admin",
     }, options);
@@ -868,6 +890,8 @@ function updateAdminPlanConfig(data = {}, planId = "", payload = {}, options = {
       amountCny: next.amountCny,
       monthlyTokens: next.monthlyTokens,
       seats: next.seats,
+      desktopDeviceLimit: next.desktopDeviceLimit,
+      mobileDeviceLimit: next.mobileDeviceLimit,
     },
   });
   return { plan: next, dashboard: buildAdminDashboard(data, options) };

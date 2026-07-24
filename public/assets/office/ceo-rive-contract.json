@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "lamboo.ceo-rive.v1",
+  "enabled": false,
+  "source": "/assets/office/ceo-assistant.riv",
+  "artboard": "CEOAssistant",
+  "stateMachine": "CEOStateMachine",
+  "inputs": {
+    "state": "state",
+    "active": "active"
+  },
+  "states": {
+    "idle": 0,
+    "thinking": 1,
+    "working": 2,
+    "reviewing": 3,
+    "blocked": 4,
+    "done": 5
+  },
+  "loadTimeoutMs": 8000,
+  "minimumBytes": 1024,
+  "fallbackContract": "lamboo.office-character-atlas.v4",
+  "authoringStatus": "pending-rive-editor-export"
+}

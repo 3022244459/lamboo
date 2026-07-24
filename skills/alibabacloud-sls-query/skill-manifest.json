@@ -1,0 +1,75 @@
+{
+  "id": "alibabacloud_sls_query",
+  "version": "1.0.0",
+  "name": "Alibaba Cloud SLS Query",
+  "provider": "Alibaba Cloud / Simple Log Service",
+  "category": "observability",
+  "owner": "Data Agent",
+  "ownedBy": ["Data Agent", "QA Agent"],
+  "capabilities": ["sls query", "log query", "log analysis", "observability investigation", "read-only cloud logs"],
+  "configSchema": [
+    "Alibaba Cloud CLI with the SLS plugin",
+    "Credentials configured with aliyun configure or the official CLI credential chain",
+    "ALIYUN_SLS_PROJECT and ALIYUN_SLS_LOGSTORE",
+    "RAM log:GetIndex and log:GetLogStoreLogs"
+  ],
+  "envKeys": ["ALIYUN_SLS_PROJECT", "ALIYUN_SLS_LOGSTORE"],
+  "actions": {
+    "execute": "Read the Logstore index, then run a bounded get-logs-v2 query.",
+    "validate": "Require a real CLI request, provider request metadata, and no write action."
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "project": { "type": "string" },
+      "logstore": { "type": "string" },
+      "query": { "type": "string" },
+      "from": { "type": "integer" },
+      "to": { "type": "integer" },
+      "line": { "type": "integer", "minimum": 1, "maximum": 100 },
+      "reverse": { "type": "boolean" }
+    },
+    "required": ["query"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "enum": ["sls_query_completed"] },
+      "status": { "type": "string" },
+      "request": { "type": "object" },
+      "indexChecked": { "type": "boolean" },
+      "logs": {},
+      "realProviderCall": { "type": "boolean" }
+    },
+    "required": ["result", "status", "request", "indexChecked", "realProviderCall"]
+  },
+  "deliverableTypes": ["sls_query_result", "log_analysis", "observability_evidence"],
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "external_read_only",
+  "requiresConfig": true,
+  "permissions": ["network_read", "cloud_log_read"],
+  "officialSkill": {
+    "id": "alibabacloud-sls-query",
+    "portalUrl": "https://skills.aliyun.com/skills/alibabacloud-sls-query",
+    "documentationUrl": "https://help.aliyun.com/en/sls/sls-query-skill-intelligent-log-query-and-analysis",
+    "publisher": "Alibaba Cloud",
+    "integrationType": "official_skill_contract",
+    "retrievedAt": "2026-07-24"
+  },
+  "runtime": {
+    "command": "aliyun",
+    "minimumCliVersion": "3.3.8",
+    "userAgent": "AlibabaCloud-Agent-Skills/alibabacloud-sls-query/{run-id}",
+    "mandatoryOrder": ["get-index", "get-logs-v2"],
+    "forbiddenActions": ["create", "update", "delete", "post-logs"]
+  },
+  "safetyBoundary": "Read-only. The adapter never accepts AccessKey values as task input and never performs an SLS write operation.",
+  "smokeTest": {
+    "mode": "mock",
+    "project": "synthetic-project",
+    "logstore": "synthetic-logstore",
+    "query": "status>=500",
+    "from": 1777016700,
+    "to": 1777017600
+  }
+}

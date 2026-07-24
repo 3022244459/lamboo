@@ -2,6 +2,9 @@ node_modules
 npm-debug.log
 .git
 .cache
+deploy-backups
+tmp
+codex-home
 data
 uploads
 outputs
@@ -13,4 +16,5 @@ server-package-*
 *.log
 .env
 .env.*
+secrets/
 !/.env.production.example

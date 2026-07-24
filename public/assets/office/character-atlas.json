@@ -1,0 +1,4391 @@
+{
+  "schemaVersion": "lamboo.office-character-atlas.v4",
+  "generatedFrom": [
+    "public/assets/office/role-turnarounds-a.png",
+    "public/assets/office/role-turnarounds-b.png",
+    "public/assets/office/role-turnarounds-c.png",
+    "public/assets/office/role-turnarounds-d.png",
+    "packages/organization-runtime ROLE_TEMPLATES"
+  ],
+  "sourceSha256": {
+    "a": "2c21b7c202290fb65643eac9281f3da5a26696c5acdede0b69a2221723599158",
+    "b": "ad319ce12c592eb4ad0da7551a3d51e6a1e7547ffa5b45b43c5f0ab55e47a30f",
+    "c": "52f2d33f45ae1d70cab76a1788a68daea80966389fa89d8809f7b2fc9e9c7121",
+    "d": "9497eb5f5882a981a499d88a68c7b7d1b4b923bd48f6382e9d1c8e1c5d10ef08"
+  },
+  "roleCount": 19,
+  "frame": {
+    "width": 96,
+    "height": 112,
+    "walkFrames": 4,
+    "activityFrames": 6
+  },
+  "stateContract": [
+    "idle",
+    "walk_up",
+    "walk_down",
+    "walk_left",
+    "walk_right",
+    "thinking",
+    "typing",
+    "meeting",
+    "reviewing",
+    "blocked",
+    "delivering",
+    "done"
+  ],
+  "directionalFallback": null,
+  "personas": {
+    "ceo": {
+      "roleId": "ceo",
+      "title": "CEO",
+      "displayName": "Eon",
+      "departmentId": "executive",
+      "departmentAccent": "#2563eb",
+      "sourceBatch": "a",
+      "sourceRow": 0,
+      "idle": {
+        "source": "/assets/office/roles/ceo-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/ceo-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/ceo-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/ceo-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/ceo-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/ceo-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/ceo-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/ceo-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/ceo-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/ceo-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/ceo-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/ceo-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "chief_of_staff": {
+      "roleId": "chief_of_staff",
+      "title": "总裁助理",
+      "displayName": "Nova",
+      "departmentId": "executive",
+      "departmentAccent": "#2563eb",
+      "sourceBatch": "a",
+      "sourceRow": 1,
+      "idle": {
+        "source": "/assets/office/roles/chief_of_staff-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/chief_of_staff-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/chief_of_staff-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/chief_of_staff-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/chief_of_staff-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/chief_of_staff-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/chief_of_staff-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/chief_of_staff-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/chief_of_staff-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/chief_of_staff-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/chief_of_staff-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/chief_of_staff-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "research_analyst": {
+      "roleId": "research_analyst",
+      "title": "研究分析师",
+      "displayName": "Atlas",
+      "departmentId": "planning",
+      "departmentAccent": "#7c3aed",
+      "sourceBatch": "a",
+      "sourceRow": 2,
+      "idle": {
+        "source": "/assets/office/roles/research_analyst-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/research_analyst-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/research_analyst-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/research_analyst-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/research_analyst-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/research_analyst-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/research_analyst-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/research_analyst-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/research_analyst-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/research_analyst-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/research_analyst-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/research_analyst-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "business_analyst": {
+      "roleId": "business_analyst",
+      "title": "商业分析师",
+      "displayName": "Sage",
+      "departmentId": "planning",
+      "departmentAccent": "#7c3aed",
+      "sourceBatch": "a",
+      "sourceRow": 3,
+      "idle": {
+        "source": "/assets/office/roles/business_analyst-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/business_analyst-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/business_analyst-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/business_analyst-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/business_analyst-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/business_analyst-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/business_analyst-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/business_analyst-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/business_analyst-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/business_analyst-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/business_analyst-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/business_analyst-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "product_planner": {
+      "roleId": "product_planner",
+      "title": "产品策划",
+      "displayName": "Mira",
+      "departmentId": "planning",
+      "departmentAccent": "#7c3aed",
+      "sourceBatch": "a",
+      "sourceRow": 4,
+      "idle": {
+        "source": "/assets/office/roles/product_planner-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/product_planner-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/product_planner-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/product_planner-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/product_planner-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/product_planner-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/product_planner-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/product_planner-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/product_planner-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/product_planner-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/product_planner-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/product_planner-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "ux_designer": {
+      "roleId": "ux_designer",
+      "title": "UX 设计师",
+      "displayName": "Iris",
+      "departmentId": "design",
+      "departmentAccent": "#db2777",
+      "sourceBatch": "b",
+      "sourceRow": 0,
+      "idle": {
+        "source": "/assets/office/roles/ux_designer-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/ux_designer-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/ux_designer-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/ux_designer-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/ux_designer-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/ux_designer-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/ux_designer-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/ux_designer-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/ux_designer-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/ux_designer-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/ux_designer-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/ux_designer-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "visual_designer": {
+      "roleId": "visual_designer",
+      "title": "视觉设计师",
+      "displayName": "Luna",
+      "departmentId": "design",
+      "departmentAccent": "#db2777",
+      "sourceBatch": "b",
+      "sourceRow": 1,
+      "idle": {
+        "source": "/assets/office/roles/visual_designer-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/visual_designer-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/visual_designer-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/visual_designer-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/visual_designer-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/visual_designer-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/visual_designer-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/visual_designer-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/visual_designer-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/visual_designer-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/visual_designer-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/visual_designer-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "motion_designer": {
+      "roleId": "motion_designer",
+      "title": "动效设计师",
+      "displayName": "Kite",
+      "departmentId": "design",
+      "departmentAccent": "#db2777",
+      "sourceBatch": "b",
+      "sourceRow": 2,
+      "idle": {
+        "source": "/assets/office/roles/motion_designer-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/motion_designer-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/motion_designer-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/motion_designer-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/motion_designer-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/motion_designer-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/motion_designer-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/motion_designer-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/motion_designer-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/motion_designer-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/motion_designer-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/motion_designer-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "solution_architect": {
+      "roleId": "solution_architect",
+      "title": "解决方案架构师",
+      "displayName": "Linus",
+      "departmentId": "engineering",
+      "departmentAccent": "#0891b2",
+      "sourceBatch": "b",
+      "sourceRow": 3,
+      "idle": {
+        "source": "/assets/office/roles/solution_architect-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/solution_architect-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/solution_architect-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/solution_architect-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/solution_architect-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/solution_architect-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/solution_architect-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/solution_architect-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/solution_architect-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/solution_architect-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/solution_architect-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/solution_architect-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "frontend_engineer": {
+      "roleId": "frontend_engineer",
+      "title": "前端工程师",
+      "displayName": "Ada",
+      "departmentId": "engineering",
+      "departmentAccent": "#0891b2",
+      "sourceBatch": "b",
+      "sourceRow": 4,
+      "idle": {
+        "source": "/assets/office/roles/frontend_engineer-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/frontend_engineer-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/frontend_engineer-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/frontend_engineer-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/frontend_engineer-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/frontend_engineer-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/frontend_engineer-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/frontend_engineer-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/frontend_engineer-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/frontend_engineer-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/frontend_engineer-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/frontend_engineer-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "backend_engineer": {
+      "roleId": "backend_engineer",
+      "title": "后端工程师",
+      "displayName": "Ken",
+      "departmentId": "engineering",
+      "departmentAccent": "#0891b2",
+      "sourceBatch": "c",
+      "sourceRow": 0,
+      "idle": {
+        "source": "/assets/office/roles/backend_engineer-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/backend_engineer-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/backend_engineer-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/backend_engineer-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/backend_engineer-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/backend_engineer-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/backend_engineer-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/backend_engineer-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/backend_engineer-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/backend_engineer-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/backend_engineer-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/backend_engineer-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "integration_engineer": {
+      "roleId": "integration_engineer",
+      "title": "数据与集成工程师",
+      "displayName": "River",
+      "departmentId": "engineering",
+      "departmentAccent": "#0891b2",
+      "sourceBatch": "c",
+      "sourceRow": 1,
+      "idle": {
+        "source": "/assets/office/roles/integration_engineer-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/integration_engineer-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/integration_engineer-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/integration_engineer-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/integration_engineer-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/integration_engineer-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/integration_engineer-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/integration_engineer-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/integration_engineer-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/integration_engineer-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/integration_engineer-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/integration_engineer-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "quality_engineer": {
+      "roleId": "quality_engineer",
+      "title": "质量工程师",
+      "displayName": "Turing",
+      "departmentId": "quality",
+      "departmentAccent": "#16a34a",
+      "sourceBatch": "c",
+      "sourceRow": 2,
+      "idle": {
+        "source": "/assets/office/roles/quality_engineer-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/quality_engineer-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/quality_engineer-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/quality_engineer-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/quality_engineer-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/quality_engineer-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/quality_engineer-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/quality_engineer-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/quality_engineer-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/quality_engineer-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/quality_engineer-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/quality_engineer-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "security_reviewer": {
+      "roleId": "security_reviewer",
+      "title": "安全审查员",
+      "displayName": "Shield",
+      "departmentId": "quality",
+      "departmentAccent": "#16a34a",
+      "sourceBatch": "c",
+      "sourceRow": 3,
+      "idle": {
+        "source": "/assets/office/roles/security_reviewer-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/security_reviewer-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/security_reviewer-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/security_reviewer-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/security_reviewer-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/security_reviewer-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/security_reviewer-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/security_reviewer-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/security_reviewer-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/security_reviewer-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/security_reviewer-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/security_reviewer-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "release_manager": {
+      "roleId": "release_manager",
+      "title": "发布验收经理",
+      "displayName": "Gate",
+      "departmentId": "quality",
+      "departmentAccent": "#16a34a",
+      "sourceBatch": "c",
+      "sourceRow": 4,
+      "idle": {
+        "source": "/assets/office/roles/release_manager-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/release_manager-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/release_manager-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/release_manager-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/release_manager-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/release_manager-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/release_manager-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/release_manager-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/release_manager-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/release_manager-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/release_manager-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/release_manager-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "content_operator": {
+      "roleId": "content_operator",
+      "title": "内容运营",
+      "displayName": "Echo",
+      "departmentId": "operations",
+      "departmentAccent": "#ea580c",
+      "sourceBatch": "d",
+      "sourceRow": 0,
+      "idle": {
+        "source": "/assets/office/roles/content_operator-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/content_operator-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/content_operator-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/content_operator-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/content_operator-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/content_operator-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/content_operator-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/content_operator-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/content_operator-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/content_operator-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/content_operator-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/content_operator-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "growth_operator": {
+      "roleId": "growth_operator",
+      "title": "增长运营",
+      "displayName": "Pulse",
+      "departmentId": "operations",
+      "departmentAccent": "#ea580c",
+      "sourceBatch": "d",
+      "sourceRow": 1,
+      "idle": {
+        "source": "/assets/office/roles/growth_operator-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/growth_operator-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/growth_operator-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/growth_operator-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/growth_operator-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/growth_operator-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/growth_operator-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/growth_operator-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/growth_operator-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/growth_operator-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/growth_operator-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/growth_operator-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "customer_success_manager": {
+      "roleId": "customer_success_manager",
+      "title": "客户成功经理",
+      "displayName": "Craft",
+      "departmentId": "customer_success",
+      "departmentAccent": "#0f766e",
+      "sourceBatch": "d",
+      "sourceRow": 2,
+      "idle": {
+        "source": "/assets/office/roles/customer_success_manager-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/customer_success_manager-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/customer_success_manager-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/customer_success_manager-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/customer_success_manager-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/customer_success_manager-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/customer_success_manager-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/customer_success_manager-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/customer_success_manager-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/customer_success_manager-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/customer_success_manager-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/customer_success_manager-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    },
+    "delivery_manager": {
+      "roleId": "delivery_manager",
+      "title": "交付经理",
+      "displayName": "Harbor",
+      "departmentId": "customer_success",
+      "departmentAccent": "#0f766e",
+      "sourceBatch": "d",
+      "sourceRow": 3,
+      "idle": {
+        "source": "/assets/office/roles/delivery_manager-idle.png",
+        "frame": {
+          "x": 0,
+          "y": 0,
+          "width": 96,
+          "height": 112
+        }
+      },
+      "sheets": {
+        "walk_down": {
+          "source": "/assets/office/roles/delivery_manager-walk-down.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_up": {
+          "source": "/assets/office/roles/delivery_manager-walk-up.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_left": {
+          "source": "/assets/office/roles/delivery_manager-walk-left.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "walk_right": {
+          "source": "/assets/office/roles/delivery_manager-walk-right.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 4
+        },
+        "thinking": {
+          "source": "/assets/office/roles/delivery_manager-thinking.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "typing": {
+          "source": "/assets/office/roles/delivery_manager-typing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "meeting": {
+          "source": "/assets/office/roles/delivery_manager-meeting.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "reviewing": {
+          "source": "/assets/office/roles/delivery_manager-reviewing.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "blocked": {
+          "source": "/assets/office/roles/delivery_manager-blocked.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "delivering": {
+          "source": "/assets/office/roles/delivery_manager-delivering.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        },
+        "done": {
+          "source": "/assets/office/roles/delivery_manager-done.png",
+          "frameWidth": 96,
+          "frameHeight": 112,
+          "frameCount": 6
+        }
+      },
+      "states": {
+        "idle": {
+          "indices": [],
+          "fps": 1,
+          "loop": false,
+          "sheet": "idle"
+        },
+        "walk_up": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_up"
+        },
+        "walk_down": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_down"
+        },
+        "walk_left": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_left"
+        },
+        "walk_right": {
+          "indices": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "walk_right"
+        },
+        "thinking": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 5,
+          "loop": true,
+          "sheet": "thinking"
+        },
+        "typing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 9,
+          "loop": true,
+          "sheet": "typing"
+        },
+        "meeting": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "meeting"
+        },
+        "reviewing": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": true,
+          "sheet": "reviewing"
+        },
+        "blocked": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 4,
+          "loop": true,
+          "sheet": "blocked"
+        },
+        "delivering": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 10,
+          "loop": true,
+          "sheet": "delivering"
+        },
+        "done": {
+          "indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "fps": 6,
+          "loop": false,
+          "sheet": "done"
+        }
+      }
+    }
+  }
+}

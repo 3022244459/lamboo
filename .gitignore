@@ -2,8 +2,22 @@
 .env.production
 .env.local
 .env.*.local
+secrets/
 !.env.example
+
+# macOS / editor state
+.DS_Store
+._*
+.idea/
+.vscode/
+
+# Dependencies and local language runtimes
 node_modules/
+.venv/
+venv/
+.python-version
+
+# Logs, caches, and test output
 *.log
 *.err
 *.out
@@ -11,13 +25,25 @@ node_modules/
 *.pyc
 *.encoding-bak-*
 __pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
 .cache/
+.npm-cache/
+.tmp/
 .tmp-screenshots/
 dist-desktop/
 tmp/
 screenshots/
 outputs/
 agent-output/
+deploy-backups/
+/tools/*.exe
 /admin-*.png
 /qa-*.png
 /tmp-*.png
@@ -27,6 +53,9 @@ data/published/
 data/skill-artifacts/
 data/skill-runtime/
 data/codex-cli-runs/
+data/runtime/
+data/complaint-closure-regression-output/
 data/local-secret-vault.json
 data/workflow-data*.json
 vendor/
+competition/runs/

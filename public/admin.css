@@ -738,6 +738,101 @@ code {
   color: var(--muted);
 }
 
+.workflow-reliability-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.workflow-reliability-summary strong {
+  color: var(--text);
+}
+
+.runtime-instance-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 16px 18px 0;
+}
+
+.runtime-instance-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8fbff;
+}
+
+.runtime-instance-row > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.runtime-instance-row > div:last-child {
+  justify-items: end;
+}
+
+.runtime-instance-row strong,
+.runtime-instance-row small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runtime-instance-row small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.workflow-conflict-list {
+  display: grid;
+  gap: 10px;
+  padding: 16px 18px;
+}
+
+.workflow-conflict-empty {
+  padding: 14px;
+  border: 1px solid #b7ebc6;
+  border-radius: 8px;
+  background: #f0fdf4;
+  color: #16723a;
+}
+
+.workflow-conflict-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 18px;
+  padding: 14px;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  background: #fff7f7;
+}
+
+.workflow-conflict-row p {
+  margin: 6px 0;
+  color: #7f1d1d;
+}
+
+.workflow-conflict-row small {
+  color: var(--muted);
+}
+
+.workflow-conflict-actions {
+  display: flex;
+  gap: 8px;
+}
+
 @media (max-width: 1320px) {
   .metric-grid {
     grid-template-columns: repeat(7, minmax(132px, 1fr));
@@ -768,5 +863,17 @@ code {
 
   .metric-grid {
     grid-template-columns: repeat(7, minmax(132px, 1fr));
+  }
+
+  .workflow-conflict-row {
+    grid-template-columns: 1fr;
+  }
+
+  .runtime-instance-list {
+    grid-template-columns: 1fr;
+  }
+
+  .workflow-conflict-actions {
+    justify-content: flex-start;
   }
 }

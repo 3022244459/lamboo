@@ -1,5 +1,7 @@
 const state = {
   admin: null,
+  workflowHealth: null,
+  workflowConflicts: [],
   token: localStorage.getItem("lamboo_admin_token") || "",
   view: location.hash.replace("#", "") || "overview",
   userSearch: "",
@@ -358,6 +360,7 @@ function renderOverview(admin) {
   const errors = [...admin.errorLogs].slice(0, 5);
   els.pageContent.innerHTML = `
     ${renderMetrics(admin)}
+    ${renderWorkflowReliability()}
     <section class="grid-2">
       ${panel("用户与额度", "最近账号状态和 Token 使用", renderCompactUserTable(recentUsers), { icon: "users" })}
       ${panel("运营提醒", "订单、成本和异常需要优先关注", `
@@ -376,6 +379,62 @@ function renderOverview(admin) {
       ${panel("错误日志", "最近失败运行和需要排查的异常", renderLogsTable(errors), { icon: "logs" })}
     </section>
   `;
+}
+
+function renderWorkflowReliability() {
+  const health = state.workflowHealth || {};
+  const rootControl = health.rootControl || {};
+  const workspaceOutbox = health.outbox || {};
+  const rootOutbox = rootControl.outbox || {};
+  const instances = Array.isArray(health.instances) ? health.instances : [];
+  const activeInstances = instances.filter((instance) => instance.status === "active");
+  const instanceRows = instances.length
+    ? instances.map((instance) => {
+      const tone = instance.status === "active" ? "green" : instance.status === "draining" ? "amber" : "red";
+      const statusLabel = instance.status === "active" ? "运行中" : instance.status === "draining" ? "排空中" : "心跳失联";
+      return `
+        <article class="runtime-instance-row">
+          <div>
+            <strong>${escapeHtml(instance.instanceId || "未知实例")}</strong>
+            <small>${escapeHtml(instance.role || "replica")} · ${escapeHtml(instance.hostname || "-")}</small>
+          </div>
+          <div>
+            ${badge(statusLabel, tone)}
+            <small>心跳 ${formatNumber(Math.round((instance.heartbeatAgeMs || 0) / 1000))} 秒前</small>
+          </div>
+        </article>
+      `;
+    }).join("")
+    : '<div class="workflow-conflict-empty">尚未发现已注册的应用实例。</div>';
+  const conflicts = Array.isArray(state.workflowConflicts) ? state.workflowConflicts : [];
+  const statusTone = conflicts.length ? "red" : "green";
+  const rows = conflicts.length
+    ? conflicts.map((conflict) => `
+      <article class="workflow-conflict-row">
+        <div>
+          <strong>${escapeHtml(conflict.scope === "root_control" ? "根控制面冲突" : `账户工作区冲突：${conflict.accountId || "未知账户"}`)}</strong>
+          <p>${escapeHtml(conflict.errorMessage || conflict.errorCode || conflict.reason || "检测到并发版本冲突")}</p>
+          <small>预期 revision ${escapeHtml(conflict.expectedRevision ?? "-")} · ${escapeHtml(shortTime(conflict.updatedAt || conflict.createdAt))}</small>
+        </div>
+        <div class="workflow-conflict-actions">
+          <button data-action="resolve-workflow-conflict" data-resolution="keep_database" data-operation="${escapeHtml(conflict.operationId)}">保留数据库版本</button>
+          <button class="danger" data-action="resolve-workflow-conflict" data-resolution="apply_local" data-operation="${escapeHtml(conflict.operationId)}">应用本地版本</button>
+        </div>
+      </article>
+    `).join("")
+    : '<div class="workflow-conflict-empty">当前没有待处理的数据版本冲突。</div>';
+  return panel("数据一致性", "PostgreSQL 权威状态、持久写入队列和并发冲突", `
+    <div class="workflow-reliability-summary">
+      <span>${badge(rootControl.authoritative ? "根状态已托管" : "根状态待初始化", rootControl.authoritative ? "green" : "amber")}</span>
+      <span>根 revision <strong>${formatNumber(rootControl.revision || 0)}</strong></span>
+      <span>账户队列 <strong>${formatNumber(workspaceOutbox.pendingCount || 0)}</strong></span>
+      <span>根队列 <strong>${formatNumber(rootOutbox.pendingCount || 0)}</strong></span>
+      <span>运行实例 <strong>${formatNumber(activeInstances.length)} / ${formatNumber(instances.length)}</strong></span>
+      <span>${badge(`${conflicts.length} 个冲突`, statusTone)}</span>
+    </div>
+    <div class="runtime-instance-list">${instanceRows}</div>
+    <div class="workflow-conflict-list">${rows}</div>
+  `, { icon: "shield" });
 }
 
 function renderUsers(admin) {
@@ -456,6 +515,14 @@ function renderPlans(admin) {
             <label class="field">
               <span>席位数</span>
               <input type="number" min="1" step="1" data-plan-field="seats" value="${escapeHtml(plan.seats)}" />
+            </label>
+            <label class="field">
+              <span>电脑端设备</span>
+              <input type="number" min="0" step="1" data-plan-field="desktopDeviceLimit" value="${escapeHtml(plan.desktopDeviceLimit ?? 1)}" />
+            </label>
+            <label class="field">
+              <span>手机端设备</span>
+              <input type="number" min="0" step="1" data-plan-field="mobileDeviceLimit" value="${escapeHtml(plan.mobileDeviceLimit ?? 1)}" />
             </label>
           </div>
           <div class="feature-list">
@@ -589,8 +656,14 @@ async function loadDashboard() {
   els.status.textContent = "正在加载后台数据...";
   els.sidebarStatus.textContent = "连接中";
   try {
-    const payload = await api("/api/admin/dashboard");
+    const [payload, workflowHealth, workflowConflicts] = await Promise.all([
+      api("/api/admin/dashboard"),
+      api("/api/admin/workflow-health"),
+      api("/api/admin/workflow-conflicts"),
+    ]);
     state.admin = payload.admin || payload;
+    state.workflowHealth = workflowHealth || null;
+    state.workflowConflicts = Array.isArray(workflowConflicts?.conflicts) ? workflowConflicts.conflicts : [];
     if (!state.admin?.generatedAt || !state.admin?.overview) {
       throw new Error("后台数据格式不完整");
     }
@@ -630,6 +703,8 @@ function readPlanCardPayload(card) {
     amountCny: Number(field("amountCny") || 0),
     monthlyTokens: Number(field("monthlyTokens") || 0),
     seats: Number(field("seats") || 1),
+    desktopDeviceLimit: Number(field("desktopDeviceLimit") || 0),
+    mobileDeviceLimit: Number(field("mobileDeviceLimit") || 0),
     currency: "cny",
     features: {
       localRuntime: feature("localRuntime"),
@@ -705,6 +780,22 @@ async function handleAction(event) {
     }
     if (action === "save-plan") {
       await savePlanConfig(button);
+      return;
+    }
+    if (action === "resolve-workflow-conflict") {
+      const operationId = button.dataset.operation;
+      const resolution = button.dataset.resolution;
+      if (!operationId || !resolution) return;
+      const warning = resolution === "apply_local"
+        ? "确认使用本机暂存版本覆盖当前数据库版本？该操作会创建新的 revision。"
+        : "确认丢弃本机暂存版本，并恢复数据库中的权威版本？";
+      if (!confirm(warning)) return;
+      await api(`/api/admin/workflow-conflicts/${encodeURIComponent(operationId)}/resolve`, {
+        method: "POST",
+        body: JSON.stringify({ action: resolution }),
+      });
+      els.status.textContent = "数据冲突已处理。";
+      await loadDashboard();
       return;
     }
     if (action === "set-pro") {

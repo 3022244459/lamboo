@@ -1,0 +1,44 @@
+{
+  "id": "enterprise_context_retrieval",
+  "version": "1.0.0",
+  "name": "Enterprise Context Retrieval",
+  "provider": "lamboo/enterprise-context-runtime",
+  "category": "data",
+  "owner": "Code Agent",
+  "ownedBy": ["Code Agent", "QA Agent"],
+  "capabilities": ["data processing", "system integration", "order lookup", "logistics lookup", "knowledge retrieval", "rule retrieval"],
+  "configSchema": ["Built-in customer-service orders, logistics, customer profile, knowledge, and policy records"],
+  "actions": {
+    "execute": "Retrieve the exact order, logistics, customer, and enterprise-rule records for a case.",
+    "validate": "Reject a claimed lookup when no matching order evidence exists."
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "caseId": { "type": "string" },
+      "orderNo": { "type": "string" },
+      "rules": { "type": "array" },
+      "missionId": { "type": "string" }
+    }
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "enum": ["enterprise_context_retrieved"] },
+      "context": { "type": "object" },
+      "citations": { "type": "array", "items": { "type": "string" } },
+      "status": { "type": "string" }
+    },
+    "required": ["result", "context", "citations", "status"]
+  },
+  "deliverableTypes": ["enterprise_context", "order_evidence", "logistics_evidence", "policy_evidence"],
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "local_read_only",
+  "requiresConfig": false,
+  "builtIn": true,
+  "runtime": { "permissions": ["customer_record_read"], "dependencies": ["complaint_intake_normalizer"] },
+  "invocation": { "when": "A case requires grounded enterprise facts before a policy decision." },
+  "failureHandling": { "onMissingOrder": "blocked: ENTERPRISE_ORDER_EVIDENCE_MISSING", "retry": "Repair or connect the order data source, then rerun the same work package." },
+  "safetyBoundary": "Read-only; never invents order, delivery, customer, or policy facts and never performs a business action.",
+  "smokeTest": { "mode": "mock", "orderNo": "SO-1001" }
+}

@@ -1,12 +1,38 @@
 # lamboo
 
-这是一个不依赖 Dify / n8n 的 AI 原生交付工作台。核心不是聊天机器人，也不是固定节点流，而是：
+> 老板一句话，lamboo 调度一个 AI 原生团队完成交付。
+
+lamboo 是面向中小企业老板的 AI 原生交付工作台。它不是聊天机器人，
+也不是 Dify/n8n 式固定节点流：老板只给一个自然语言目标，CEO Agent
+创建统一 MissionPlan，从 19 个可审计 Agent 身份中按能力动态组队，
+AgentTeams/HiClaw 执行协作，QA 独立验收，最终交付可核验的文件、链接或
+外部系统回执。
 
 ```text
 Founder Command -> CEO MissionPlan -> Plan Verifier -> Worker Executor -> Deliverables
 ```
 
-老板只用一句自然语言提需求。CEO Agent 先理解真实目标、上下文、缺失配置和要交付的结果，再生成统一的 `MissionPlan`。后端只执行这份计划。
+老板不需要理解 Agent、节点、Prompt 或 API。CEO Agent 会识别真实目标、
+已有上下文、缺失配置和交付标准；无法完成的外部动作会明确返回
+`needs_config` / `blocked`，不会伪造成功。
+
+## GOAI Agent Infra 2026 比赛入口
+
+本仓库的比赛主场景是 **Lamboo Commerce 企业客户投诉与交付异常自主闭环**：
+投诉受理、企业上下文检索、解决方案设计、受控业务动作、独立 QA 与客户
+交付组成一个动态 AgentTeams 团队。成功、QA 返工和高风险审批阻塞三种
+路径都可确定性重放。
+
+```bash
+npm run competition:preflight
+npm run competition:replay:all
+npm run competition:verify
+npm run competition:secret-scan
+```
+
+完整环境准备、真实 HiClaw 重跑、证据目录和现场演示步骤见
+[`competition/README.md`](competition/README.md)。开源边界见
+[`NOTICE`](NOTICE) 与 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 ## 核心架构
 
@@ -14,14 +40,12 @@ Founder Command -> CEO MissionPlan -> Plan Verifier -> Worker Executor -> Delive
 
    DeepSeek 负责理解老板命令，结合上下文生成结构化 `MissionPlan`。它不按关键词判断“小程序 / PDF / 监控”。
 
-2. **Capability Registry**
+2. **Capability Registry 与 19 个 Agent 身份**
 
-   系统把四个员工的能力告诉 CEO：
-
-   - Design Agent：产品流程、页面、老板一屏清单、UI 状态。
-   - Code Agent：代码、脚本、PDF、连接器、API、文件处理。
-   - QA Agent：验收、回归、误报漏报验证、产物校验。
-   - CS Agent / Craft：邮件、客户成功、长期扫描、反馈回流。
+   系统维护 1 个 CEO Manager 和 18 个专业 Worker 身份。CEO 依据
+   MissionPlan 的能力、依赖、访问范围和并发限制动态选择至少三个 Agent，
+   而不是把所有请求固定发给同一组角色。完整、机器可读的身份目录位于
+   `competition/agentteams/identities/identity-catalog.json`。
 
 3. **Context Memory**
 
@@ -43,7 +67,7 @@ Founder Command -> CEO MissionPlan -> Plan Verifier -> Worker Executor -> Delive
 
 ## 快速启动
 
-```powershell
+```bash
 npm run dev
 ```
 
@@ -66,7 +90,7 @@ http://127.0.0.1:4179
 
 ## 验证
 
-```powershell
+```bash
 npm run check:mission-plan
 npm run selftest
 ```
@@ -75,8 +99,8 @@ npm run selftest
 
 真实 CEO 模型 smoke test 需要显式打开，避免日常误消耗额度：
 
-```powershell
-$env:RUN_LIVE_MISSION_PLAN_SMOKE="1"
+```bash
+RUN_LIVE_MISSION_PLAN_SMOKE=1 npm run smoke:mission-plan:live
 npm run smoke:mission-plan:live
 ```
 
@@ -84,9 +108,9 @@ npm run smoke:mission-plan:live
 
 DeepSeek 响应较慢时可以单独跑某个案例：
 
-```powershell
-$env:RUN_LIVE_MISSION_PLAN_SMOKE="1"
-$env:SMOKE_CASE="reuse-previous-recipient"
+```bash
+RUN_LIVE_MISSION_PLAN_SMOKE=1 \
+SMOKE_CASE=reuse-previous-recipient \
 npm run smoke:mission-plan:live
 ```
 

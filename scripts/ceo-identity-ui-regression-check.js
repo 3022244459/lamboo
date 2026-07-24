@@ -5,7 +5,7 @@ const path = require("node:path");
 process.env.CEO_DISPATCH_PROVIDER ||= "deepseek";
 process.env.DEEPSEEK_MODEL ||= "deepseek-v4-pro";
 
-const { buildCeoContextMemory, buildCeoFastReplyResult } = require("../server");
+const { buildCeoContextMemory, buildFounderIntentDirectReplyPlan } = require("../server");
 
 const root = path.resolve(__dirname, "..");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
@@ -19,14 +19,25 @@ function assertCeoIdentityReply() {
   ];
 
   for (const prompt of prompts) {
-    const result = buildCeoFastReplyResult({ profile: {}, dataSources: [] }, { prompt });
-    assert.ok(result, `expected fast CEO reply for: ${prompt}`);
-    assert.equal(result.missionPlan.missionType, "owner_reply");
-    assert.equal(result.missionPlan.shouldCreateNewMission, false);
-    assert.equal(result.missionPlan.tasks.length, 0);
-    assert.equal(result.missionPlan.missionTitle, "CEO 模型身份说明");
-    assert.match(result.missionPlan.ceoReply, /deepseek\s*\/\s*deepseek-v4-pro/i);
-    assert.doesNotMatch(result.missionPlan.ceoReply, /基于\s*Claude|Claude\s*系列模型|Anthropic\s*的\s*Claude/i);
+    const isChinese = /[\u3400-\u9fff]/.test(prompt);
+    const ownerReply = isChinese
+      ? "我是 lamboo 的 CEO Brain，当前由 deepseek / deepseek-v4-pro 提供模型能力。"
+      : "I am lamboo's CEO Brain, currently powered by deepseek / deepseek-v4-pro.";
+    const result = buildFounderIntentDirectReplyPlan(prompt, {
+      outcomeMode: "answer",
+      executionMode: "none",
+      userLanguage: isChinese ? "zh-CN" : "other",
+      requestedOutcome: prompt,
+      ownerReply,
+      confidence: 0.99,
+    });
+    assert.equal(result.missionType, "owner_reply");
+    assert.equal(result.shouldCreateNewMission, false);
+    assert.equal(result.tasks.length, 0);
+    assert.match(result.ceoReply, /deepseek\s*\/\s*deepseek-v4-pro/i);
+    if (isChinese) assert.match(result.ceoReply, /我是 lamboo 的 CEO Brain/);
+    assert.doesNotMatch(result.ceoReply, /My job is|For status/i);
+    assert.doesNotMatch(result.ceoReply, /基于\s*Claude|Claude\s*系列模型|Anthropic\s*的\s*Claude/i);
   }
 }
 
@@ -54,17 +65,6 @@ function assertFloatingCeoIndependentFromDrawers() {
 }
 
 function assertCeoCurrentDateReplyUsesAuthoritativeClock() {
-  const result = buildCeoFastReplyResult(
-    { profile: {}, dataSources: [] },
-    { prompt: "\u4eca\u5929\u662f\u51e0\u53f7", now: new Date("2026-07-10T04:00:00.000Z") },
-  );
-  assert.ok(result, "current-date question should use the deterministic CEO fast reply");
-  assert.equal(result.missionPlan.missionType, "owner_reply");
-  assert.equal(result.missionPlan.shouldCreateNewMission, false);
-  assert.equal(result.missionPlan.tasks.length, 0);
-  assert.equal(result.missionPlan.missionTitle, "CEO \u5f53\u524d\u65e5\u671f");
-  assert.match(result.missionPlan.ceoReply, /2026\u5e747\u670810\u65e5/);
-  assert.match(result.missionPlan.ceoReply, /\u661f\u671f\u4e94/);
   const contextMemory = buildCeoContextMemory(
     "\u4eca\u5929\u662f\u51e0\u53f7",
     null,
@@ -74,6 +74,19 @@ function assertCeoCurrentDateReplyUsesAuthoritativeClock() {
   );
   assert.equal(contextMemory.runtimeClock.isoDate, "2026-07-10");
   assert.equal(contextMemory.runtimeClock.timeZone, "Asia/Shanghai");
+  const result = buildFounderIntentDirectReplyPlan("\u4eca\u5929\u662f\u51e0\u53f7", {
+    outcomeMode: "answer",
+    executionMode: "none",
+    userLanguage: "zh-CN",
+    requestedOutcome: "询问当前日期",
+    ownerReply: "今天是2026年7月10日，星期五。",
+    confidence: 0.99,
+  }, contextMemory);
+  assert.equal(result.missionType, "owner_reply");
+  assert.equal(result.shouldCreateNewMission, false);
+  assert.equal(result.tasks.length, 0);
+  assert.match(result.ceoReply, /2026\u5e747\u670810\u65e5/);
+  assert.match(result.ceoReply, /\u661f\u671f\u4e94/);
 }
 
 function assertCanvasCeoUsesSingleSixFrameSprite() {
@@ -131,12 +144,35 @@ function assertExecutionFeedbackFlow() {
   assert.match(app, /if \(getMissionPlan\(mission\)\) return "plan";/, "a new plan should show the Mission Plan drawer");
   assert.match(app, /data-open-ceo-deliverables=/, "CEO completion message should link to deliverables");
   assert.match(app, /我已经整理出「\$\{title\}」，并生成 Markdown 和 PDF 两份文档交付给您。点击/, "CEO should summarize Markdown and PDF completion in Chinese");
-  assert.match(app, /const message = finalMessage \|\| sanitizeCeoAssistantMessage/, "the completed delivery summary should replace the ordinary floating message");
+  assert.match(app, /const assistantMessage = sanitizeCeoAssistantMessage\(getCeoAssistantMessage\(\)\)/, "new CEO replies should take precedence over stale delivery summaries");
+  assert.match(app, /const showDeliveryLink = Boolean\(finalMessage && message === finalMessage && !pendingCeoCommand\)/, "delivery links should only appear for the current final reply");
+  assert.match(app, /function beginCeoOpsCommandReset\(/, "a new CEO command should smoothly retire the old drawer");
+  assert.match(app, /finishCeoOpsCommandReset\(\);[\s\S]*updateFromPayload\(payload\)/, "new mission state should open drawers only after the old drawer reset completes");
+  assert.doesNotMatch(app, /await sleep\(850\)|await sleep\(350\)/, "worker execution should not add artificial latency");
   assert.match(app, /function requestedDocumentFormatForDeliverableUi\(/, "each document deliverable should resolve its own format");
   assert.match(app, /primaryFormat === "pdf"[\s\S]*\? pdfHref/, "PDF deliverables must open the PDF URL");
   const taskUi = app.slice(app.indexOf("function renderEnterpriseTaskSplit("), app.indexOf("function renderEnterpriseOperations("));
   const drawerUi = app.slice(app.indexOf("function renderEnterpriseDeliverablesPanel("), app.indexOf("function getCeoMotionElements("));
   assert.doesNotMatch(`${taskUi}\n${drawerUi}`, /鎵ц涓\?"\$\{elapsed\}|鐩爣|浜у嚭|鏌ョ湅鍏ㄩ儴|闃诲涓庝緷璧\?|鏈€杩戣繍琛\?|瀹℃壒杈撳叆/, "execution cards and drawers must not retain known mojibake labels");
+}
+
+function assertBlockedPlanMessagesStayLocalized() {
+  const app = read("public/app.js");
+  assert.match(
+    app,
+    /This mission has not \(\?:executed\|started execution\)\|Plan Verifier/,
+    "cached English verifier replies should be recognized for compatibility localization",
+  );
+  assert.match(
+    app,
+    /当前任务需要多渠道通知能力，但通知服务凭证尚未配置/,
+    "missing notification configuration should be explained in Chinese",
+  );
+  assert.match(
+    app,
+    /任务尚未开始。执行前检查发现：\$\{reason\}/,
+    "blocked MissionPlan replies should use the localized verifier explanation",
+  );
 }
 
 function main() {
@@ -146,6 +182,7 @@ function main() {
   assertCanvasCeoUsesSingleSixFrameSprite();
   assertDrawerOpenUsesSingleFlipMotion();
   assertExecutionFeedbackFlow();
+  assertBlockedPlanMessagesStayLocalized();
   console.log("CEO identity and UI regression check passed.");
 }
 

@@ -1,7 +1,7 @@
 {
   "id": "web_research",
   "name": "Web Research",
-  "provider": "brave/bing/tavily/serper + GitHub public API + url-fetch",
+  "provider": "capability-selected research adapters",
   "category": "research",
   "owner": "Code Agent",
   "ownedBy": ["CEO Agent", "Code Agent", "QA Agent"],
@@ -15,12 +15,12 @@
     "webpage reading",
     "source citation",
     "current information lookup",
-    "public GitHub repository and Agent Skill search fallback"
+    "structured repository research"
   ],
   "configSchema": [
     "BRAVE_SEARCH_API_KEY or BING_SEARCH_API_KEY or TAVILY_API_KEY or SERPER_API_KEY for search",
     "Direct URL fetch works without a search provider",
-    "Public GitHub repository search falls back to the read-only GitHub REST API"
+    "Specialized read-only adapters are selected from structured source and output requirements"
   ],
   "envKeysAny": [
     "BRAVE_SEARCH_API_KEY",
@@ -29,23 +29,29 @@
     "SERPER_API_KEY"
   ],
   "actions": {
-    "search": "Search the web through a configured legal search provider.",
-    "fetch_url": "Read a provided URL and return title/text preview/citations.",
-    "github_public_search": "Search public GitHub repositories without requiring a general web-search provider."
+    "search": "Select a compatible ready search adapter from the research contract.",
+    "fetch_url": "Read a provided URL and return title/text preview/citations."
   },
   "inputSchema": {
-    "query": "string",
-    "url": "string",
-    "urls": "string[]",
-    "limit": "number",
-    "recencyDays": "number"
+    "type": "object",
+    "properties": {
+      "missionId": { "type": "string" },
+      "action": { "type": "string", "enum": ["search", "fetch_url"] },
+      "query": { "type": "string" },
+      "urls": { "type": "array", "items": { "type": "string" } },
+      "limit": { "type": "number" },
+      "researchSpec": { "type": "object" }
+    }
   },
   "outputSchema": {
-    "researchPlan": "Object<{queries,urls,providerPolicy,safety,citationRequirements}>",
-    "sources": "Array<{title,url,snippet}>",
-    "pages": "Array<{url,title,textPreview}>",
-    "citations": "string[]",
-    "status": "completed | needs_config | blocked"
+    "type": "object",
+    "properties": {
+      "adapterMode": { "type": "string" },
+      "skillId": { "type": "string" },
+      "result": { "type": "string" },
+      "research": { "type": "object" }
+    },
+    "required": ["adapterMode", "skillId", "result", "research"]
   },
   "deliverableTypes": [
     "web_research",

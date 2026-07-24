@@ -1,0 +1,64 @@
+{
+  "id": "artifact_verification",
+  "version": "1.0.0",
+  "name": "Artifact Evidence Verification",
+  "provider": "lamboo/qa-runtime",
+  "category": "qa",
+  "owner": "QA Agent",
+  "ownedBy": ["QA Agent"],
+  "capabilities": [
+    "acceptance testing",
+    "artifact validation",
+    "evidence verification",
+    "release gate"
+  ],
+  "configSchema": [
+    "Built-in Lamboo ToolRun and MissionPlan audit runtime"
+  ],
+  "actions": {
+    "execute": "Verify declared upstream work packages against concrete completed ToolRuns.",
+    "validate": "Reject missing, fabricated, cross-Mission, cross-work-package, and preflight-only evidence."
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "missionId": { "type": "string" },
+      "workPackageId": { "type": "string" },
+      "inputRefs": { "type": "array", "items": { "type": "string" } },
+      "acceptanceCriteria": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["missionId", "workPackageId", "inputRefs"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "enum": ["artifact_verification_passed"] },
+      "sourceEvidenceRefs": { "type": "array", "items": { "type": "string" } },
+      "checks": { "type": "array", "items": { "type": "object" } }
+    },
+    "required": ["result", "sourceEvidenceRefs", "checks"]
+  },
+  "deliverableTypes": ["qa_report", "acceptance_report", "verification_evidence"],
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "local_read_only",
+  "requiresConfig": false,
+  "builtIn": true,
+  "runtime": {
+    "permissions": ["mission_audit_read", "tool_run_read", "artifact_read"],
+    "dependencies": ["lamboo-toolrun-store", "lamboo-deliverable-manifest"]
+  },
+  "invocation": {
+    "when": "A work package or final delivery declares completion and needs independent QA evidence before release."
+  },
+  "failureHandling": {
+    "onMissingEvidence": "rework_required: ARTIFACT_VERIFICATION_SOURCE_EVIDENCE_REQUIRED",
+    "onInvalidEvidence": "Return the exact failed check and owning work package; never promote the mission to completed."
+  },
+  "safetyBoundary": "Read-only QA gate. It cannot fabricate evidence, modify business records, approve high-risk actions, or replace the producing Agent's ToolRun.",
+  "smokeTest": {
+    "mode": "mock",
+    "missionId": "mission_smoke",
+    "workPackageId": "task_qa",
+    "inputRefs": ["task_source"]
+  }
+}

@@ -210,8 +210,10 @@ assert(
 );
 const generatorBody = bodyOfFunction(server, "generateMissionPlan");
 assert(
-  "CEO planner can revise invalid plans multiple times before blocking",
-  /attempt\s*<\s*3/.test(generatorBody),
+  "CEO planner uses a bounded configurable revision loop before blocking",
+  /CEO_PLAN_MAX_REVISIONS/.test(generatorBody)
+    && /Math\.min\(3/.test(generatorBody)
+    && /attempt\s*<\s*maxRevisions/.test(generatorBody),
 );
 const critiqueNormalizerBody = bodyOfFunction(server, "normalizeMissionPlanCritique");
 assert(
@@ -233,9 +235,11 @@ assert(
 assert(
   "Plan Verifier catches missionType/deliverables self-mismatch without reading prompt keywords",
   /function missionPlanExpectedFamilyFromMissionType/.test(server)
+    && /function missionPlanAcceptableFamiliesFromMissionType/.test(server)
     && /const expectedDeliverableFamily = missionPlanExpectedFamilyFromMissionType\(plan\.missionType\)/.test(verifierSelfContradictionBody)
+    && /const acceptableDeliverableFamilies = missionPlanAcceptableFamiliesFromMissionType\(plan\.missionType\)/.test(verifierSelfContradictionBody)
     && /MISSION_TYPE_DELIVERABLE_MISMATCH/.test(verifierSelfContradictionBody)
-    && /missionPlanHasDeliverableFamily\(plan,\s*expectedDeliverableFamily\)/.test(verifierSelfContradictionBody),
+    && /missionPlanHasDeliverableFamily\(plan,\s*acceptableDeliverableFamilies\)/.test(verifierSelfContradictionBody),
 );
 assert(
   "Plan Verifier catches production tasks that have no concrete deliverable",
@@ -246,16 +250,19 @@ assert(
 );
 const taskNormalizerBody = bodyOfFunction(server, "normalizeMissionPlanTask");
 assert(
-  "MissionPlan task normalization preserves unknown workers for Plan Verifier",
-  /invalidWorker:\s*true/.test(taskNormalizerBody)
+  "MissionPlan task normalization preserves dynamic specialist contracts",
+  /invalidWorker:\s*false/.test(taskNormalizerBody)
     && /rawWorker/.test(taskNormalizerBody)
+    && /executionProtocol/.test(taskNormalizerBody)
+    && /roleId/.test(taskNormalizerBody)
+    && /requiredCapabilities/.test(taskNormalizerBody)
     && !/if \(!capability\) return null;/.test(taskNormalizerBody),
 );
 assert(
-  "Plan Verifier rejects workers outside the Capability Registry",
-  /const unknownWorkerTasks = tasks\.filter/.test(verifierSelfContradictionBody)
-    && /UNKNOWN_WORKER/.test(verifierSelfContradictionBody)
-    && /getAgentCapability\(task\.stageKey \|\| task\.worker \|\| task\.agent\)/.test(verifierSelfContradictionBody),
+  "Plan Verifier delegates dynamic staffing failures to StaffingEngine",
+  /plan\.staffing\?\.blocked/.test(verifierSelfContradictionBody)
+    && /WORK_PACKAGE_STAFFING_BLOCKED/.test(verifierSelfContradictionBody)
+    && !/UNKNOWN_WORKER/.test(verifierSelfContradictionBody),
 );
 assert(
   "Plan Verifier blocks explicit missing information before execution",
@@ -605,6 +612,35 @@ assert(
 const normalizePlanBody = bodyOfFunction(server, "normalizeMissionPlan");
 const missionPlanSchemaBody = bodyOfFunction(server, "missionPlanSchema");
 assert(
+  "MissionPlan V2 exposes explicit work-package execution contracts",
+  /executionBudget/.test(missionPlanSchemaBody)
+    && /outputContract/.test(missionPlanSchemaBody)
+    && /acceptanceContract/.test(missionPlanSchemaBody)
+    && /accessPolicy/.test(missionPlanSchemaBody)
+    && /modelRequirements/.test(missionPlanSchemaBody),
+);
+assert(
+  "MissionPlan verification is gated by the generic work-package graph",
+  /buildWorkPackageGraph\(plan\)/.test(bodyOfFunction(server, "verifyMissionPlan"))
+    && /WORK_PACKAGE_STAFFING_BLOCKED/.test(bodyOfFunction(server, "verifyMissionPlan")),
+);
+assert(
+  "Compatibility work orders retain independent work-package contracts",
+  /workPackageGraphVersion/.test(bodyOfFunction(server, "missionPlanToWorkOrders"))
+    && /workPackages/.test(bodyOfFunction(server, "missionPlanToWorkOrders")),
+);
+assert(
+  "Mission execution uses the dependency-aware work-package endpoint",
+  /executeWorkPackageGraph/.test(bodyOfFunction(server, "executeMissionWorkPackages"))
+    && server.includes("work-packages\\/run")
+    && /work-package-execution\.v2/.test(bodyOfFunction(server, "executeMissionWorkPackages")),
+);
+assert(
+  "CEO frontend starts one DAG execution instead of looping over four carrier endpoints",
+  app.includes("/work-packages/run")
+    && app.includes('runningKey: "work_packages"'),
+);
+assert(
   "MissionPlan schema exposes structured requiredPermissions for CEO permission planning",
   /requiredPermissions/.test(missionPlanSchemaBody)
     && /capabilityId/.test(missionPlanSchemaBody)
@@ -849,16 +885,19 @@ const verifierBody = bodyOfFunction(server, "verifyMissionPlan");
   "WATCH_WITHOUT_DELIVERABLE",
   "WATCH_SOURCE_UNSPECIFIED",
   "WATCH_AS_APP_DELIVERY",
-  "APP_WITHOUT_CODE",
-  "NEW_APP_WITHOUT_DESIGN",
-  "APP_WITHOUT_CRAFT",
-  "DOCUMENT_WITHOUT_CODE",
-  "DELIVERABLE_WITHOUT_QA",
+  "DELIVERABLE_WITHOUT_PRODUCER",
+  "DELIVERABLE_PRODUCER_CAPABILITY_MISMATCH",
+  "DELIVERABLE_WITHOUT_ACCEPTANCE",
+  "OUTBOUND_WITHOUT_DELIVERY_CAPABILITY",
   "FOLLOW_UP_WITHOUT_CONTEXT",
   "REFERENCE_CONTEXT_SHOULD_FOLLOW_UP",
 ].forEach((code) => {
   assert(`Plan Verifier checks ${code}`, verifierBody.includes(code));
 });
+assert(
+  "Plan Verifier no longer requires fixed Design, Code, QA, or Craft carriers",
+  !/APP_WITHOUT_CODE|NEW_APP_WITHOUT_DESIGN|APP_WITHOUT_CRAFT|DOCUMENT_WITHOUT_CODE|FILE_WITHOUT_CODE|GRAPHIC_WITHOUT_CODE|VIDEO_WITHOUT_CODE|DELIVERABLE_WITHOUT_QA|EMAIL_WITHOUT_CRAFT/.test(verifierBody),
+);
 const watchDeliverableBody = bodyOfFunction(server, "missionPlanWatchDeliverable");
 assert(
   "Watch deliverable resolution only uses explicit MissionPlan deliverables",
@@ -974,11 +1013,11 @@ assert(
     && !/"json"/.test(planDocumentDeliverableBody),
 );
 assert(
-  "Plan Verifier checks deliverable consistency through deliverable-family helpers",
-  /missionPlanHasAppDeliverable\(plan\)/.test(verifierBody)
-    && /missionPlanHasDocumentDeliverable\(plan\)/.test(verifierBody)
-    && /missionPlanHasFileDeliverable\(plan\)/.test(verifierBody)
-    && /missionPlanHasConcreteArtifactDeliverable\(plan\)/.test(verifierBody)
+  "Plan Verifier checks deliverable consistency through producer and acceptance contracts",
+  /missionPlanDeliverableFamilyFromType\(item\.type\)/.test(verifierBody)
+    && /missionPlanDeliverableProducer\(plan, deliverable\)/.test(verifierBody)
+    && /missionPlanTaskCanMaterializeDeliverable\(producer, deliverable\)/.test(verifierBody)
+    && /missionPlanHasIndependentAcceptance\(plan, producer\)/.test(verifierBody)
     && !/missionPlanHasDeliverable\(plan,\s*\[\/pdf\|document\|doc\|file/.test(verifierBody)
     && !/missionPlanHasDeliverable\(plan,\s*\[\/app\|mini_app/.test(verifierBody),
 );

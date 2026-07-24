@@ -27,19 +27,72 @@ services:
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: 4179
+      LAMBOO_RUNTIME_STATE_DIR: /app/runtime-state
+      WORKFLOW_EXECUTOR_INSTANCE_ID: app-primary
+      WORKFLOW_RUNTIME_INSTANCE_ROLE: primary
       CUSTOMER_SERVICE_STORAGE: postgres
       CUSTOMER_SERVICE_DATABASE_URL: postgres://lamboo_cs:${CUSTOMER_SERVICE_POSTGRES_PASSWORD}@postgres:5432/lamboo_customer_service
     volumes:
       - ./data:/app/data
+      - lamboo_app_primary_runtime:/app/runtime-state
       - ./outputs:/app/outputs
       - ./uploads:/app/uploads
       - ./agent-output:/app/agent-output
       - ./dist-desktop:/app/dist-desktop:ro
+      - ./secrets:/run/secrets:ro
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4179/api/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 30s
     networks:
-      - lamboo
+      lamboo:
+      lamboo_ha:
+        aliases:
+          - lamboo-app-cluster
+
+  app-replica:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ${LAMBOO_ENV_FILE:-.env.server}
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 4179
+      LAMBOO_RUNTIME_STATE_DIR: /app/runtime-state
+      WORKFLOW_EXECUTOR_INSTANCE_ID: app-replica
+      WORKFLOW_RUNTIME_INSTANCE_ROLE: replica
+      CUSTOMER_SERVICE_STORAGE: postgres
+      CUSTOMER_SERVICE_DATABASE_URL: postgres://lamboo_cs:${CUSTOMER_SERVICE_POSTGRES_PASSWORD}@postgres:5432/lamboo_customer_service
+    volumes:
+      - ./data:/app/data
+      - lamboo_app_replica_runtime:/app/runtime-state
+      - ./outputs:/app/outputs
+      - ./uploads:/app/uploads
+      - ./agent-output:/app/agent-output
+      - ./dist-desktop:/app/dist-desktop:ro
+      - ./secrets:/run/secrets:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4179/api/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 30s
+    networks:
+      lamboo:
+      lamboo_ha:
+        aliases:
+          - lamboo-app-cluster
 
   caddy:
     image: caddy:2-alpine
@@ -52,15 +105,24 @@ services:
       - lamboo_caddy_data:/data
       - lamboo_caddy_config:/config
     depends_on:
-      - app
+      app:
+        condition: service_healthy
+      app-replica:
+        condition: service_healthy
     networks:
       - lamboo
+      - lamboo_ha
 
 volumes:
   lamboo_postgres_data:
   lamboo_caddy_data:
   lamboo_caddy_config:
+  lamboo_app_primary_runtime:
+  lamboo_app_replica_runtime:
 
 networks:
   lamboo:
     driver: bridge
+  lamboo_ha:
+    external: true
+    name: lamboo_ha

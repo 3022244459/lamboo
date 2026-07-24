@@ -1,0 +1,48 @@
+{
+  "id": "complaint_intake_normalizer",
+  "version": "1.0.0",
+  "name": "Complaint Intake Normalizer",
+  "provider": "lamboo/commerce-runtime",
+  "category": "customer_service",
+  "owner": "CS Agent",
+  "ownedBy": ["CS Agent", "QA Agent"],
+  "capabilities": ["complaint intake", "customer service", "risk classification", "request normalization"],
+  "configSchema": ["Built-in Lamboo Commerce customer-service state"],
+  "actions": {
+    "execute": "Normalize an unstructured complaint into a deduplicated case, risk signals, requested actions, order reference, and compensation amount.",
+    "validate": "Require complaint text and preserve the original customer wording for audit."
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "complaintText": { "type": "string" },
+      "orderNo": { "type": "string" },
+      "externalMessageId": { "type": "string" },
+      "customer": { "type": "object" },
+      "missionId": { "type": "string" },
+      "workPackageId": { "type": "string" }
+    },
+    "required": ["complaintText"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "enum": ["complaint_intake_normalized"] },
+      "caseId": { "type": "string" },
+      "risk": { "type": "object" },
+      "requestedActions": { "type": "array", "items": { "type": "string" } },
+      "status": { "type": "string" }
+    },
+    "required": ["result", "caseId", "risk", "requestedActions", "status"]
+  },
+  "deliverableTypes": ["complaint_case", "risk_record", "normalized_request"],
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "local_business_state_write",
+  "requiresConfig": false,
+  "builtIn": true,
+  "runtime": { "permissions": ["customer_record_write"], "dependencies": ["customer-service-core"] },
+  "invocation": { "when": "A complaint or delivery-exception message needs structured triage before investigation." },
+  "failureHandling": { "onMissingInput": "blocked: COMPLAINT_TEXT_REQUIRED", "retry": "Provide the original complaint text without rewriting it." },
+  "safetyBoundary": "Does not send messages, promise refunds, approve compensation, or call an external platform.",
+  "smokeTest": { "mode": "mock", "complaintText": "Order SO-1001 was not received; please investigate." }
+}

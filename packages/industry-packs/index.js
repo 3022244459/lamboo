@@ -445,6 +445,7 @@ function validateIndustryPack(pack) {
 }
 
 const demandRuntime = require("./demand-runtime");
+const complaintClosure = require("./complaint-closure");
 
 module.exports = {
   REQUIRED_INDUSTRY_PACK_IDS,
@@ -455,4 +456,5 @@ module.exports = {
   buildIndustryProductBlueprint,
   validateIndustryPack,
   ...demandRuntime,
+  ...complaintClosure,
 };

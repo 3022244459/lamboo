@@ -9,6 +9,27 @@
 	header_up X-Forwarded-Proto {scheme}
 }
 
+(lamboo_backend) {
+	reverse_proxy {
+		dynamic a lamboo-app-cluster 4179 {
+			refresh 2s
+			versions ipv4
+		}
+		import lamboo_proxy_headers
+		lb_policy cookie lamboo_backend
+		lb_retries 2
+		lb_try_duration 5s
+		lb_try_interval 250ms
+		fail_duration 30s
+		max_fails 1
+		unhealthy_status 5xx
+		transport http {
+			dial_timeout 2s
+			response_header_timeout 30s
+		}
+	}
+}
+
 lamboo.work, www.lamboo.work, 8-210-91-128.sslip.io {
 	encode zstd gzip
 
@@ -18,9 +39,7 @@ lamboo.work, www.lamboo.work, 8-210-91-128.sslip.io {
 	@workspace path /app /app/
 	rewrite @workspace /index.html
 
-	reverse_proxy app:4179 {
-		import lamboo_proxy_headers
-	}
+	import lamboo_backend
 }
 
 app.lamboo.work {
@@ -29,9 +48,7 @@ app.lamboo.work {
 	@root path /
 	rewrite @root /index.html
 
-	reverse_proxy app:4179 {
-		import lamboo_proxy_headers
-	}
+	import lamboo_backend
 }
 
 admin.lamboo.work {
@@ -40,15 +57,11 @@ admin.lamboo.work {
 	@root path /
 	rewrite @root /admin.html
 
-	reverse_proxy app:4179 {
-		import lamboo_proxy_headers
-	}
+	import lamboo_backend
 }
 
 api.lamboo.work {
 	encode zstd gzip
 
-	reverse_proxy app:4179 {
-		import lamboo_proxy_headers
-	}
+	import lamboo_backend
 }

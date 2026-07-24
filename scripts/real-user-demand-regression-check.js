@@ -4,9 +4,10 @@ const path = require("node:path");
 const JSZip = require("jszip");
 
 const {
-  buildCeoFastReplyResult,
+  buildFounderIntentDirectReplyPlan,
   buildSkillCapabilityRegistry,
   createMissionShellFromPlan,
+  executeCeoCommand,
   executeMissionPlanCapabilityAdapters,
   executeSkillCapability,
   normalizeMissionPlan,
@@ -39,6 +40,18 @@ function makeData(overrides = {}) {
     artifacts: [],
     ...overrides,
   };
+}
+
+function directReplyPlanned(prompt, ownerReply) {
+  const missionPlan = buildFounderIntentDirectReplyPlan(prompt, {
+    outcomeMode: "answer",
+    executionMode: "none",
+    userLanguage: "zh-CN",
+    requestedOutcome: prompt,
+    ownerReply,
+    confidence: 0.99,
+  });
+  return { missionPlan, verification: missionPlan.verification };
 }
 
 function assertNoMojibake(value, label) {
@@ -133,16 +146,35 @@ function withClearedEnv(keys, fn) {
 
 async function assertDirectCeoReply() {
   const data = makeData();
-  const capabilityReply = buildCeoFastReplyResult(data, { prompt: "你好，你能做什么？" });
-  assert.ok(capabilityReply, "capability question should be handled as a direct CEO reply");
+  const capabilityPrompt = "你好，你能做什么？";
+  const capabilityReply = await executeCeoCommand(data, {
+    prompt: capabilityPrompt,
+    attachments: [],
+    autoRun: true,
+    plannedOverride: directReplyPlanned(
+      capabilityPrompt,
+      "我可以直接回答问题，也可以在你给出明确目标后组织调研、设计、开发和验收，并把真实结果交付给你。",
+    ),
+  });
   assert.equal(capabilityReply.commandMode, "direct_reply");
   assert.equal(capabilityReply.mission, null);
   assert.equal(capabilityReply.missionPlan.shouldCreateNewMission, false);
   assert.equal(capabilityReply.missionPlan.tasks.length, 0);
+  assert.equal(data.missions.length, 0);
+  assert.equal(data.agentRuns.length, 0);
+  assert.equal(data.toolRuns.length, 0);
   assertNoMojibake(capabilityReply.ceoReply, "CEO capability reply");
 
-  const modelReply = buildCeoFastReplyResult(data, { prompt: "你是什么模型？" });
-  assert.ok(modelReply, "model identity should be handled as a direct CEO reply");
+  const modelPrompt = "你是什么模型？";
+  const modelReply = await executeCeoCommand(data, {
+    prompt: modelPrompt,
+    attachments: [],
+    autoRun: true,
+    plannedOverride: directReplyPlanned(
+      modelPrompt,
+      "我是 lamboo 的 CEO Brain，当前由 deepseek / deepseek-v4-pro 提供模型能力。",
+    ),
+  });
   assert.match(modelReply.ceoReply, /deepseek-v4-pro|deepseek/i, "CEO model reply should report the configured DeepSeek brain");
   assert.equal(/claude/i.test(modelReply.ceoReply), false, "CEO model reply must not claim Claude when the configured brain is DeepSeek");
   assertNoMojibake(modelReply.ceoReply, "CEO model reply");
