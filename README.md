@@ -1,73 +1,168 @@
 # lamboo
 
+> One instruction, one AI-native team, real delivery.<br>
 > 老板一句话，lamboo 调度一个 AI 原生团队完成交付。
 
-lamboo 是面向中小企业老板的 AI 原生交付工作台。它不是聊天机器人，
-也不是 Dify/n8n 式固定节点流：老板只给一个自然语言目标，CEO Agent
-创建统一 MissionPlan，从 19 个可审计 Agent 身份中按能力动态组队，
-AgentTeams/HiClaw 执行协作，QA 独立验收，最终交付可核验的文件、链接或
-外部系统回执。
+lamboo 是面向中小企业老板和小型团队的 AI 原生交付工作台。它希望提供一种
+接近 Codex 的工作方式：用户只描述目标，不需要先学习 Agent、节点、Prompt、
+API 或工作流编排；系统负责理解任务、制定计划、组织协作、调用工具、检查结果，
+并交付真正可使用的文件、应用、报告、链接或外部系统回执。
+
+lamboo 不是一个只会对话的聊天机器人，也不依赖固定节点流来覆盖业务需求。
+所有自然语言目标统一进入同一套通用执行协议，由 CEO 根据当下上下文动态规划，
+而不是匹配某个业务专用 Handler。
 
 ```text
-Founder Command -> CEO MissionPlan -> Plan Verifier -> Worker Executor -> Deliverables
+Owner Request
+  -> CEO Brain
+  -> MissionPlan
+  -> Capability & Safety Check
+  -> Dynamic Staffing
+  -> AgentTeams Execution
+  -> Independent QA
+  -> Deliverable Manifest
+  -> Owner-visible Delivery
 ```
 
-老板不需要理解 Agent、节点、Prompt 或 API。CEO Agent 会识别真实目标、
-已有上下文、缺失配置和交付标准；无法完成的外部动作会明确返回
-`needs_config` / `blocked`，不会伪造成功。
+## 用户只需要说出目标
 
-## GOAI Agent Infra 2026 比赛入口
+例如：
 
-本仓库的比赛主场景是 **Lamboo Commerce 企业客户投诉与交付异常自主闭环**：
-投诉受理、企业上下文检索、解决方案设计、受控业务动作、独立 QA 与客户
-交付组成一个动态 AgentTeams 团队。成功、QA 返工和高风险审批阻塞三种
-路径都可确定性重放。
-
-```bash
-npm run competition:preflight
-npm run competition:replay:all
-npm run competition:verify
-npm run competition:secret-scan
+```text
+读取这份合同，提取所有价格、付款和违约条款。
+帮我调研最近一个月的行业变化，给出带来源的管理层报告。
+做一个员工签到小程序，异常补签需要审批。
+每天早上检查经营异常，只告诉我最重要的五件事。
+把刚才生成的文件发给之前那个收件人。
+做一个可以直接打开使用的客户服务工作台。
+生成一份演示文稿、一段宣传视频或一个数据看板。
 ```
 
-完整环境准备、真实 HiClaw 重跑、证据目录和现场演示步骤见
-[`competition/README.md`](competition/README.md)。开源边界见
-[`NOTICE`](NOTICE) 与 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+这些示例不是产品内置的固定流程。CEO Brain 会根据当前请求、对话上下文、已有
+产物、可用 Skill、数据权限和交付要求，实时生成 `MissionPlan` 与工作包依赖图。
+换一个完全不同的目标，仍然复用同一套规划、执行、验收和交付机制。
 
-## 核心架构
+## 通用执行模型
 
-1. **CEO Brain**
+### CEO Brain
 
-   DeepSeek 负责理解老板命令，结合上下文生成结构化 `MissionPlan`。它不按关键词判断“小程序 / PDF / 监控”。
+CEO Brain 负责理解用户真正想得到的结果，并决定：
 
-2. **Capability Registry 与 19 个 Agent 身份**
+- 这是直接回答、一次性交付，还是长期运行任务；
+- 需要哪些输入、专业角色、Skill 和企业连接器；
+- 哪些工作可以并行，哪些存在前置依赖；
+- 最终应交付什么，以及如何证明它真的完成；
+- 缺少配置、授权或能力时，是暂停、请求批准，还是获取新能力。
 
-   系统维护 1 个 CEO Manager 和 18 个专业 Worker 身份。CEO 依据
-   MissionPlan 的能力、依赖、访问范围和并发限制动态选择至少三个 Agent，
-   而不是把所有请求固定发给同一组角色。完整、机器可读的身份目录位于
-   `competition/agentteams/identities/identity-catalog.json`。
+后端执行 CEO 生成的 `MissionPlan`，不会用“看到 PDF 就走 PDF 分支”“看到监控
+就走监控分支”之类的关键词路由替代规划。
 
-3. **Context Memory**
+### Dynamic Staffing
 
-   CEO 每次会看到当前 Mission、历史产物、最近邮箱、数据源、个人中心配置和缺失项，所以可以理解“刚刚那个邮箱”“继续改刚才的小程序”“新做一个抽奖大转盘”。
+lamboo 维护一组具有明确职责、能力、工具权限和并发限制的 Agent Identity。
+Staffing Engine 根据每个 Mission 的实际工作包动态选择参与者，不预设固定团队，
+也不会把所有任务永远交给同一组 Agent。
 
-4. **Plan Verifier**
+设计、研究、工程、数据、质量、安全、交付和客户成功等角色可以按需加入；
+简单任务使用更小的团队，跨领域任务则形成带依赖关系的协作 DAG。
 
-   Verifier 不替 CEO 做业务决策，只检查计划是否自洽：
+### Capability Registry 与 Skill Runtime
 
-   - 要发邮件但没有收件人或 SMTP：阻塞。
-   - 要监控抖音但没有数据源：阻塞。
-   - 要做应用但没有 Code / QA：要求重规划。
-   - 要生成 PDF 但没有 Code / QA：要求重规划。
-   - 计划阶段声称“已经发送 / 已经完成”：要求重规划。
+能力不由页面上的功能菜单定义，而由统一 Capability Registry 与可审计的
+`skill-manifest.json` 定义。每个 Skill 声明输入、输出、风险、权限、配置需求、
+真实适配器和验证方式。
 
-5. **Executor**
+当 Mission 需要一个尚未具备的能力时，系统进入通用能力获取流程：
 
-   执行 CEO 的 `tasks[]`：创建 Watch Mission、派发 Design / Code / QA / Craft、调用 Codex CLI、生成 PDF、发送邮件、保存产物。
+```text
+Capability Gap
+  -> Source Discovery
+  -> Approval & Security Review
+  -> Isolated Install / Adapter Authoring
+  -> Smoke Test
+  -> Registry Promotion
+  -> Resume Original Mission
+```
+
+这使 lamboo 可以持续扩展新工具和新领域，而不需要为每一种用户说法增加业务专用
+分支。高风险能力必须经过批准、锁定版本、隔离安装、审计和回滚检查。
+
+### AgentTeams 协作
+
+`packages/agentteams-adapter` 将 lamboo 的 Mission、动态选人结果、工作包、上下文、
+状态和产物映射到 AgentTeams/HiClaw。AgentTeams 负责真实团队协作，lamboo 保留
+业务计划、能力治理、QA 和交付协议。
+
+AgentTeams 不是旁路演示：团队状态和执行事件会回写同一条 Mission Trace，最终
+完成状态仍由真实工具结果、产物与 QA 证据决定。
+
+### Verifier、QA 与真实交付
+
+Plan Verifier 在执行前检查计划是否自洽、安全并且可实现；QA Agent 在执行后检查
+真实结果。系统会验证：
+
+- 文件是否确实存在、可打开且格式正确；
+- 网页或应用是否可以运行；
+- 外部动作是否获得真实服务回执；
+- 研究结果是否满足来源、字段、数量和排序要求；
+- 交付内容是否与 CEO 承诺一致；
+- 失败、返工、审批和重试是否有完整 Trace。
+
+最终结果通过统一 Deliverable Manifest 交付。只有产物和验证证据成立，CEO 才能
+宣布完成。
+
+## 能力边界必须诚实
+
+lamboo 的目标是处理开放式任务，但“通用”不等于伪造能力。
+
+- 缺少账号、密钥、OAuth 或企业平台授权时返回 `needs_config`；
+- 高风险外部动作需要人工批准时返回 `approval_required`；
+- 工具不可用、验证失败或安全策略不允许时返回 `blocked`；
+- Mock 只用于明确的测试环境，不能冒充真实平台调用；
+- 新能力必须经过 Skill Runtime 注册和 QA 验证后才能用于生产任务。
+
+因此，lamboo 的能力边界由运行时可用能力、授权和安全策略决定，而不是由一张
+静态功能清单决定。
+
+## 混合运行架构
+
+lamboo 采用桌面运行时与云控制平面结合的架构：
+
+- 本地侧处理文件、附件、知识库、生成产物、凭证和 Codex CLI；
+- 云端负责账号、授权、套餐、跨设备状态和可选的团队协作；
+- 敏感业务数据默认保留在本地；
+- 外部服务通过可审计 Connector 和 Skill 接入；
+- Commerce、Factory、Service 等 Industry Pack 提供行业上下文与默认模块，但不
+  替代 CEO 的动态规划，也不把产品限制成行业关键词路由器。
+
+## 核心代码位置
+
+| 模块 | 作用 |
+| --- | --- |
+| `server.js` | CEO、Mission、Executor、Deliverable 与产品 API |
+| `packages/universal-agent-runtime` | 开放式任务的通用 Agent 执行协议 |
+| `packages/organization-runtime` | Agent Identity、动态选人与组织运行状态 |
+| `packages/work-package-runtime` | 工作包 DAG、依赖、执行和状态协议 |
+| `packages/agentteams-adapter` | Mission 与 AgentTeams/HiClaw 的双向映射 |
+| `packages/skill-runtime` | Skill 注册、能力缺口、安装、安全审计与调用 |
+| `packages/industry-packs` | 可配置的行业上下文、模块、KPI 与产品蓝图 |
+| `packages/hybrid-runtime` | 桌面本地运行时与云控制平面协同 |
+| `public/organization-office.js` | AI 原生团队的桌面工作台界面 |
 
 ## 快速启动
 
+环境要求：
+
+- Node.js 20 或更高版本；
+- npm；
+- 如需运行 AgentTeams/HiClaw，需安装并启动 Docker Desktop；
+- 真实模型、云服务和企业连接器按需配置，未配置时系统应明确阻塞。
+
 ```bash
+git clone https://github.com/3022244459/lamboo.git
+cd lamboo
+npm install
+cp .env.example .env
 npm run dev
 ```
 
@@ -77,47 +172,47 @@ npm run dev
 http://127.0.0.1:4179
 ```
 
-## 当前能力
+真实服务配置可参考 [`REAL_API_SETUP.md`](REAL_API_SETUP.md)，AgentTeams 适配说明
+见 [`docs/agentteams-adapter.md`](docs/agentteams-adapter.md)。
 
-- CEO 工作台：自然语言命令转 MissionPlan。
-- Worker Queue：按 CEO 计划动态派发四个员工。
-- Delivery Artifacts：根据 `deliverables[]` 展示老板可见结果。
-- Watch Missions：长期监控任务、定时扫描、输出一屏清单。
-- Personal Center：邮箱、部署、水印、签名、数据源配置。
-- Run Trace：Agent runs / jobs 状态、日志、错误和重试次数。
-- Knowledge / Eval：知识库、人工沉淀和评测集。
-- Codex CLI：Code / QA 可在 mission 专属目录真实写文件。
-
-## 验证
+## 工程验证
 
 ```bash
-npm run check:mission-plan
-npm run selftest
+npm run build
+npm test
+npm run check:universal-runtime
+npm run check:agentteams-adapter
+npm run check:skills
 ```
 
-`check:mission-plan` 是离线架构和行为检查。`selftest` 是端到端自检。
+其中：
 
-真实 CEO 模型 smoke test 需要显式打开，避免日常误消耗额度：
+- `build` 检查主要运行时、桌面端、云端与脚本入口；
+- `test` 执行平台安全、MissionPlan、Skill、组织运行时、行业包和真实用户需求回归；
+- `check:universal-runtime` 验证开放式自然语言目标统一通过通用执行协议；
+- `check:agentteams-adapter` 验证团队、工作包、上下文、状态和事件映射；
+- `check:skills` 验证 Capability Registry 与 Skill Manifest 契约。
 
-```bash
-RUN_LIVE_MISSION_PLAN_SMOKE=1 npm run smoke:mission-plan:live
-npm run smoke:mission-plan:live
-```
+需要真实模型、AgentTeams、云服务或企业账号的测试均使用独立的 live smoke 入口，
+避免在普通离线回归中伪造外部成功或误消耗额度。
 
-这个 smoke test 会让 CEO Brain 处理三个高风险场景：PDF 上下文里新建抽奖应用、复用“刚刚那个邮箱”、抖音长期监控缺数据源。它只验证 MissionPlan，不真正发送邮件或生成客户产物。
+## 设计原则
 
-DeepSeek 响应较慢时可以单独跑某个案例：
+- 一个统一 `MissionPlan` 协议，而不是一组业务关键词分支；
+- 动态组队，而不是固定几个 Agent 表演协作；
+- 可复用 Skill，而不是为单个请求增加一次性 Handler；
+- 真实产物与外部回执，而不是只有“已完成”的自然语言；
+- 独立 QA、失败返工和高风险审批，而不是默认成功；
+- 缺少能力或授权时诚实阻塞，而不是伪造连接；
+- 行业上下文增强通用核心，但不取代通用核心；
+- 用户只描述目标，系统负责把复杂执行过程组织起来。
 
-```bash
-RUN_LIVE_MISSION_PLAN_SMOKE=1 \
-SMOKE_CASE=reuse-previous-recipient \
-npm run smoke:mission-plan:live
-```
+## 开源与安全
 
-## 关键原则
+- 开源许可证：[`LICENSE`](LICENSE)
+- 贡献指南：[`CONTRIBUTING.md`](CONTRIBUTING.md)
+- 安全策略：[`SECURITY.md`](SECURITY.md)
+- 第三方依赖与归属：[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 
-- 后端不再预判需求类型。
-- 前端不再按“小程序 / PDF / 监控”硬渲染。
-- 所有新命令先走 CEO MissionPlan。
-- 旧 `dispatchStages` / `toolAction` 只保留为历史数据兼容。
-- 同一个员工可以收到多个子任务，但 UI 和执行层会合并成一个员工工单。
+提交 Issue 或安全报告时，请勿包含真实客户数据、密钥、Token、Cookie 或企业平台
+凭证。
