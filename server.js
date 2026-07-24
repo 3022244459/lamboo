@@ -25081,6 +25081,37 @@ function assertAdminRequest(req) {
   throw error;
 }
 
+function isLoopbackAddress(value = "") {
+  const address = String(value || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return address === "127.0.0.1"
+    || address === "::1"
+    || address === "::ffff:127.0.0.1"
+    || address.startsWith("127.");
+}
+
+function requestOriginatesFromLoopback(req = {}) {
+  const forwardedFor = String(req.headers?.["x-forwarded-for"] || "").split(",")[0].trim();
+  const realIp = String(req.headers?.["x-real-ip"] || "").trim();
+  const proxiedAddress = forwardedFor || realIp;
+  if (proxiedAddress) return isLoopbackAddress(proxiedAddress);
+  return isLoopbackAddress(req.socket?.remoteAddress || req.connection?.remoteAddress || "");
+}
+
+function assertLocalOperatorLoginRequest(req = {}) {
+  if (requestOriginatesFromLoopback(req)) return { actor: "local_runtime_operator" };
+  const configuredToken = String(process.env.ADMIN_TOKEN || ADMIN_TOKEN || "").trim();
+  const headerToken = String(req.headers?.["x-admin-token"] || "").trim();
+  const auth = String(req.headers?.authorization || "").trim();
+  const bearer = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+  if (configuredToken && (headerToken === configuredToken || bearer === configuredToken)) {
+    return { actor: "admin" };
+  }
+  const error = new Error("Local operator login is unavailable from the public network");
+  error.statusCode = 403;
+  error.code = "LOCAL_OPERATOR_LOGIN_FORBIDDEN";
+  throw error;
+}
+
 function recordStep(data, runId, stepName, input, output, startedAt, modelCost = 0) {
   const endedAt = Date.now();
   const step = {
@@ -32371,6 +32402,7 @@ async function handleApi(req, res, url) {
 
   if (method === "POST" && pathname === "/api/account/login") {
     try {
+      assertLocalOperatorLoginRequest(req);
       const body = await parseJson(req);
       const accountControl = loginAccount(data, body || {}, { env: process.env });
       const workspaceResult = ensureAccountWorkspaceData(

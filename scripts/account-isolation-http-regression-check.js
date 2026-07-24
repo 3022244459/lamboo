@@ -243,6 +243,17 @@ async function main() {
     assert.equal(ambiguousShare.response.status, 401);
     assert.equal(ambiguousShare.payload.code, "ACCOUNT_LOGIN_REQUIRED");
 
+    const publicOperatorLogin = await requestJson(baseUrl, "/api/account/login", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "203.0.113.42",
+        "X-Real-IP": "203.0.113.42",
+      },
+    });
+    assert.equal(publicOperatorLogin.response.status, 403);
+    assert.equal(publicOperatorLogin.payload.code, "LOCAL_OPERATOR_LOGIN_FORBIDDEN");
+
     const shareA = await requestJson(baseUrl, "/api/auth/share-session", {
       method: "POST",
       token: tokenA,
@@ -272,6 +283,7 @@ async function main() {
         accountBResolvedOnlyToB: true,
         guestSawNoCustomerData: true,
         ambiguousCookiesRejected: true,
+        publicOperatorLoginBlocked: true,
         sharedCookieHardened: true,
         logoutARevokedOnlyA: true,
       },
