@@ -22512,12 +22512,39 @@ async function sendAuthCodeEmail(data = {}, challenge = {}, code = "") {
   });
 }
 
-function authCookieHeader(token = "") {
-  return `lamboo_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${60 * 60 * 24 * 30}`;
+function authCookieRequestHostname(req = {}) {
+  const forwardedHost = String(req.headers?.["x-forwarded-host"] || "").split(",")[0].trim();
+  const host = forwardedHost || String(req.headers?.host || "").trim();
+  return host.replace(/:\d+$/, "").toLowerCase();
 }
 
-function clearAuthCookieHeader() {
-  return "lamboo_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0";
+function shouldShareAuthCookieAcrossLambooSubdomains(req = {}) {
+  if (String(req.headers?.["x-lamboo-auth-cookie-scope"] || "").toLowerCase() === "host-only") {
+    return false;
+  }
+  const hostname = authCookieRequestHostname(req);
+  return hostname === "lamboo.work" || hostname.endsWith(".lamboo.work");
+}
+
+function authCookieHeader(token = "", req = {}) {
+  const shared = shouldShareAuthCookieAcrossLambooSubdomains(req);
+  const attributes = [
+    "HttpOnly",
+    "SameSite=Lax",
+    "Path=/",
+    `Max-Age=${60 * 60 * 24 * 30}`,
+  ];
+  if (shared) attributes.push("Secure", "Domain=.lamboo.work");
+  return `lamboo_session=${encodeURIComponent(token)}; ${attributes.join("; ")}`;
+}
+
+function clearAuthCookieHeaders(req = {}) {
+  const base = "lamboo_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0";
+  if (!shouldShareAuthCookieAcrossLambooSubdomains(req)) return base;
+  return [
+    `${base}; Secure`,
+    `${base}; Secure; Domain=.lamboo.work`,
+  ];
 }
 
 function imapEscape(value) {
@@ -24944,6 +24971,9 @@ function cloudControlPlaneForwardHeaders(req = {}, extra = {}, env = process.env
   if (shouldAutoForwardLocalAdminToken(req, env) && !headers["x-admin-token"] && !headers.authorization) {
     const localAdminToken = String(env.CLOUD_ADMIN_TOKEN || env.ADMIN_TOKEN || "").trim();
     if (localAdminToken) headers["x-admin-token"] = localAdminToken;
+  }
+  if (String(env.DESKTOP_RUNTIME || "") === "1") {
+    headers["x-lamboo-auth-cookie-scope"] = "host-only";
   }
   return { ...headers, ...extra };
 }
@@ -32278,7 +32308,7 @@ async function handleApi(req, res, url) {
         },
         state: buildClientState(workspaceResult.data || data),
       }, {
-        "Set-Cookie": authCookieHeader(verified.sessionToken),
+        "Set-Cookie": authCookieHeader(verified.sessionToken, req),
       });
     } catch (error) {
       return sendError(res, error.statusCode || 400, error.message || "Login code verification failed", {
@@ -32286,6 +32316,25 @@ async function handleApi(req, res, url) {
         details: error.details || {},
       });
     }
+  }
+
+  if (method === "POST" && pathname === "/api/auth/share-session") {
+    const cookies = parseCookieHeader(req.headers?.cookie || "");
+    const sessionToken = String(cookies.lamboo_session || "").trim();
+    const sessionHash = localSessionHashFromRequest(req, process.env);
+    const sessionUser = findEmailLoginUserBySession(data, sessionHash);
+    if (!sessionToken || !sessionUser?.user?.accountId) {
+      return sendError(res, 401, "Account login is required", {
+        code: "ACCOUNT_LOGIN_REQUIRED",
+      });
+    }
+    return sendJson(res, 200, {
+      authenticated: true,
+      accountId: sessionUser.user.accountId,
+      workbenchUrl: "https://app.lamboo.work/",
+    }, {
+      "Set-Cookie": authCookieHeader(sessionToken, req),
+    });
   }
 
   if (method === "POST" && pathname === "/api/account/login") {
@@ -32319,7 +32368,7 @@ async function handleApi(req, res, url) {
         accountControl,
         state: buildClientState(createGuestWorkspaceData(data)),
       }, {
-        "Set-Cookie": clearAuthCookieHeader(),
+        "Set-Cookie": clearAuthCookieHeaders(req),
       });
     } catch (error) {
       return sendError(res, error.statusCode || 400, error.message || "Account logout failed", {

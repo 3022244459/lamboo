@@ -5,6 +5,8 @@ const path = require("node:path");
 const appJs = fs.readFileSync(path.join(__dirname, "..", "public", "app.js"), "utf8");
 const serverJs = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
 const stylesCss = fs.readFileSync(path.join(__dirname, "..", "public", "styles.css"), "utf8");
+const siteHtml = fs.readFileSync(path.join(__dirname, "..", "public", "site.html"), "utf8");
+const siteJs = fs.readFileSync(path.join(__dirname, "..", "public", "site.js"), "utf8");
 
 assert.match(appJs, /function mergeControlPlanePayload\(/, "frontend must merge cloud control plane payloads");
 assert.match(appJs, /function mergeControlPlanePayload\(payload = \{\}, options = \{\}\)/, "control plane merges must require explicit options");
@@ -46,6 +48,17 @@ assert.match(serverJs, /QRCode\.toDataURL\(checkout\.order\.qrCode/, "checkout r
 assert.doesNotMatch(appJs, /"\/api\/account\/login"/, "frontend must not use legacy direct account login");
 assert.match(appJs, /"\/api\/auth\/request-code"/, "frontend must request email login code");
 assert.match(appJs, /"\/api\/auth\/verify-code"/, "frontend must verify email login code");
+assert.match(siteHtml, /data-workbench-link[^>]*>进入工作台</, "website header must expose a direct workbench entry");
+assert.match(siteHtml, /https:\/\/app\.lamboo\.work\//, "website workbench entry must target the dedicated app subdomain");
+assert.match(siteJs, /async function enterWorkbench\(\)/, "website must coordinate session handoff before entering the workbench");
+assert.match(siteJs, /"\/api\/auth\/share-session"/, "website must promote an authenticated website session to the shared subdomain cookie");
+assert.match(siteJs, /if \(error\.status !== 401\)/, "guests must still reach the workbench login screen when no website session exists");
+assert.match(serverJs, /Domain=\.lamboo\.work/, "production login cookies must be shared across lamboo subdomains");
+assert.match(serverJs, /pathname === "\/api\/auth\/share-session"/, "server must expose a guarded website-to-workbench session handoff");
+assert.match(serverJs, /findEmailLoginUserBySession\(data, sessionHash\)/, "session handoff must validate the existing login before sharing it");
+assert.match(serverJs, /clearAuthCookieHeaders\(req\)/, "logout must clear both host-only and shared-domain cookies");
+assert.match(serverJs, /"x-lamboo-auth-cookie-scope"\] = "host-only"/, "desktop proxy login must request a localhost-compatible host-only cookie");
+assert.match(serverJs, /req\.headers\?\.\["x-lamboo-auth-cookie-scope"\][\s\S]*"host-only"/, "cloud auth must honor the desktop proxy's narrower cookie scope");
 assert.match(appJs, /data-account-logout/, "account menu must expose a logout action");
 assert.match(appJs, /function renderLogoutConfirmModal\(/, "logout should render an in-app confirmation modal");
 assert.match(appJs, /确定退出登录吗？/, "logout confirmation modal should ask the user before signing out");

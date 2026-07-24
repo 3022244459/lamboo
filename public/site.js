@@ -151,6 +151,27 @@
     return payload;
   }
 
+  function resolveWorkbenchUrl() {
+    const hostname = window.location.hostname.toLowerCase();
+    return hostname === "lamboo.work" || hostname.endsWith(".lamboo.work")
+      ? "https://app.lamboo.work/"
+      : "/app";
+  }
+
+  async function enterWorkbench() {
+    try {
+      await api("/api/auth/share-session", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+    } catch (error) {
+      if (error.status !== 401) {
+        console.warn("Unable to share the current website session with the workbench.", error);
+      }
+    }
+    window.location.assign(resolveWorkbenchUrl());
+  }
+
   let loginState = {
     open: false,
     step: "email",
@@ -222,6 +243,12 @@
       return;
     }
 
+    if (event.target.closest("[data-workbench-link]")) {
+      event.preventDefault();
+      await enterWorkbench();
+      return;
+    }
+
     if (event.target.closest("[data-login-close]")) {
       closeLoginModal();
       return;
@@ -280,7 +307,7 @@
           body: JSON.stringify({ challengeId: loginState.challengeId, code, device: buildClientDevicePayload() }),
         });
         setLoginState({ busy: false, notice: "登录成功，正在进入工作台。", noticeType: "success" });
-        window.location.href = "/app";
+        await enterWorkbench();
       } catch (error) {
         setLoginState({ busy: false, notice: error.message || "验证码验证失败。", noticeType: "error" });
       }
