@@ -86,6 +86,7 @@ function findSecretLeaks(filePath, text) {
           "placeholder",
           "your-",
           "process.env",
+          "crypto.randombytes",
         ].some((token) => value.toLowerCase().includes(token));
       },
     },

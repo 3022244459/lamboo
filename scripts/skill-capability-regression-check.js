@@ -1087,13 +1087,19 @@ async function main() {
             title: "Customer app",
             outputFormat: "web_app",
             channel: "public",
+            deploymentTarget: "cloudflare_runtime",
             recipient: "customer@example.com",
             ownerVisibleResult: "A public app link sent to customer@example.com.",
           },
         ],
       },
       "Build a web app, deploy it publicly, and send the link to customer@example.com.",
-      {},
+      {
+        deploymentDecision: {
+          provider: "cloudflare_runtime",
+          explicitlyConfirmed: true,
+        },
+      },
     );
     const publicAppHandoffIds = skillIdsFromMissionPlan(publicAppHandoffPlan);
     for (const id of ["cloudflare_runtime", "courier_notifications", "webapp_testing"]) {

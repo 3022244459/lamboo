@@ -26970,3 +26970,645 @@ body .enterprise-app .main[data-page="profile"] .profile-center-page {
     border-right: 0;
   }
 }
+
+/* 2026-07-26: owner-first capability assembly workbench. */
+body .enterprise-app .integration-command-page.integration-workbench-page {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 10px !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+}
+
+body .enterprise-app .integration-workbench-head {
+  flex: 0 0 auto;
+  padding: 8px 14px 4px !important;
+}
+
+body .enterprise-app .integration-workbench-layout {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+}
+
+body .enterprise-app .integration-workbench-notice,
+body .enterprise-app .integration-demand-banner {
+  position: relative;
+  z-index: 4;
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  margin: 0 14px;
+  padding: 10px 14px;
+  border: 1px solid rgba(191, 219, 254, 0.9);
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(239, 246, 255, 0.96), rgba(255, 255, 255, 0.94));
+  box-shadow: 0 14px 36px rgba(37, 99, 235, 0.08);
+}
+
+body .enterprise-app .integration-workbench-notice > span,
+body .enterprise-app .integration-demand-banner > span {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 12px;
+  background: #2563eb;
+  color: #fff;
+}
+
+body .enterprise-app .integration-workbench-notice strong,
+body .enterprise-app .integration-demand-banner strong {
+  display: block;
+  color: #0f172a;
+  font-size: 13px;
+}
+
+body .enterprise-app .integration-workbench-notice p,
+body .enterprise-app .integration-demand-banner p {
+  margin: 3px 0 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+body .enterprise-app .integration-workbench-notice > button {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.72);
+  color: #64748b;
+  cursor: pointer;
+}
+
+body .enterprise-app .integration-demand-banner {
+  border-color: rgba(59, 130, 246, 0.34);
+  background:
+    radial-gradient(circle at 92% 50%, rgba(96, 165, 250, 0.18), transparent 24%),
+    linear-gradient(135deg, rgba(239, 246, 255, 0.98), rgba(255, 255, 255, 0.96));
+}
+
+body .enterprise-app .integration-demand-banner > button {
+  min-height: 32px;
+  padding: 0 13px;
+  border: 1px solid rgba(37, 99, 235, 0.24);
+  border-radius: 999px;
+  background: #fff;
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+body .enterprise-app .integration-workbench-notice.ok {
+  border-color: rgba(34, 197, 94, 0.32);
+  background: rgba(240, 253, 244, 0.96);
+}
+
+body .enterprise-app .integration-workbench-notice.ok > span {
+  background: #16a34a;
+}
+
+body .enterprise-app .integration-workbench-notice.warn {
+  border-color: rgba(245, 158, 11, 0.34);
+  background: rgba(255, 251, 235, 0.97);
+}
+
+body .enterprise-app .integration-workbench-notice.warn > span,
+body .enterprise-app .integration-workbench-notice.working > span {
+  background: #d97706;
+}
+
+body .enterprise-app .integration-call-trace {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  margin: 0 24px 6px;
+  padding: 6px 10px;
+  border: 1px solid rgba(191, 219, 254, 0.72);
+  border-radius: 14px;
+  background: rgba(248, 251, 255, 0.84);
+  overflow: hidden;
+}
+
+body .enterprise-app .integration-call-trace > i {
+  position: relative;
+  flex: 1 1 36px;
+  max-width: 74px;
+  height: 2px;
+  background: linear-gradient(90deg, rgba(37, 99, 235, 0.18), #2563eb, rgba(37, 99, 235, 0.18));
+  background-size: 200% 100%;
+  animation: integrationSignalFlow 1.5s linear infinite;
+}
+
+body .enterprise-app .call-trace-node {
+  flex: 0 0 auto;
+  padding: 5px 9px;
+  border: 1px solid rgba(191, 219, 254, 0.86);
+  border-radius: 999px;
+  background: #fff;
+  color: #1e3a8a;
+  font-size: 11px;
+  font-weight: 820;
+}
+
+body .enterprise-app .integration-call-trace > small {
+  margin-left: auto;
+  overflow: hidden;
+  color: #64748b;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body .enterprise-app .integration-call-trace.idle > span {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #94a3b8;
+}
+
+body .enterprise-app .integration-call-trace.idle strong {
+  color: #334155;
+  font-size: 12px;
+}
+
+@keyframes integrationSignalFlow {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+
+body .enterprise-app .integration-canvas-body.integration-socket-matrix {
+  height: calc(100% - 126px) !important;
+}
+
+body .enterprise-app .integration-socket-zone.top {
+  grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)) !important;
+  grid-auto-rows: minmax(154px, auto) !important;
+}
+
+body .enterprise-app .integration-socket-zone.top .integration-socket-slot {
+  min-height: 154px !important;
+  overflow: hidden;
+}
+
+body .enterprise-app .integration-socket-slot.is-recommended {
+  border-color: rgba(37, 99, 235, 0.52) !important;
+  background:
+    radial-gradient(circle at 88% 12%, rgba(96, 165, 250, 0.20), transparent 28%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(239, 246, 255, 0.9)) !important;
+  animation: integrationRecommendationPulse 2.2s ease-in-out infinite;
+}
+
+body .enterprise-app .integration-socket-slot.is-called {
+  box-shadow: 0 20px 48px rgba(37, 99, 235, 0.14), inset 0 0 0 1px rgba(37, 99, 235, 0.14) !important;
+}
+
+body .enterprise-app .integration-socket-slot.just-loaded {
+  animation: integrationLoaded 700ms cubic-bezier(.2,.85,.25,1);
+}
+
+@keyframes integrationRecommendationPulse {
+  0%, 100% { box-shadow: 0 16px 36px rgba(37, 99, 235, 0.08), 0 0 0 0 rgba(37, 99, 235, 0.10); }
+  50% { box-shadow: 0 20px 46px rgba(37, 99, 235, 0.16), 0 0 0 7px rgba(37, 99, 235, 0.06); }
+}
+
+@keyframes integrationLoaded {
+  0% { transform: scale(.94); filter: saturate(.6); }
+  60% { transform: scale(1.025); }
+  100% { transform: scale(1); filter: saturate(1); }
+}
+
+body .enterprise-app .socket-placeholder {
+  flex-direction: column;
+  gap: 4px;
+  text-align: center;
+}
+
+body .enterprise-app .socket-placeholder small {
+  color: #94a3b8;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+body .enterprise-app .plugin-module,
+body .enterprise-app .plugin-dock-list .plugin-module,
+body .enterprise-app .plugin-module.slotted {
+  grid-template-columns: 5px 34px minmax(0, 1fr) !important;
+  gap: 7px !important;
+  padding: 8px !important;
+  overflow: hidden !important;
+}
+
+body .enterprise-app .plugin-module.slotted {
+  flex: 1 1 100% !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  min-height: 112px !important;
+}
+
+body .enterprise-app .plugin-module .plugin-logo,
+body .enterprise-app .plugin-module.slotted .plugin-logo {
+  width: 34px !important;
+  height: 34px !important;
+}
+
+body .enterprise-app .plugin-module .plugin-copy strong,
+body .enterprise-app .plugin-module.slotted .plugin-copy strong {
+  font-size: 12px !important;
+}
+
+body .enterprise-app .plugin-module .plugin-copy small {
+  -webkit-line-clamp: 2;
+  font-size: 10.5px;
+}
+
+body .enterprise-app .plugin-state-pill {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 5px;
+  padding: 3px 7px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+body .enterprise-app .plugin-state-pill.ready {
+  border-color: rgba(34, 197, 94, 0.24);
+  background: rgba(220, 252, 231, 0.82);
+  color: #047857;
+}
+
+body .enterprise-app .plugin-state-pill.pending {
+  border-color: rgba(245, 158, 11, 0.28);
+  background: rgba(254, 243, 199, 0.86);
+  color: #a16207;
+}
+
+body .enterprise-app .plugin-state-pill.error,
+body .enterprise-app .plugin-state-pill.blocked {
+  border-color: rgba(244, 63, 94, 0.24);
+  background: rgba(255, 228, 230, 0.86);
+  color: #be123c;
+}
+
+body .enterprise-app .plugin-state-pill.muted {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+body .enterprise-app .plugin-module .plugin-actions,
+body .enterprise-app .plugin-module.slotted .plugin-actions,
+body .enterprise-app .plugin-dock-list .plugin-module .plugin-actions,
+body .enterprise-app .plugin-module.direct-management .plugin-actions {
+  position: static !important;
+  grid-column: 2 / -1 !important;
+  display: flex !important;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px !important;
+  min-height: 25px;
+  padding: 4px 0 0 !important;
+  border: 0 !important;
+  border-top: 1px solid rgba(226, 232, 240, 0.86) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+  transform: none !important;
+}
+
+body .enterprise-app .plugin-action {
+  min-height: 24px !important;
+  padding: 0 8px !important;
+  font-size: 10px !important;
+}
+
+body .enterprise-app .plugin-action.load {
+  border-color: #2563eb !important;
+  background: #2563eb !important;
+  color: #fff !important;
+}
+
+body .enterprise-app .plugin-action.remove {
+  color: #64748b !important;
+  background: #fff !important;
+}
+
+body .enterprise-app .plugin-locked-label {
+  margin-left: auto;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+body .enterprise-app .plugin-module.is-locked {
+  cursor: default !important;
+  border-color: rgba(148, 163, 184, 0.34) !important;
+  background:
+    linear-gradient(180deg, rgba(248, 250, 252, 0.98), rgba(241, 245, 249, 0.94)),
+    radial-gradient(circle at 0 0, rgba(148, 163, 184, 0.10), transparent 38%) !important;
+}
+
+body .enterprise-app .plugin-module.is-recommended {
+  border-color: rgba(37, 99, 235, 0.5) !important;
+  box-shadow: 0 18px 42px rgba(37, 99, 235, 0.14), 0 0 0 4px rgba(37, 99, 235, 0.06) !important;
+}
+
+body .enterprise-app .plugin-module.is-called::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -30%;
+  width: 28%;
+  background: linear-gradient(90deg, transparent, rgba(96, 165, 250, 0.22), transparent);
+  animation: integrationCardCall 1.8s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes integrationCardCall {
+  to { left: 112%; }
+}
+
+body .enterprise-app .plugin-dock-list {
+  grid-template-columns: 1fr !important;
+}
+
+body .enterprise-app .plugin-dock-list .plugin-module {
+  min-height: 104px !important;
+}
+
+body .enterprise-app .plugin-dock-head p {
+  font-size: 11px !important;
+  line-height: 1.45 !important;
+}
+
+body .enterprise-app .plugin-dock-head p::after {
+  content: none !important;
+}
+
+body .modal-backdrop {
+  z-index: 1600;
+}
+
+body .skill-config-modal {
+  width: min(820px, calc(100vw - 32px)) !important;
+  height: min(820px, calc(100vh - 32px)) !important;
+  max-height: min(820px, calc(100vh - 32px)) !important;
+  overflow: hidden !important;
+}
+
+body .profile-config-modal {
+  width: min(900px, calc(100vw - 32px)) !important;
+  height: min(840px, calc(100vh - 32px)) !important;
+  max-height: min(840px, calc(100vh - 32px)) !important;
+  overflow: hidden !important;
+}
+
+body .skill-config-modal .readme-modal-head {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+}
+
+body .skill-config-body,
+body .profile-config-modal-body {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  padding: 0;
+}
+
+body .skill-config-scroll-content,
+body .profile-config-scroll-content {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  min-height: 0;
+  padding: 18px 22px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+body .skill-config-business-summary,
+body .marketplace-business-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+body .skill-config-business-summary > div,
+body .marketplace-business-summary > div {
+  min-width: 0;
+  padding: 13px 14px;
+  border: 1px solid rgba(191, 219, 254, 0.84);
+  border-radius: 16px;
+  background: rgba(239, 246, 255, 0.64);
+}
+
+body .skill-config-business-summary small,
+body .marketplace-business-summary small {
+  display: block;
+  margin-bottom: 6px;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 780;
+}
+
+body .skill-config-business-summary strong,
+body .marketplace-business-summary strong {
+  display: block;
+  color: #0f172a;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+body .skill-config-resume-note {
+  padding: 13px 14px;
+  border: 1px solid rgba(37, 99, 235, 0.3);
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(239, 246, 255, 0.96), rgba(255, 255, 255, 0.96));
+}
+
+body .skill-config-resume-note strong {
+  color: #1d4ed8;
+}
+
+body .skill-config-resume-note p {
+  margin: 5px 0 0;
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+body .skill-config-advanced,
+body .marketplace-technical-details,
+body .profile-config-advanced {
+  border: 1px solid rgba(203, 213, 225, 0.86);
+  border-radius: 18px;
+  background: rgba(248, 250, 252, 0.82);
+}
+
+body .skill-config-advanced > summary,
+body .marketplace-technical-details > summary,
+body .profile-config-advanced > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
+  list-style: none;
+  cursor: pointer;
+}
+
+body .skill-config-advanced > summary::-webkit-details-marker,
+body .marketplace-technical-details > summary::-webkit-details-marker,
+body .profile-config-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+body .skill-config-advanced > summary span,
+body .marketplace-technical-details > summary span,
+body .profile-config-advanced > summary span {
+  display: grid;
+  gap: 3px;
+}
+
+body .skill-config-advanced > summary strong,
+body .marketplace-technical-details > summary strong,
+body .profile-config-advanced > summary strong {
+  color: #0f172a;
+  font-size: 13px;
+}
+
+body .skill-config-advanced > summary small,
+body .marketplace-technical-details > summary small,
+body .profile-config-advanced > summary small,
+body .skill-config-advanced > summary em,
+body .marketplace-technical-details > summary em,
+body .profile-config-advanced > summary em {
+  color: #64748b;
+  font-size: 11px;
+  font-style: normal;
+}
+
+body .skill-config-advanced .skill-config-fields {
+  padding: 0 16px 16px;
+}
+
+body .profile-config-business-summary {
+  padding: 14px 16px;
+  border: 1px solid rgba(191, 219, 254, 0.84);
+  border-radius: 17px;
+  background: rgba(239, 246, 255, 0.66);
+}
+
+body .profile-config-business-summary small {
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 780;
+}
+
+body .profile-config-business-summary strong {
+  display: block;
+  margin-top: 6px;
+  color: #0f172a;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+body .profile-config-business-summary p {
+  margin: 5px 0 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+body .profile-config-advanced-body {
+  padding: 0 16px 16px;
+}
+
+body .skill-config-body > .modal-actions,
+body .profile-config-modal-body > .profile-modal-actions {
+  z-index: 5;
+  padding: 12px 22px;
+  border-top: 1px solid rgba(226, 232, 240, 0.96);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(14px);
+}
+
+body .profile-config-modal-body > .profile-modal-actions {
+  margin: 0 !important;
+  padding: 12px 22px !important;
+}
+
+body .marketplace-business-summary {
+  grid-template-columns: 1.35fr 1fr .8fr;
+}
+
+body .marketplace-actions.primary-actions {
+  margin-top: 0;
+}
+
+body .marketplace-technical-details {
+  padding-bottom: 14px;
+}
+
+body .marketplace-technical-details > :not(summary) {
+  margin: 0 14px 12px;
+}
+
+@media (min-width: 1101px) {
+  body .enterprise-app .integration-workbench-head {
+    grid-template-columns: minmax(0, 1fr) minmax(460px, 540px) !important;
+  }
+
+  body .enterprise-app .integration-health-panel {
+    min-height: 64px;
+  }
+
+  body .enterprise-app .integration-health-panel span {
+    padding: 0 13px;
+  }
+}
+
+@media (max-width: 1180px) {
+  body .enterprise-app .integration-workbench-layout {
+    grid-template-columns: minmax(0, 1fr) 300px !important;
+  }
+
+  body .enterprise-app .integration-socket-zone.top {
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)) !important;
+  }
+}
+
+@media (max-width: 1080px) {
+  body .enterprise-app .integration-command-page.integration-workbench-page {
+    overflow: auto !important;
+  }
+
+  body .enterprise-app .integration-workbench-layout {
+    grid-template-columns: 1fr !important;
+    overflow: visible;
+  }
+
+  body .enterprise-app .skill-config-business-summary,
+  body .enterprise-app .marketplace-business-summary {
+    grid-template-columns: 1fr;
+  }
+}

@@ -168,6 +168,9 @@ let uploadingAttachments = [];
 let attachmentUploadError = "";
 let pendingCeoCommand = null;
 let integrationWorkbenchPlacements = null;
+let integrationWorkbenchNotice = null;
+let integrationLastPlaced = null;
+let integrationPendingResume = null;
 let skillMarketplaceOpen = false;
 let skillMarketplaceFilter = localStorage.getItem("skillMarketplaceFilter") || "all";
 let skillMarketplaceSelectedId = localStorage.getItem("skillMarketplaceSelectedId") || "";
@@ -2420,6 +2423,9 @@ function renderSkillConfigModal() {
   const fields = definition.fields || [];
   const statusText = skillConfigModal.statusText || definition.statusText || ownerSkillNextStep(item);
   const statusTone = skillConfigModal.statusTone || (item.status === "ready" ? "ok" : "warn");
+  const resumeMission = integrationPendingResume?.missionId
+    ? getMissionById(integrationPendingResume.missionId)
+    : null;
   const fieldHtml = fields.map((field) => {
     const inputType = field.type || "text";
     const value = skillConfigValue(config, field);
@@ -2454,22 +2460,52 @@ function renderSkillConfigModal() {
           <button class="btn small" type="button" data-close-skill-config>关闭</button>
         </div>
         <form class="readme-modal-body skill-config-body" data-skill-config-form="${escapeHtml(skillId)}">
-          <div class="skill-config-help">
-            <strong>配置说明</strong>
-            <p>${escapeHtml(definition.summary || "填写服务商后台提供的授权信息，保存后系统会自动检查连接状态。")}</p>
-            <div class="skill-config-links">
-              ${definition.setupUrl ? `<a class="btn small primary" href="${escapeHtml(definition.setupUrl)}" target="_blank" rel="noreferrer">打开配置页面</a>` : ""}
-              ${definition.docsUrl ? `<a class="btn small" href="${escapeHtml(definition.docsUrl)}" target="_blank" rel="noreferrer">查看官方说明</a>` : ""}
+          <div class="skill-config-scroll-content">
+            <div class="skill-config-business-summary">
+              <div>
+                <small>连接后能做什么</small>
+                <strong>${escapeHtml(ownerSkillSummary(item) || definition.summary || "让 CEO 在任务中调用这项能力。")}</strong>
+              </div>
+              <div>
+                <small>由谁完成连接</small>
+                <strong>${definition.builtIn ? "lamboo 已内置，无需客户授权" : "企业管理员或服务账号负责人"}</strong>
+              </div>
+              <div>
+                <small>当前状态</small>
+                <strong>${escapeHtml(item.status === "ready" ? "已连接，可以执行" : "尚未连接，不会执行外部动作")}</strong>
+              </div>
             </div>
-          </div>
-          ${
-            definition.builtIn
-              ? `<div class="skill-config-built-in"><strong>系统内置能力已接入</strong><p>这个能力不需要客户再填写第三方授权。若状态异常，请检查服务器运行环境或依赖安装。</p></div>`
-              : `<div class="skill-config-fields">${fieldHtml}</div>`
-          }
-          <div class="skill-config-status ${statusTone === "ok" ? "ok" : "warn"}">
-            ${skillConfigModal.saving ? '<span class="spinner"></span>' : ""}
-            <span>${escapeHtml(statusText || "保存后会自动检查连接状态。")}</span>
+            ${resumeMission ? `
+              <div class="skill-config-resume-note">
+                <strong>完成后继续原任务</strong>
+                <p>连接验证通过后，lamboo 会回到「${escapeHtml(resumeMission.title || resumeMission.goal || "当前任务")}」并从阻塞处继续执行。</p>
+              </div>
+            ` : ""}
+            <div class="skill-config-help">
+              <strong>连接说明</strong>
+              <p>${escapeHtml(definition.summary || "保存服务商授权信息后，系统会先验证连接，再允许任务调用。")}</p>
+              <div class="skill-config-links">
+                ${definition.setupUrl ? `<a class="btn small primary" href="${escapeHtml(definition.setupUrl)}" target="_blank" rel="noreferrer">打开配置页面</a>` : ""}
+                ${definition.docsUrl ? `<a class="btn small" href="${escapeHtml(definition.docsUrl)}" target="_blank" rel="noreferrer">查看官方说明</a>` : ""}
+              </div>
+            </div>
+            ${
+              definition.builtIn
+                ? `<div class="skill-config-built-in"><strong>系统内置能力已接入</strong><p>这个能力不需要客户再填写第三方授权。若状态异常，请检查服务器运行环境或依赖安装。</p></div>`
+                : `
+                  <details class="skill-config-advanced">
+                    <summary>
+                      <span><strong>管理员配置</strong><small>API Key、OAuth 凭证和服务地址</small></span>
+                      <em>展开填写</em>
+                    </summary>
+                    <div class="skill-config-fields">${fieldHtml}</div>
+                  </details>
+                `
+            }
+            <div class="skill-config-status ${statusTone === "ok" ? "ok" : "warn"}">
+              ${skillConfigModal.saving ? '<span class="spinner"></span>' : ""}
+              <span>${escapeHtml(statusText || "保存后会自动检查连接状态。")}</span>
+            </div>
           </div>
           <div class="modal-actions">
             <button class="btn" type="button" data-close-skill-config>取消</button>
@@ -3200,6 +3236,11 @@ function renderSkillMarketplaceDetail(entry) {
   const permissions = entry.permissions || [];
   const capabilities = entry.capabilities || [];
   const riskChecklist = marketplaceRiskChecklist(entry);
+  const connectionRequirement = entry.status === "ready"
+    ? "当前已可用，无需额外操作"
+    : entry.status === "needs_install"
+      ? "需要管理员批准安装并完成安全检查"
+      : "需要企业管理员完成官方账号授权或服务配置";
   return `
     <section class="marketplace-detail">
       <div class="marketplace-detail-head">
@@ -3211,50 +3252,63 @@ function renderSkillMarketplaceDetail(entry) {
         ${renderMarketplacePill(marketplaceStatusLabel(entry), marketplaceStatusTone(entry))}
       </div>
       ${renderMarketplaceNotice()}
-      <div class="marketplace-detail-grid production-grid">
-        <div><small>能力</small><strong>${escapeHtml(capabilities.slice(0, 3).join(" / ") || "-")}</strong></div>
-        <div><small>来源</small><strong>${escapeHtml(marketplaceSourceText(entry))}</strong></div>
-        <div><small>版本锁</small><strong>${escapeHtml(marketplacePinText(entry))}</strong></div>
-        <div><small>包格式</small><strong>${escapeHtml(marketplacePackageFormatText(entry))}</strong></div>
-        <div><small>包校验</small><strong>${escapeHtml(marketplacePackageProtocolText(entry))}</strong></div>
-        <div><small>安装阶段</small><strong>${escapeHtml(marketplaceInstallStageText(entry))}</strong></div>
-        <div><small>安全审查</small><strong>${escapeHtml(marketplaceSecurityText(entry))}</strong></div>
-        <div><small>回滚快照</small><strong>${escapeHtml(marketplaceRollbackText(entry))}</strong></div>
-        <div><small>商用稳定性</small><strong>${escapeHtml(marketplaceSlaText(entry))}</strong></div>
+      <div class="marketplace-business-summary">
+        <div><small>能为企业完成什么</small><strong>${escapeHtml(entry.summary || capabilities.slice(0, 3).join(" / ") || "-")}</strong></div>
+        <div><small>连接前需要</small><strong>${escapeHtml(connectionRequirement)}</strong></div>
+        <div><small>当前可用性</small><strong>${escapeHtml(marketplaceStatusLabel(entry))}</strong></div>
       </div>
-      ${renderMarketplaceGovernance(entry)}
-      <div class="marketplace-risk-list">
-        <div class="marketplace-risk-head">
-          <strong>生产准入检查</strong>
-          <small>格式、签名、权限、审批和回滚都必须可追踪。</small>
+      <div class="marketplace-actions primary-actions">
+        ${configSkillId ? `<button class="btn primary" type="button" data-marketplace-config="${escapeHtml(configSkillId)}">${entry.status === "ready" ? "管理连接" : "开始连接"}</button>` : ""}
+        ${showInstallControls ? `<button class="btn" type="button" data-marketplace-approval="${escapeHtml(entry.id)}" ${canApproval && !busy ? "" : "disabled"}>${pendingApproval ? "审批待确认" : approvedApproval ? "重新创建审批" : "创建安装审批"}</button>` : ""}
+      </div>
+      <details class="marketplace-technical-details">
+        <summary>
+          <span><strong>高级技术信息</strong><small>权限、版本锁、安全审查、回滚与安装记录</small></span>
+          <em>展开查看</em>
+        </summary>
+        <div class="marketplace-detail-grid production-grid">
+          <div><small>能力</small><strong>${escapeHtml(capabilities.slice(0, 3).join(" / ") || "-")}</strong></div>
+          <div><small>来源</small><strong>${escapeHtml(marketplaceSourceText(entry))}</strong></div>
+          <div><small>版本锁</small><strong>${escapeHtml(marketplacePinText(entry))}</strong></div>
+          <div><small>包格式</small><strong>${escapeHtml(marketplacePackageFormatText(entry))}</strong></div>
+          <div><small>包校验</small><strong>${escapeHtml(marketplacePackageProtocolText(entry))}</strong></div>
+          <div><small>安装阶段</small><strong>${escapeHtml(marketplaceInstallStageText(entry))}</strong></div>
+          <div><small>安全审查</small><strong>${escapeHtml(marketplaceSecurityText(entry))}</strong></div>
+          <div><small>回滚快照</small><strong>${escapeHtml(marketplaceRollbackText(entry))}</strong></div>
+          <div><small>商用稳定性</small><strong>${escapeHtml(marketplaceSlaText(entry))}</strong></div>
         </div>
-        ${riskChecklist.map((item) => `
-          <div class="marketplace-risk-item ${escapeHtml(item.tone)}">
-            <span>${escapeHtml(item.label)}</span>
-            <strong>${escapeHtml(item.detail)}</strong>
+        ${renderMarketplaceGovernance(entry)}
+        <div class="marketplace-risk-list">
+          <div class="marketplace-risk-head">
+            <strong>生产准入检查</strong>
+            <small>格式、签名、权限、审批和回滚都必须可追踪。</small>
           </div>
-        `).join("")}
-      </div>
-      <div class="marketplace-policy">
-        <h4>安装与运行治理</h4>
-        <ul>
-          <li>外部 npm 必须使用精确版本，GitHub 必须锁定 40 位 commit SHA。</li>
-          <li>真实安装先进入隔离目录，生成 lock、install record、rollback snapshot 和 smoke test 结果。</li>
-          <li>权限涉及联网、写文件、浏览器自动化、读取密钥或支付操作时，必须由 CEO 浮窗向老板请求批准。</li>
-          <li>Mock 只允许回归测试；交付给客户前必须显示真实 API、需授权或 blocked 状态。</li>
-        </ul>
-      </div>
-      <div class="marketplace-permissions">
-        ${permissions.map((item) => renderMarketplacePill(item, ["secret_read", "shell_exec", "payment_write", "native_binary"].includes(item) ? "blocked" : "neutral")).join("") || renderMarketplacePill("无高风险权限", "ok")}
-      </div>
-      <div class="marketplace-actions">
-        ${configSkillId ? `<button class="btn" type="button" data-marketplace-config="${escapeHtml(configSkillId)}">配置授权</button>` : ""}
-        ${showInstallControls ? `<button class="btn primary" type="button" data-marketplace-approval="${escapeHtml(entry.id)}" ${canApproval && !busy ? "" : "disabled"}>${pendingApproval ? "审批待确认" : approvedApproval ? "重新创建审批" : "创建安装审批"}</button>` : ""}
-        ${showInstallControls ? `<button class="btn" type="button" data-marketplace-real-approval="${escapeHtml(entry.id)}" ${approvedApproval && !realInstallApproved && !busy ? "" : "disabled"}>允许真实安装</button>` : ""}
-        ${showInstallControls ? `<button class="btn" type="button" data-marketplace-install-plan="${escapeHtml(entry.id)}" ${approvedApproval && !busy ? "" : "disabled"}>隔离安装计划</button>` : ""}
-        ${showInstallControls ? `<button class="btn primary" type="button" data-marketplace-real-install="${escapeHtml(entry.id)}" ${approvedApproval && realInstallApproved && !busy ? "" : "disabled"}>真实安装</button>` : ""}
-        <button class="btn" type="button" data-marketplace-rollback="${escapeHtml(entry.id)}" data-marketplace-rollback-id="${escapeHtml(marketplaceRollbackSnapshotId(entry))}" ${busy ? "disabled" : ""}>${marketplaceRollbackSnapshotId(entry) ? "回滚到快照" : "回滚记录"}</button>
-      </div>
+          ${riskChecklist.map((item) => `
+            <div class="marketplace-risk-item ${escapeHtml(item.tone)}">
+              <span>${escapeHtml(item.label)}</span>
+              <strong>${escapeHtml(item.detail)}</strong>
+            </div>
+          `).join("")}
+        </div>
+        <div class="marketplace-policy">
+          <h4>安装与运行治理</h4>
+          <ul>
+            <li>外部 npm 必须使用精确版本，GitHub 必须锁定 40 位 commit SHA。</li>
+            <li>真实安装先进入隔离目录，生成 lock、install record、rollback snapshot 和 smoke test 结果。</li>
+            <li>权限涉及联网、写文件、浏览器自动化、读取密钥或支付操作时，必须由 CEO 浮窗向老板请求批准。</li>
+            <li>Mock 只允许回归测试；交付给客户前必须显示真实 API、需授权或 blocked 状态。</li>
+          </ul>
+        </div>
+        <div class="marketplace-permissions">
+          ${permissions.map((item) => renderMarketplacePill(item, ["secret_read", "shell_exec", "payment_write", "native_binary"].includes(item) ? "blocked" : "neutral")).join("") || renderMarketplacePill("无高风险权限", "ok")}
+        </div>
+        <div class="marketplace-actions">
+          ${showInstallControls ? `<button class="btn" type="button" data-marketplace-real-approval="${escapeHtml(entry.id)}" ${approvedApproval && !realInstallApproved && !busy ? "" : "disabled"}>允许真实安装</button>` : ""}
+          ${showInstallControls ? `<button class="btn" type="button" data-marketplace-install-plan="${escapeHtml(entry.id)}" ${approvedApproval && !busy ? "" : "disabled"}>隔离安装计划</button>` : ""}
+          ${showInstallControls ? `<button class="btn primary" type="button" data-marketplace-real-install="${escapeHtml(entry.id)}" ${approvedApproval && realInstallApproved && !busy ? "" : "disabled"}>真实安装</button>` : ""}
+          <button class="btn" type="button" data-marketplace-rollback="${escapeHtml(entry.id)}" data-marketplace-rollback-id="${escapeHtml(marketplaceRollbackSnapshotId(entry))}" ${busy ? "disabled" : ""}>${marketplaceRollbackSnapshotId(entry) ? "回滚到快照" : "回滚记录"}</button>
+        </div>
+      </details>
     </section>
   `;
 }
@@ -3332,6 +3386,15 @@ function renderProfileConfigModal() {
     douyin_messages: "配置抖音私信回复助手的接入策略。",
     documents: "配置默认水印、电子签名和审批策略。",
   }[section] || "配置保存后会被 CEO Agent 调用。";
+  const businessOutcome = {
+    identity: "让 CEO 在交付、通知和审批中使用正确的企业与负责人信息。",
+    deployment: "让 Code Agent 把小应用和网页发布到企业选定的公网环境。",
+    email: "让 Craft Agent 在老板确认的范围内收取邮件并发送真实交付物。",
+    notifications: "把告警、审批和任务结果发送到企业微信、飞书、钉钉或 Webhook。",
+    datasources: "让 CEO 使用真实业务数据，而不是根据示例或假数据回答。",
+    douyin_messages: "生成有依据的回复建议，并在授权边界内处理抖音私信。",
+    documents: "统一企业文档的水印、签名和审批交付标准。",
+  }[section] || description;
   const content = {
     identity: renderIdentitySettings(profile),
     deployment: renderDeploymentSettings(profile),
@@ -3353,7 +3416,20 @@ function renderProfileConfigModal() {
           <button class="btn small" type="button" data-close-profile-config>关闭</button>
         </div>
         <form class="readme-modal-body profile-config-modal-body profile-form" id="profileForm">
-          ${content}
+          <div class="profile-config-scroll-content">
+            <div class="profile-config-business-summary">
+              <small>配置后能做什么</small>
+              <strong>${escapeHtml(businessOutcome)}</strong>
+              <p>保存前不会对外执行动作；保存后仍受任务审批、账号权限和安全策略限制。</p>
+            </div>
+            <details class="profile-config-advanced">
+              <summary>
+                <span><strong>管理员配置</strong><small>账号、服务地址、授权范围和默认策略</small></span>
+                <em>展开填写</em>
+              </summary>
+              <div class="profile-config-advanced-body">${content}</div>
+            </details>
+          </div>
           <div class="profile-action-row profile-modal-actions">
             <button class="btn" type="button" data-close-profile-config>取消</button>
             <button class="btn primary" type="submit" ${busy ? "disabled" : ""}>保存配置</button>
@@ -5118,12 +5194,59 @@ async function saveSkillConfig(form) {
     const message = ownerPreflightStatusMessage(checked.toolRun || {}) || "连接检查已完成。";
     const ok = checked.toolRun?.status === "completed";
     skillConfigModal = { skillId, statusText: message, statusTone: ok ? "ok" : "warn" };
+    if (ok && integrationPendingResume?.missionId) {
+      skillConfigModal = null;
+      integrationWorkbenchNotice = {
+        tone: "working",
+        title: "连接已验证",
+        message: "正在回到原任务，并从能力阻塞处继续执行。",
+      };
+      const resumeMissionId = integrationPendingResume.missionId;
+      const resumePluginId = integrationPendingResume.pluginId;
+      integrationPendingResume = null;
+      busy = false;
+      render();
+      await resumeMissionAfterIntegrationConfiguration(resumeMissionId, resumePluginId);
+      return;
+    }
   } catch (error) {
     skillConfigModal = { skillId, statusText: error.message || "保存或连接检查失败。", statusTone: "warn" };
   } finally {
     busy = false;
     render();
   }
+}
+
+async function resumeMissionAfterIntegrationConfiguration(missionId = "", pluginId = "") {
+  if (!missionId) return false;
+  selectedMissionId = missionId;
+  await runMissionSequentially(missionId);
+  const mission = getMissionById(missionId);
+  const acquisition = mission?.capabilityAcquisition || {};
+  const continued = Boolean(
+    acquisition.continuedOriginalMission
+    || acquisition.originalMissionResume?.continuedOriginalMission
+    || mission?.workPackageExecution?.passed === true,
+  );
+  const plugin = integrationPluginFromId(pluginId);
+  const blockers = mission ? getMissionPlanBlockers(mission) : [];
+  integrationWorkbenchNotice = continued
+    ? {
+        tone: "ok",
+        title: "原任务已恢复执行",
+        message: `${plugin?.name || "新能力"} 已通过连接检查，任务已从阻塞处继续运行。`,
+      }
+    : {
+        tone: blockers.length ? "warn" : "info",
+        title: blockers.length ? "原任务仍有阻塞" : "原任务已重新检查",
+        message: blockers.length
+          ? `连接已保存，但任务还需要处理：${blockers.slice(0, 2).join("；")}`
+          : "系统已重新执行原任务；请在任务工作台查看当前运行和验收状态。",
+      };
+  setCeoAssistantMessage(integrationWorkbenchNotice.message);
+  activeTab = "ceo";
+  render({ preserveCeoScroll: true });
+  return continued;
 }
 
 function renderCeo() {
@@ -11846,6 +11969,156 @@ function renderDataSources() {
   `;
 }
 
+function normalizeIntegrationCapability(value = "") {
+  return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+function integrationPluginSupportsCapability(plugin = {}, capability = "") {
+  const requested = normalizeIntegrationCapability(capability);
+  if (!requested) return false;
+  const aliases = [
+    plugin.id,
+    plugin.skillId,
+    ...(plugin.capabilities || []),
+  ].map(normalizeIntegrationCapability).filter(Boolean);
+  return aliases.includes(requested);
+}
+
+function getIntegrationMissionDemand(modules = [], placements = {}) {
+  const mission = getCeoContextMission();
+  const plan = mission ? getMissionPlan(mission) || {} : {};
+  const summary = mission ? getCapabilityAcquisitionSummary(mission) : null;
+  const taskCapabilities = getMissionPlanTasks(mission || {}).flatMap((task) => [
+    ...(Array.isArray(task.requiredCapabilities) ? task.requiredCapabilities : []),
+    ...(Array.isArray(task.capabilities) ? task.capabilities : []),
+    ...(Array.isArray(task.skillIds) ? task.skillIds : []),
+    task.skillId || "",
+  ]);
+  const requestedCapabilities = uniqueStrings([
+    ...(summary?.postMissing || []),
+    ...(summary?.missingCapabilities || []),
+    ...(Array.isArray(plan.requiredCapabilities) ? plan.requiredCapabilities : []),
+    ...(Array.isArray(plan.skillIds) ? plan.skillIds : []),
+    ...taskCapabilities,
+  ]);
+  const slottedIds = new Set(Object.values(placements).flatMap((ids) => Array.isArray(ids) ? ids : [ids]).filter(Boolean));
+  const matchedPluginIds = modules
+    .filter((plugin) => requestedCapabilities.some((capability) => integrationPluginSupportsCapability(plugin, capability)))
+    .map((plugin) => plugin.id);
+  const pendingPluginIds = matchedPluginIds.filter((id) => !slottedIds.has(id));
+  return {
+    mission,
+    requestedCapabilities,
+    matchedPluginIds,
+    pendingPluginIds,
+    hasGap: Boolean(summary && (summary.status === "blocked" || summary.postMissing.length || summary.missingCapabilities.length)),
+  };
+}
+
+function getIntegrationPluginState(plugin = {}, slotted = false) {
+  if (plugin.systemFoundation) {
+    return {
+      tone: plugin.ready ? "ready" : "pending",
+      label: plugin.ready ? "系统底座 · 已启用" : "系统底座 · 待配置",
+    };
+  }
+  if (plugin.allowedByPlan === false || plugin.status === "plan_required") {
+    return { tone: "blocked", label: "套餐未开通" };
+  }
+  if (plugin.enabled === false) {
+    return { tone: "muted", label: `${slotted ? "已装载" : "未装载"} · 已停用` };
+  }
+  if (plugin.productionStatus === "blocked" && plugin.ready) {
+    return { tone: "error", label: `${slotted ? "已装载" : "未装载"} · 运行异常` };
+  }
+  if (!plugin.ready) {
+    return { tone: "pending", label: `${slotted ? "已装载" : "未装载"} · 待授权` };
+  }
+  return { tone: "ready", label: `${slotted ? "已装载" : "未装载"} · 可用` };
+}
+
+function integrationPluginFromId(pluginId = "") {
+  return buildIntegrationPluginModules(getProfile(), state.skillCapabilities || [], state.dataSources || [])
+    .find((item) => item.id === pluginId) || null;
+}
+
+function openIntegrationPluginConfiguration(plugin = {}, mission = null) {
+  if (!plugin?.id) return false;
+  if (mission?.id) {
+    integrationPendingResume = {
+      missionId: mission.id,
+      pluginId: plugin.id,
+      capabilityIds: getIntegrationMissionDemand(
+        buildIntegrationPluginModules(getProfile(), state.skillCapabilities || [], state.dataSources || []),
+        getIntegrationWorkbenchPlacements(buildIntegrationPluginModules(getProfile(), state.skillCapabilities || [], state.dataSources || [])),
+      ).requestedCapabilities,
+    };
+  }
+  if (plugin.profileSection) {
+    profileConfigModal = { section: plugin.profileSection };
+    return true;
+  }
+  const skillId = plugin.configId || plugin.skillId;
+  if (skillId) {
+    const definition = getSkillConfigDefinition(skillId);
+    skillConfigModal = {
+      skillId,
+      statusText: definition.statusText || (definition.builtIn
+        ? "这是系统内置能力，无需填写第三方授权。"
+        : "填写授权信息后保存，系统会先验证连接，再允许任务调用。"),
+      statusTone: definition.builtIn ? "ok" : "warn",
+    };
+    return true;
+  }
+  skillMarketplaceOpen = true;
+  return true;
+}
+
+function integrationPreferredSocket(pluginId = "") {
+  const modules = buildIntegrationPluginModules(getProfile(), state.skillCapabilities || [], state.dataSources || []);
+  const placements = getIntegrationWorkbenchPlacements(modules);
+  const demand = getIntegrationMissionDemand(modules, placements);
+  const emptySlots = getIntegrationSocketSlots().filter((slot) => !(placements[slot.id] || []).length);
+  if (!emptySlots.length) return getIntegrationSocketSlots()[0]?.id || "";
+  if (demand.pendingPluginIds.includes(pluginId)) return emptySlots[0].id;
+  const defaultSlot = emptySlots.find((slot) => slot.defaultPluginId === pluginId);
+  return (defaultSlot || emptySlots[0]).id;
+}
+
+function renderIntegrationWorkbenchNotice() {
+  if (!integrationWorkbenchNotice?.message) return "";
+  return `
+    <div class="integration-workbench-notice ${escapeHtml(integrationWorkbenchNotice.tone || "info")}">
+      <span>${lineIcon(`<path d="M5 12.5 9.5 17 19 7.5"></path>`)}</span>
+      <div>
+        <strong>${escapeHtml(integrationWorkbenchNotice.title || "能力装配台")}</strong>
+        <p>${escapeHtml(integrationWorkbenchNotice.message)}</p>
+      </div>
+      <button type="button" data-dismiss-integration-notice aria-label="关闭提示">×</button>
+    </div>
+  `;
+}
+
+function renderIntegrationCallTrace(recentRuns = [], moduleMap = new Map()) {
+  const calls = recentRuns
+    .map((run) => ({ run, plugin: moduleMap.get(skillIdFromToolRun(run)) }))
+    .filter((item) => item.plugin)
+    .slice(0, 3);
+  if (!calls.length) {
+    return `<div class="integration-call-trace idle"><span></span><strong>等待任务调用</strong><small>CEO 调用能力时，这里会显示 Agent 与插件之间的运行连线。</small></div>`;
+  }
+  return `
+    <div class="integration-call-trace active">
+      <span class="call-trace-node">CEO</span>
+      ${calls.map(({ run, plugin }) => `
+        <i aria-hidden="true"></i>
+        <span class="call-trace-node ${escapeHtml(normalizeLiveStatus(run.status))}">${escapeHtml(plugin.name)}</span>
+      `).join("")}
+      <small>${escapeHtml(ownerToolRunSummary(calls[0].run))}</small>
+    </div>
+  `;
+}
+
 function renderIntegrations() {
   if (profileSection !== "overview") {
     profileSection = "overview";
@@ -11856,46 +12129,68 @@ function renderIntegrations() {
   const modules = buildIntegrationPluginModules(profile, skillCapabilities, state.dataSources || []);
   const slots = getIntegrationSocketSlots();
   const placements = getIntegrationWorkbenchPlacements(modules);
+  const demand = getIntegrationMissionDemand(modules, placements);
+  const recentRuns = (state.toolRuns || []).slice(0, 5);
+  const calledPluginIds = new Set(recentRuns.map(skillIdFromToolRun).filter(Boolean));
+  modules.forEach((item) => {
+    item.recommended = demand.pendingPluginIds.includes(item.id);
+    item.called = calledPluginIds.has(item.skillId || item.id);
+  });
   const moduleMap = new Map(modules.map((item) => [item.id, item]));
   const slottedIds = new Set(Object.values(placements).flatMap((ids) => Array.isArray(ids) ? ids : [ids]).filter(Boolean));
   const dockModules = modules.filter((item) => !slottedIds.has(item.id));
-  const connectedCore = slots
-    .map((slot) => (placements[slot.id] || []).map((id) => moduleMap.get(id)).filter(Boolean))
-    .filter((items) => items.some((item) => item.ready)).length;
-  const readySkills = skillCapabilities.filter((item) => item.status === "ready");
-  const blockedSkills = skillCapabilities.filter((item) => item.status !== "ready" && item.enabled !== false);
-  const recentRuns = (state.toolRuns || []).slice(0, 5);
+  const loadedCount = [...slottedIds].filter((id) => !moduleMap.get(id)?.systemFoundation).length;
+  const pendingCount = modules.filter((item) => !item.ready && item.enabled !== false && !item.systemFoundation).length;
+  const errorCount = modules.filter((item) => item.productionStatus === "blocked" && item.ready).length;
+  const recommendations = dockModules.filter((item) => item.recommended);
   return `
     <section class="enterprise-page integration-page integration-command-page integration-workbench-page">
       <div class="integration-workbench-head">
         <div class="integration-title-lockup">
           <span class="integration-title-icon">${lineIcon(`<path d="M7 7h10v10H7z"></path><path d="M3 12h4M17 12h4M12 3v4M12 17v4"></path>`)}</span>
           <div>
-            <h1>闆嗘垚涓績</h1>
-            <p>灏嗗閮ㄨ兘鍔涙嫋鍏ユ帴鍙ｆЫ锛岃 CEO Agent 璋冪敤瀹冧滑瀹屾垚浠诲姟銆?/p>
+            <h1>集成中心</h1>
+            <p>管理 CEO 的常用能力、外部账号授权和真实运行状态。</p>
           </div>
         </div>
         <div class="integration-health-panel">
-          <span><small>鏍稿績杩炴帴</small><strong>${escapeHtml(connectedCore)} / ${escapeHtml(slots.length)}</strong></span>
-          <span><small>Skills</small><strong>${escapeHtml(readySkills.length)} / ${escapeHtml(skillCapabilities.length)}</strong></span>
-          <span><small>寰呮巿鏉?/small><strong>${escapeHtml(blockedSkills.length)}</strong></span>
-          <span class="run-health"><small>杩愯鐘舵€?/small><strong><i></i>绋冲畾</strong></span>
+          <span><small>常用能力</small><strong>${escapeHtml(loadedCount)}</strong></span>
+          <span><small>待你处理</small><strong>${escapeHtml(pendingCount)}</strong></span>
+          <span><small>运行异常</small><strong>${escapeHtml(errorCount)}</strong></span>
+          <span class="run-health"><small>运行状态</small><strong><i></i>${errorCount ? "需检查" : "稳定"}</strong></span>
         </div>
       </div>
+
+      ${renderIntegrationWorkbenchNotice()}
+      ${demand.hasGap && recommendations.length ? `
+        <div class="integration-demand-banner">
+          <span>${lineIcon(`<path d="M12 3v4M12 17v4M3 12h4M17 12h4"></path><circle cx="12" cy="12" r="3"></circle>`)}</span>
+          <div>
+            <strong>当前任务还缺 ${escapeHtml(recommendations.map((item) => item.name).join("、"))}</strong>
+            <p>推荐插件和空能力位已高亮。完成装载与授权后，系统会从任务阻塞处继续执行。</p>
+          </div>
+          <button type="button" data-focus-integration-recommendation>查看推荐</button>
+        </div>
+      ` : ""}
 
       <div class="integration-workbench-layout">
         <article class="integration-canvas-panel">
           <div class="integration-canvas-topline">
             <div>
-              <span class="eyebrow">Core Routing Board</span>
-              <h3>鏍稿績杩炴帴</h3>
-              <p>鍏抽敭鑳藉姏宸插氨缁悗锛孋EO 鎵嶄細鍦?Mission Plan 涓皟鐢ㄥ畠浠€?/p>
+              <span class="eyebrow">Capability Assembly Board</span>
+              <h3>核心能力装配台</h3>
+              <p>拖入代表设为常用能力；移出只取消常用，不会断开授权或停用能力。</p>
             </div>
             <div class="integration-canvas-dots"><i></i><i></i><i></i></div>
           </div>
+          ${renderIntegrationCallTrace(recentRuns, moduleMap)}
           <div class="integration-canvas-body integration-socket-matrix">
             <div class="integration-socket-zone top">
-              ${slots.filter((slot) => slot.zone === "top").map((slot) => renderIntegrationSocketSlot(slot, (placements[slot.id] || []).map((id) => moduleMap.get(id)).filter(Boolean))).join("")}
+              ${slots.filter((slot) => slot.zone === "top").map((slot, index) => renderIntegrationSocketSlot(
+                slot,
+                (placements[slot.id] || []).map((id) => moduleMap.get(id)).filter(Boolean),
+                recommendations[index % Math.max(recommendations.length, 1)] || dockModules.find((item) => item.ready && !item.systemFoundation) || null,
+              )).join("")}
             </div>
             <div class="integration-socket-rail left" aria-hidden="true"></div>
             <div class="integration-socket-zone left">
@@ -11925,17 +12220,17 @@ function renderIntegrations() {
         <aside class="plugin-dock-panel" data-plugin-dock>
           <div class="plugin-dock-head">
             <div>
-              <h3>鍙敤鎻掍欢搴?/h3>
-              <p>鎷栨嫿鎻掍欢鍒拌建閬撴彃妲借繘琛岃繛鎺?/p>
+              <h3>能力插件库</h3>
+              <p>拖入能力位，或点击“装载”。未装载的可用能力仍可由 CEO 按需调用。</p>
             </div>
             <button class="plugin-market-button" type="button" data-open-skill-marketplace>插件市场</button>
           </div>
           <div class="plugin-dock-filter">
-            <span>鍏ㄩ儴绫诲瀷</span>
+            <span>全部能力 · 拖拽或点击装载</span>
             <i></i>
           </div>
           <div class="plugin-dock-list" data-plugin-dock-list data-scroll-key="integrations:dock">
-            ${dockModules.map((item) => renderIntegrationPluginModule(item, { dock: true })).join("") || '<div class="integration-empty-dock">鎵€鏈夋彃浠堕兘宸叉彃鍏ヨ建閬撱€?/div>'}
+            ${dockModules.map((item) => renderIntegrationPluginModule(item, { dock: true, recommended: item.recommended })).join("") || '<div class="integration-empty-dock">所有能力都已装载到核心能力位。</div>'}
           </div>
         </aside>
       </div>
@@ -11964,7 +12259,7 @@ function getLegacyIntegrationSocketSlots() {
   ];
 }
 
-function getIntegrationSocketSlots() {
+function getRadialIntegrationSocketSlots() {
   return [
     { id: "workspace", zone: "top", label: "Workspace", title: "鍔炲叕鍗忎綔", defaultPluginId: "google_workspace" },
     { id: "data_source", zone: "top", label: "Data Source", title: "涓氬姟鏁版嵁婧?", defaultPluginId: "data_source_connector" },
@@ -11993,8 +12288,8 @@ function getIntegrationSocketSlots() {
     return {
       id: `socket_${number}`,
       zone: "top",
-      label: `Socket ${number}`,
-      title: `Interface Slot ${number}`,
+      label: `常用能力位 ${number}`,
+      title: `能力位 ${number}`,
       defaultPluginId: defaults[index] || "",
     };
   });
@@ -12020,6 +12315,8 @@ function getIntegrationWorkbenchPlacements(modules = []) {
       if (available.has(id) && !ids.includes(id)) ids.push(id);
     }
     if (!ids.length && !hasSavedForCurrentBoard && available.has(slot.defaultPluginId)) ids.push(slot.defaultPluginId);
+    const foundation = modules.find((item) => item.systemFoundation && item.defaultSocketId === slot.id);
+    if (foundation && !ids.includes(foundation.id)) ids.unshift(foundation.id);
     normalized[slot.id] = ids;
   }
   integrationWorkbenchPlacements = normalized;
@@ -12042,27 +12339,32 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
   const douyin = dataSources.find((source) => source.type === "douyin");
   const hasOperationalSource = dataSources.some(isOperationalDataSource);
   const skillModule = (id, fallback) => {
-    const skill = skillMap.get(id) || {};
-    const ready = skill.status === "ready";
-    const enabled = skill.enabled !== false;
+    const skill = skillMap.get(id);
+    const skillState = skill || {};
+    const ready = skillState.status === "ready";
+    const enabled = skillState.enabled !== false;
     return {
       id,
       kind: "skill",
       skillId: id,
-      name: skill.name || fallback.name,
+      name: skillState.name || fallback.name,
       type: fallback.type,
-      description: ownerSkillSummary(skill) || fallback.description,
+      description: skill ? ownerSkillSummary(skillState) : fallback.description,
+      businessPurpose: fallback.businessPurpose || fallback.description,
       category: fallback.category,
       ready,
       enabled,
-      productionStatus: skill.productionStatus || "",
-      productionReady: Boolean(skill.productionReady),
-      productionSeverity: skill.productionSeverity || "",
-      productionStatusLabel: skill.productionStatusLabel || "",
-      productionTone: skill.productionTone || "",
-      productionReason: skill.productionReason || "",
-      productionNextStep: skill.productionNextStep || "",
-      icon: fallback.icon || renderSkillCapabilityIcon(skill.category ? skill : { category: fallback.skillCategory || fallback.category }),
+      status: skillState.status || "needs_config",
+      allowedByPlan: skillState.allowedByPlan !== false,
+      capabilities: skillState.capabilities || [id],
+      productionStatus: skillState.productionStatus || "",
+      productionReady: Boolean(skillState.productionReady),
+      productionSeverity: skillState.productionSeverity || "",
+      productionStatusLabel: skillState.productionStatusLabel || "",
+      productionTone: skillState.productionTone || "",
+      productionReason: skillState.productionReason || "",
+      productionNextStep: skillState.productionNextStep || "",
+      icon: fallback.icon || renderSkillCapabilityIcon(skillState.category ? skillState : { category: fallback.skillCategory || fallback.category }),
     };
   };
   return [
@@ -12070,9 +12372,10 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       id: "douyin",
       kind: "profile",
       profileSection: "datasources",
-      name: "鎶栭煶鍟嗘埛鍚庡彴",
+      name: "抖音商户后台",
       type: "Social",
-      description: douyin ? `${douyin.accountName || douyin.name || "鎶栭煶璐﹀彿"} / ${douyin.mode || "csv_import"}` : "璁㈠崟銆佽瘎浠枫€侀€€娆俱€佺嚎绱㈡暟鎹?",
+      description: douyin ? `${douyin.accountName || douyin.name || "抖音账号"} / ${douyin.mode || "csv_import"}` : "读取订单、评价、退款和经营线索",
+      capabilities: ["douyin_data", "commerce_monitoring", "customer_service"],
       category: "Social",
       ready: Boolean(douyin && isOperationalDataSource(douyin)),
       enabled: true,
@@ -12082,6 +12385,7 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       name: "Google Workspace",
       type: "Workspace",
       description: "Gmail銆丏rive銆丼heets銆丆alendar銆丏ocs",
+      businessPurpose: "读取邮件、网盘、表格、日历和在线文档",
       category: "Workspace",
       skillCategory: "workspace",
       icon: googleWorkspaceIcon(),
@@ -12090,6 +12394,7 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       name: "Office Document Intelligence",
       type: "Documents",
       description: "PDF / Word / Excel / PPT 鏈湴澶勭悊",
+      businessPurpose: "处理 PDF、Word、Excel、PPT、签名和水印",
       category: "Documents",
       skillCategory: "documents",
       icon: documentIcon(),
@@ -12102,17 +12407,23 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       type: "Payment",
       description: "支付宝、微信支付订单与套餐开通",
       category: "Payments",
+      businessPurpose: "管理 lamboo 套餐订单、支付回调和开通状态",
       ready: Boolean(state.billingGateway?.mainlandPayments?.enabled || state.billingGateway?.provider?.provider),
       enabled: true,
+      systemFoundation: true,
+      locked: true,
+      defaultSocketId: "socket_04",
+      capabilities: ["subscription_billing", "payment_webhook"],
       icon: lineIcon(`<rect x="3" y="5" width="18" height="14" rx="3"></rect><path d="M3 9h18M7 15h4"></path>`),
     },
     {
       id: "data_source_connector",
       kind: "profile",
       profileSection: "datasources",
-      name: "浼佷笟鏁版嵁婧?",
+      name: "企业数据源",
       type: "Data",
-      description: hasOperationalSource ? "宸叉帴鍏ヤ笟鍔℃暟鎹簮" : "琛ㄦ牸銆乄ebhook銆丆RM 浜嬩欢",
+      description: hasOperationalSource ? "已接入业务数据源" : "连接表格、Webhook、CRM 和业务事件",
+      capabilities: ["data_source", "spreadsheet_data", "business_webhook"],
       category: "Data",
       ready: hasOperationalSource,
       enabled: true,
@@ -12122,6 +12433,7 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       name: "External App Connector",
       type: "Custom API",
       description: "杩炴帴澶栭儴搴旂敤涓庢湇鍔?",
+      businessPurpose: "连接 CRM、项目管理、表格、客服和工单系统",
       category: "Custom",
       skillCategory: "external_apps",
     }),
@@ -12129,9 +12441,10 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       id: "email",
       kind: "profile",
       profileSection: "email",
-      name: "閭鏀跺彂",
+      name: "邮箱收发",
       type: "Workspace",
-      description: email.username || "閭欢鍙戦€併€侀檮浠跺拰瀹氭椂鎵弿",
+      description: email.username || "发送邮件、处理附件和定时扫描收件箱",
+      capabilities: ["email_delivery", "email_inbox", "attachment_delivery"],
       category: "Workspace",
       ready: Boolean(email.enabled && email.smtpHost && email.username && email.smtpPassword),
       enabled: email.enabled !== false,
@@ -12141,9 +12454,10 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       id: "douyin_messages",
       kind: "profile",
       profileSection: "douyin_messages",
-      name: "鎶栭煶绉佷俊鍥炲鍔╂墜",
+      name: "抖音私信回复助手",
       type: "Social",
-      description: "鍗婅嚜鍔ㄥ洖澶嶅缓璁笌浜哄伐纭",
+      description: "生成回复建议，人工确认后发送",
+      capabilities: ["douyin_messages", "customer_service_reply"],
       category: "Social",
       ready: douyinMessaging.enabled !== false,
       enabled: douyinMessaging.enabled !== false,
@@ -12153,6 +12467,7 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       name: "Enterprise Document AI",
       type: "Documents",
       description: "OCR銆佽〃鏍兼娊鍙栥€佸鏉?PDF 瑙ｆ瀽",
+      businessPurpose: "解析扫描件、复杂 PDF、表格和版面结构",
       category: "Documents",
       skillCategory: "documents",
     }),
@@ -12160,6 +12475,7 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       name: "Firecrawl",
       type: "Data",
       description: "鍏紑缃戦〉鎶撳彇涓庡彉鍖栫洃鎺?",
+      businessPurpose: "抓取公开网页、抽取信息并监控页面变化",
       category: "Data",
       skillCategory: "web_access",
     }),
@@ -12167,6 +12483,7 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       name: "Cloudflare Runtime",
       type: "Custom API",
       description: "鍏綉閮ㄧ讲銆佸畾鏃朵换鍔″拰鍏ュ彛鏈嶅姟",
+      businessPurpose: "把应用发布到公网，并运行定时任务和入口服务",
       category: "Custom",
       skillCategory: "deployment",
     }),
@@ -12174,6 +12491,7 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       name: "Courier",
       type: "Notification",
       description: "閭欢銆佺煭淇°€丳ush 涓庣兢鏈哄櫒浜洪€氱煡",
+      businessPurpose: "通过邮件、短信、Push 或群机器人发送通知",
       category: "Workspace",
       skillCategory: "notifications",
     }),
@@ -12181,9 +12499,10 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       id: "notifications",
       kind: "profile",
       profileSection: "notifications",
-      name: "浼佷笟娑堟伅鎺ㄩ€?",
+      name: "企业消息推送",
       type: "Notification",
       description: notifications.webhookUrl ? `${notifications.provider || "Enterprise messaging"} configured` : "WeCom / Feishu / DingTalk",
+      capabilities: ["enterprise_notifications", "group_webhook"],
       category: "Workspace",
       ready: Boolean(notifications.enabled && notifications.webhookUrl),
       enabled: notifications.enabled !== false,
@@ -12193,9 +12512,10 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       id: "documents",
       kind: "profile",
       profileSection: "documents",
-      name: "绛惧悕涓庢按鍗?",
+      name: "签名与水印",
       type: "Documents",
-      description: watermark.text || signature.signerName || "榛樿姘村嵃銆佺數瀛愮鍚嶅拰瀹℃壒绛栫暐",
+      description: watermark.text || signature.signerName || "默认水印、电子签名和审批策略",
+      capabilities: ["document_watermark", "electronic_signature"],
       category: "Documents",
       ready: Boolean((watermark.enabled && watermark.text) || (signature.enabled && signature.imagePath)),
       enabled: (watermark.enabled || signature.enabled) !== false,
@@ -12205,6 +12525,7 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       name: "Sentry",
       type: "Observability",
       description: "鐢熶骇閿欒鐩戞帶涓庡洖娴?",
+      businessPurpose: "发现线上错误并回流给 QA 和客服跟进",
       category: "Data",
       skillCategory: "observability",
     }),
@@ -12212,6 +12533,7 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       name: "Remotion",
       type: "Media",
       description: "浜у搧瀹ｄ紶瑙嗛鍜屼氦浠樿鏄?MP4",
+      businessPurpose: "生成产品介绍或交付说明视频",
       category: "Documents",
       skillCategory: "media",
     }),
@@ -12219,6 +12541,7 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       name: "Typefully",
       type: "Social",
       description: "绀惧獟鍐呭銆佹帓绋嬪拰鍙戝竷",
+      businessPurpose: "生成社媒内容并安排发布时间",
       category: "Social",
       skillCategory: "social",
     }),
@@ -12226,6 +12549,7 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       name: "Better Auth",
       type: "Identity",
       description: "璐﹀彿銆佷紒涓氱┖闂淬€佹潈闄愬拰 2FA",
+      businessPurpose: "管理企业账号、空间、权限和二次验证",
       category: "Custom",
       skillCategory: "auth",
     }),
@@ -12233,18 +12557,22 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       name: "Webapp Testing",
       type: "QA",
       description: "椤甸潰鑷姩楠屾敹涓庡洖褰掓祴璇?",
+      businessPurpose: "自动打开页面并验收关键业务流程",
       category: "Custom",
       skillCategory: "qa",
     }),
   ];
 }
 
-function renderIntegrationSocketSlot(slot = {}, plugins = []) {
+function renderIntegrationSocketSlot(slot = {}, plugins = [], recommendation = null) {
   const items = (Array.isArray(plugins) ? plugins : [plugins]).filter(Boolean);
   const connected = items.length > 0;
   const ready = items.some((plugin) => plugin.ready);
+  const called = items.some((plugin) => plugin.called);
+  const newlyPlaced = integrationLastPlaced?.socketId === slot.id && Date.now() - integrationLastPlaced.at < 5000;
+  const recommended = !connected && Boolean(recommendation);
   return `
-    <div class="integration-socket-slot ${connected ? "is-filled" : "is-empty"} ${ready ? "is-ready" : ""}" data-socket-id="${escapeHtml(slot.id)}" data-socket-zone="${escapeHtml(slot.zone || "")}">
+    <div class="integration-socket-slot ${connected ? "is-filled" : "is-empty"} ${ready ? "is-ready" : ""} ${called ? "is-called" : ""} ${newlyPlaced ? "just-loaded" : ""} ${recommended ? "is-recommended" : ""}" data-socket-id="${escapeHtml(slot.id)}" data-socket-zone="${escapeHtml(slot.zone || "")}">
       <span class="socket-contact left"></span>
       <span class="socket-contact right"></span>
       <div class="socket-slot-label">
@@ -12258,7 +12586,8 @@ function renderIntegrationSocketSlot(slot = {}, plugins = []) {
       ` : `
         <div class="socket-placeholder">
           <span>+</span>
-          <strong>Drop plugin here</strong>
+          <strong>${recommendation ? `推荐装载 ${escapeHtml(recommendation.name)}` : "拖入能力插件"}</strong>
+          <small>${recommendation ? "与当前任务能力缺口匹配" : "也可以点击插件上的“装载”"}</small>
         </div>
       `}
     </div>
@@ -12267,38 +12596,41 @@ function renderIntegrationSocketSlot(slot = {}, plugins = []) {
 
 function renderIntegrationPluginModule(plugin = null, options = {}) {
   if (!plugin) return "";
-  const connectedTone = plugin.ready ? "connected" : "pending";
-  const enabledTone = plugin.enabled ? "enabled" : "disabled";
+  const slotted = Boolean(options.slotted);
+  const pluginState = getIntegrationPluginState(plugin, slotted);
   const productionTone = plugin.productionTone || (plugin.productionReady ? "ready" : plugin.kind === "skill" ? "blocked" : "");
   const productionLabel = plugin.productionStatusLabel || "";
   const productionTitle = [plugin.productionReason, plugin.productionNextStep].filter(Boolean).join(" ");
-  const actionHtml = plugin.configId
+  const managementAction = plugin.configId
     ? `<button class="plugin-action" type="button" data-config-skill="${escapeHtml(plugin.configId)}">管理</button>`
     : plugin.kind === "skill"
-    ? `
-      <button class="plugin-action" type="button" data-config-skill="${escapeHtml(plugin.skillId)}">${plugin.ready ? "管理" : "连接"}</button>
-      <button class="plugin-action subtle" type="button" data-skill-toggle="${escapeHtml(plugin.skillId)}" data-enabled="${plugin.enabled ? "false" : "true"}">${plugin.enabled ? "停用" : "启用"}</button>
-    `
-    : plugin.profileSection
-      ? `
-        <button class="plugin-action" type="button" data-open-profile-section="${escapeHtml(plugin.profileSection)}">${plugin.ready ? "管理" : "连接"}</button>
-        ${plugin.profileSection !== "datasources" ? `<button class="plugin-action subtle" type="button" data-profile-toggle="${escapeHtml(plugin.profileSection)}" data-enabled="${plugin.enabled ? "false" : "true"}">${plugin.enabled ? "停用" : "启用"}</button>` : ""}
-      `
-      : `<button class="plugin-action" type="button" data-open-skill-marketplace>查看详情</button>`;
+      ? `<button class="plugin-action" type="button" data-config-skill="${escapeHtml(plugin.skillId)}">${plugin.ready ? "管理" : "连接"}</button>`
+      : plugin.profileSection
+        ? `<button class="plugin-action" type="button" data-open-profile-section="${escapeHtml(plugin.profileSection)}">${plugin.ready ? "管理" : "连接"}</button>`
+        : `<button class="plugin-action" type="button" data-open-skill-marketplace>查看详情</button>`;
+  const toggleAction = plugin.kind === "skill"
+    ? `<button class="plugin-action subtle" type="button" data-skill-toggle="${escapeHtml(plugin.skillId)}" data-enabled="${plugin.enabled ? "false" : "true"}">${plugin.enabled ? "停用" : "启用"}</button>`
+    : plugin.profileSection && plugin.profileSection !== "datasources"
+      ? `<button class="plugin-action subtle" type="button" data-profile-toggle="${escapeHtml(plugin.profileSection)}" data-enabled="${plugin.enabled ? "false" : "true"}">${plugin.enabled ? "停用" : "启用"}</button>`
+      : "";
+  const placementAction = options.dock && !plugin.locked
+    ? `<button class="plugin-action load" type="button" data-place-plugin="${escapeHtml(plugin.id)}">装载</button>`
+    : slotted && !plugin.locked
+      ? `<button class="plugin-action remove" type="button" data-remove-plugin="${escapeHtml(plugin.id)}">移出</button>`
+      : plugin.locked
+        ? `<span class="plugin-locked-label">系统固定</span>`
+        : "";
   return `
-    <div class="plugin-module ${options.floating ? "floating" : ""} ${options.dock ? "dock-item" : ""} ${options.slotted ? "slotted" : ""} ${plugin.configId ? "direct-management" : ""} ${plugin.ready ? "ready" : "pending"}" draggable="false" data-plugin-id="${escapeHtml(plugin.id)}">
+    <div class="plugin-module ${options.floating ? "floating" : ""} ${options.dock ? "dock-item" : ""} ${slotted ? "slotted" : ""} ${plugin.locked ? "is-locked" : ""} ${options.recommended || plugin.recommended ? "is-recommended" : ""} ${plugin.called ? "is-called" : ""} ${plugin.ready ? "ready" : "pending"}" draggable="false" data-plugin-id="${escapeHtml(plugin.id)}" aria-label="${escapeHtml(`${plugin.name}，${pluginState.label}`)}">
       <span class="plugin-grip" aria-hidden="true"></span>
       <span class="plugin-logo">${plugin.icon || renderSkillCapabilityIcon({ category: plugin.category })}</span>
       <span class="plugin-copy">
         <strong>${escapeHtml(plugin.name)}</strong>
-        <small>${escapeHtml(plugin.description)}</small>
+        <small>${escapeHtml(plugin.businessPurpose || plugin.description)}</small>
+        <em class="plugin-state-pill ${escapeHtml(pluginState.tone)}">${escapeHtml(pluginState.label)}</em>
         ${productionLabel ? `<em class="plugin-production-pill ${escapeHtml(productionTone)}" title="${escapeHtml(productionTitle)}">${escapeHtml(productionLabel)}</em>` : ""}
       </span>
-      <span class="plugin-lights" aria-label="连接和启用状态">
-        <i class="status-light ${connectedTone}" title="${plugin.ready ? "Connected" : "Pending"}"></i>
-        <i class="status-light ${enabledTone}" title="${plugin.enabled ? "Enabled" : "Disabled"}"></i>
-      </span>
-      <span class="plugin-actions">${actionHtml}</span>
+      <span class="plugin-actions">${managementAction}${toggleAction}${placementAction}</span>
     </div>
   `;
 }
@@ -12306,7 +12638,9 @@ function renderIntegrationPluginModule(plugin = null, options = {}) {
 function placeIntegrationPluginIntoSocket(pluginId, socketId) {
   if (!pluginId || !socketId) return false;
   const modules = buildIntegrationPluginModules(getProfile(), state.skillCapabilities || [], state.dataSources || []);
-  if (!modules.some((item) => item.id === pluginId)) return false;
+  const plugin = modules.find((item) => item.id === pluginId);
+  if (!plugin) return false;
+  if (plugin.locked && plugin.defaultSocketId !== socketId) return false;
   const current = { ...getIntegrationWorkbenchPlacements(modules) };
   for (const key of Object.keys(current)) {
     const ids = Array.isArray(current[key]) ? current[key] : (current[key] ? [current[key]] : []);
@@ -12316,6 +12650,23 @@ function placeIntegrationPluginIntoSocket(pluginId, socketId) {
   if (!targetIds.includes(pluginId)) targetIds.push(pluginId);
   current[socketId] = targetIds;
   saveIntegrationWorkbenchPlacements(current);
+  integrationLastPlaced = { pluginId, socketId, at: Date.now() };
+  const demand = getIntegrationMissionDemand(modules, current);
+  integrationWorkbenchNotice = plugin.ready
+    ? {
+        tone: "ok",
+        title: `${plugin.name} 已装载`,
+        message: "它已成为 CEO 的常用能力。装载不会改变原有授权和启用状态。",
+      }
+    : {
+        tone: "warn",
+        title: `${plugin.name} 已装载，等待连接`,
+        message: "能力位已保留。完成官方账号授权或管理员配置后，才能执行真实外部动作。",
+      };
+  if (!plugin.ready) {
+    const resumeMission = demand.matchedPluginIds.includes(plugin.id) ? demand.mission : null;
+    openIntegrationPluginConfiguration(plugin, resumeMission);
+  }
   render();
   return true;
 }
@@ -12323,6 +12674,16 @@ function placeIntegrationPluginIntoSocket(pluginId, socketId) {
 function removeIntegrationPluginFromSocket(pluginId) {
   if (!pluginId) return false;
   const modules = buildIntegrationPluginModules(getProfile(), state.skillCapabilities || [], state.dataSources || []);
+  const plugin = modules.find((item) => item.id === pluginId);
+  if (plugin?.locked) {
+    integrationWorkbenchNotice = {
+      tone: "info",
+      title: "系统底座不能移出",
+      message: "支付网关属于 lamboo 自身的套餐与订单底座，不是客户业务插件；可以管理配置，但不会从能力板移除。",
+    };
+    render();
+    return false;
+  }
   const current = { ...getIntegrationWorkbenchPlacements(modules) };
   let changed = false;
   for (const key of Object.keys(current)) {
@@ -12333,6 +12694,11 @@ function removeIntegrationPluginFromSocket(pluginId) {
   }
   if (!changed) return false;
   saveIntegrationWorkbenchPlacements(current);
+  integrationWorkbenchNotice = {
+    tone: "info",
+    title: `${plugin?.name || "能力"} 已移出`,
+    message: "仅取消了常用能力位置；已有授权、启用状态和按需调用能力保持不变。",
+  };
   render();
   return true;
 }
@@ -14569,6 +14935,21 @@ function bindCommonEvents() {
       event.stopPropagation();
       const skillId = button.dataset.configSkill;
       if (!skillId) return;
+      const integrationNode = button.closest("[data-plugin-id]");
+      const integrationPlugin = integrationNode ? integrationPluginFromId(integrationNode.dataset.pluginId || "") : null;
+      const demand = integrationPlugin
+        ? getIntegrationMissionDemand(
+            buildIntegrationPluginModules(getProfile(), state.skillCapabilities || [], state.dataSources || []),
+            getIntegrationWorkbenchPlacements(buildIntegrationPluginModules(getProfile(), state.skillCapabilities || [], state.dataSources || [])),
+          )
+        : null;
+      if (integrationPlugin && demand?.mission?.id && demand.matchedPluginIds.includes(integrationPlugin.id)) {
+        integrationPendingResume = {
+          missionId: demand.mission.id,
+          pluginId: integrationPlugin.id,
+          capabilityIds: demand.requestedCapabilities,
+        };
+      }
       const definition = getSkillConfigDefinition(skillId);
       skillConfigModal = {
         skillId,
@@ -14886,6 +15267,21 @@ function bindCommonEvents() {
       event.preventDefault();
       event.stopPropagation();
       const section = button.dataset.openProfileSection || "overview";
+      const integrationNode = button.closest("[data-plugin-id]");
+      const integrationPlugin = integrationNode ? integrationPluginFromId(integrationNode.dataset.pluginId || "") : null;
+      const demand = integrationPlugin
+        ? getIntegrationMissionDemand(
+            buildIntegrationPluginModules(getProfile(), state.skillCapabilities || [], state.dataSources || []),
+            getIntegrationWorkbenchPlacements(buildIntegrationPluginModules(getProfile(), state.skillCapabilities || [], state.dataSources || [])),
+          )
+        : null;
+      if (integrationPlugin && demand?.mission?.id && demand.matchedPluginIds.includes(integrationPlugin.id)) {
+        integrationPendingResume = {
+          missionId: demand.mission.id,
+          pluginId: integrationPlugin.id,
+          capabilityIds: demand.requestedCapabilities,
+        };
+      }
       profileConfigModal = { section: section === "overview" ? "identity" : section };
       accountMenuOpen = false;
       render();
@@ -15066,6 +15462,7 @@ function bindCommonEvents() {
     videoModal = null;
     skillConfigModal = null;
     profileConfigModal = null;
+    integrationPendingResume = null;
     customerServiceChannelModal = null;
     customerServiceStoreModal = null;
     customerServiceKnowledgeModal = null;
@@ -15105,12 +15502,14 @@ function bindCommonEvents() {
   document.querySelectorAll(".readme-modal [data-close-skill-config]").forEach((button) => {
     button.addEventListener("click", () => {
       skillConfigModal = null;
+      integrationPendingResume = null;
       render();
     });
   });
   document.querySelectorAll(".readme-modal [data-close-profile-config]").forEach((button) => {
     button.addEventListener("click", () => {
       profileConfigModal = null;
+      integrationPendingResume = null;
       render();
     });
   });
@@ -16367,6 +16766,41 @@ function bindIntegrationWorkbenchEvents() {
   document.querySelector(".integration-workbench-page")?.addEventListener("selectstart", (event) => {
     if (event.target?.closest?.("[data-plugin-id]")) event.preventDefault();
   });
+  document.querySelectorAll("[data-place-plugin]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const pluginId = button.dataset.placePlugin || "";
+      placeIntegrationPluginIntoSocket(pluginId, integrationPreferredSocket(pluginId));
+    });
+  });
+  document.querySelectorAll("[data-remove-plugin]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      removeIntegrationPluginFromSocket(button.dataset.removePlugin || "");
+    });
+  });
+  document.querySelectorAll("[data-dismiss-integration-notice]").forEach((button) => {
+    button.addEventListener("click", () => {
+      integrationWorkbenchNotice = null;
+      render();
+    });
+  });
+  document.querySelectorAll("[data-focus-integration-recommendation]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const target = document.querySelector(".plugin-module.is-recommended, .integration-socket-slot.is-recommended");
+      target?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      target?.animate?.(
+        [
+          { transform: "scale(1)", boxShadow: "0 0 0 0 rgba(37,99,235,0)" },
+          { transform: "scale(1.025)", boxShadow: "0 0 0 8px rgba(37,99,235,.12)" },
+          { transform: "scale(1)", boxShadow: "0 0 0 0 rgba(37,99,235,0)" },
+        ],
+        { duration: 900, easing: "ease-out" },
+      );
+    });
+  });
   document.querySelectorAll("[data-plugin-id]").forEach((node) => {
     node.addEventListener("selectstart", (event) => event.preventDefault());
     node.addEventListener("dragstart", (event) => event.preventDefault());
@@ -16374,24 +16808,34 @@ function bindIntegrationWorkbenchEvents() {
       if (event.button !== 0 || event.target?.closest?.("button,a,input,textarea,select")) return;
       const pluginId = node.dataset.pluginId || "";
       if (!pluginId) return;
+      const plugin = integrationPluginFromId(pluginId);
+      if (plugin?.locked) return;
       event.preventDefault();
       const origin = node.getBoundingClientRect();
       const offsetX = event.clientX - origin.left;
       const offsetY = event.clientY - origin.top;
-      const ghost = node.cloneNode(true);
-      ghost.classList.add(ghostClass);
-      ghost.style.width = `${origin.width}px`;
-      ghost.style.position = "fixed";
-      ghost.style.left = `${origin.left}px`;
-      ghost.style.top = `${origin.top}px`;
-      ghost.style.pointerEvents = "none";
-      ghost.style.zIndex = "9999";
-      document.body.appendChild(ghost);
+      const startX = event.clientX;
+      const startY = event.clientY;
+      let ghost = null;
+      let dragging = false;
 
       let activeSlot = null;
       let activeDock = null;
-      node.classList.add("is-dragging");
-      document.body.classList.add("integration-drag-active");
+      const beginDrag = () => {
+        if (dragging) return;
+        dragging = true;
+        ghost = node.cloneNode(true);
+        ghost.classList.add(ghostClass);
+        ghost.style.width = `${origin.width}px`;
+        ghost.style.position = "fixed";
+        ghost.style.left = `${origin.left}px`;
+        ghost.style.top = `${origin.top}px`;
+        ghost.style.pointerEvents = "none";
+        ghost.style.zIndex = "9999";
+        document.body.appendChild(ghost);
+        node.classList.add("is-dragging");
+        document.body.classList.add("integration-drag-active");
+      };
 
       const clearActive = () => {
         activeSlot?.classList.remove(activeClass);
@@ -16400,23 +16844,28 @@ function bindIntegrationWorkbenchEvents() {
         activeDock = null;
       };
       const moveGhost = (clientX, clientY) => {
+        if (!ghost) return;
         ghost.style.transform = `translate3d(${clientX - origin.left - offsetX}px, ${clientY - origin.top - offsetY}px, 0) rotate(-1deg) scale(1.035)`;
         ghost.style.opacity = "0.96";
         ghost.style.boxShadow = "0 34px 80px rgba(37, 99, 235, 0.22), 0 0 0 1px rgba(37, 99, 235, 0.24)";
       };
       const findSlot = (clientX, clientY) => {
+        if (!ghost) return null;
         ghost.style.display = "none";
         const slot = document.elementFromPoint(clientX, clientY)?.closest?.("[data-socket-id]");
         ghost.style.display = "";
         return slot || null;
       };
       const findDock = (clientX, clientY) => {
+        if (!ghost) return null;
         ghost.style.display = "none";
         const dock = document.elementFromPoint(clientX, clientY)?.closest?.("[data-plugin-dock]");
         ghost.style.display = "";
         return dock || null;
       };
       const onPointerMove = (moveEvent) => {
+        if (!dragging && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 6) return;
+        beginDrag();
         window.getSelection?.().removeAllRanges?.();
         moveGhost(moveEvent.clientX, moveEvent.clientY);
         const nextSlot = findSlot(moveEvent.clientX, moveEvent.clientY);
@@ -16433,15 +16882,16 @@ function bindIntegrationWorkbenchEvents() {
         }
       };
       const onPointerUp = (upEvent) => {
-        const targetSlot = findSlot(upEvent.clientX, upEvent.clientY);
-        const targetDock = targetSlot ? null : findDock(upEvent.clientX, upEvent.clientY);
+        const targetSlot = dragging ? findSlot(upEvent.clientX, upEvent.clientY) : null;
+        const targetDock = dragging && !targetSlot ? findDock(upEvent.clientX, upEvent.clientY) : null;
         clearActive();
         node.classList.remove("is-dragging");
         document.body.classList.remove("integration-drag-active");
-        ghost.remove();
+        ghost?.remove();
         window.removeEventListener("pointermove", onPointerMove);
         window.removeEventListener("pointerup", onPointerUp);
         window.removeEventListener("pointercancel", onPointerUp);
+        if (!dragging) return;
         if (targetSlot?.dataset.socketId) {
           placeIntegrationPluginIntoSocket(pluginId, targetSlot.dataset.socketId);
         } else if (targetDock) {
@@ -16449,7 +16899,6 @@ function bindIntegrationWorkbenchEvents() {
         }
       };
 
-      moveGhost(event.clientX, event.clientY);
       window.addEventListener("pointermove", onPointerMove);
       window.addEventListener("pointerup", onPointerUp);
       window.addEventListener("pointercancel", onPointerUp);
@@ -17145,6 +17594,8 @@ function bindProfileEvents() {
       ? (payload.deployment?.preferredProvider || ceoDeploymentDecision?.provider || "")
       : "";
     const previousProfile = optimisticallyApplyProfilePayload(payload);
+    let integrationResumeMissionId = "";
+    let integrationResumePluginId = "";
     busy = true;
     render();
     try {
@@ -17169,6 +17620,19 @@ function bindProfileEvents() {
       } else {
         activeTab = "integrations";
       }
+      if (integrationPendingResume?.missionId) {
+        const configuredPlugin = integrationPluginFromId(integrationPendingResume.pluginId);
+        if (configuredPlugin?.ready) {
+          integrationResumeMissionId = integrationPendingResume.missionId;
+          integrationResumePluginId = integrationPendingResume.pluginId;
+          integrationPendingResume = null;
+          integrationWorkbenchNotice = {
+            tone: "working",
+            title: "连接已保存",
+            message: "正在回到原任务，并从能力阻塞处继续执行。",
+          };
+        }
+      }
       render();
       if (deploymentResumePrompt && deploymentReady) {
         ceoDeploymentResumePrompt = "";
@@ -17187,6 +17651,9 @@ function bindProfileEvents() {
     } finally {
       busy = false;
       render();
+    }
+    if (integrationResumeMissionId) {
+      await resumeMissionAfterIntegrationConfiguration(integrationResumeMissionId, integrationResumePluginId);
     }
   });
 
