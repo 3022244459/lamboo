@@ -1424,6 +1424,7 @@ function runContextMemoryOperationalProfileCheck() {
   };
   data.profile.deployment = {
     enabled: true,
+    preferredProvider: "company_server",
     host: "example.com",
     username: "deploy",
     remotePath: "/var/www/app",
@@ -2097,7 +2098,7 @@ function runVerifierSelfConsistencyRulesCheck() {
     ],
     deliverables: [{ type: "web_app", channel: "public", ownerVisibleResult: "公网链接给客户访问。" }],
   }, baseContext, testData());
-  assert("Verifier blocks public deployment without server config", publicWithoutServer.issues.some((issue) => issue.code === "MISSING_DEPLOYMENT_CONFIG"));
+  assert("Verifier asks the owner to choose a public deployment target", publicWithoutServer.issues.some((issue) => issue.code === "DEPLOYMENT_TARGET_SELECTION_REQUIRED"));
 
   const chineseShareWithoutServer = verifyMissionPlan({
     missionTitle: "微信群分享链接缺服务器",
@@ -2110,7 +2111,7 @@ function runVerifierSelfConsistencyRulesCheck() {
     ],
     deliverables: [{ type: "web_app", channel: "wechat_group", ownerVisibleResult: "生成一个可以发到公司微信群的投票链接。" }],
   }, baseContext, testData());
-  assert("Verifier treats structured group-share channel as public deployment", chineseShareWithoutServer.issues.some((issue) => issue.code === "MISSING_DEPLOYMENT_CONFIG"));
+  assert("Verifier treats structured group-share channel as public deployment", chineseShareWithoutServer.issues.some((issue) => issue.code === "DEPLOYMENT_TARGET_SELECTION_REQUIRED"));
 
   const textOnlyPublicWithoutServer = verifyMissionPlan({
     missionTitle: "文本提到公网但未声明发布",
@@ -2314,7 +2315,12 @@ function runVerifierSelfConsistencyRulesCheck() {
   assert("Verifier blocks placeholder notification recipient without a default recipient", notificationPlaceholderRecipient.issues.some((issue) => issue.code === "MISSING_RECIPIENT"));
 
   const notificationResolvedRecipientData = testData();
-  notificationResolvedRecipientData.profile.contactEmail = "owner@example.com";
+  notificationResolvedRecipientData.profile.notifications = {
+    enabled: true,
+    provider: "generic",
+    webhookUrl: "https://example.com/notify",
+    defaultRecipient: "owner@example.com",
+  };
   notificationResolvedRecipientData.profile.integrations = {
     courier_notifications: { enabled: true, mode: "mock", apiKey: "mock-courier" },
   };
@@ -2331,7 +2337,7 @@ function runVerifierSelfConsistencyRulesCheck() {
     ...baseContext,
     recipients: { explicit: [], inheritedFromCurrentMission: [], lastKnown: [] },
   }, notificationResolvedRecipientData);
-  assert("Verifier resolves owner notification recipient from profile contact email", !notificationDefaultRecipient.issues.some((issue) => issue.code === "MISSING_RECIPIENT"));
+  assert("Verifier resolves notification recipient only from explicit notification configuration", !notificationDefaultRecipient.issues.some((issue) => issue.code === "MISSING_RECIPIENT"));
 }
 
 function runCodeOnlyMissionPlanDoesNotInventDesignCheck() {

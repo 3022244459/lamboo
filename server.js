@@ -6359,6 +6359,30 @@ const skillCapabilityCatalog = [
     envKeys: ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"],
   },
   {
+    id: "vercel_runtime",
+    provider: "vercel/deployments-api",
+    name: "Vercel Deployment",
+    category: "deployment",
+    owner: "Code Agent",
+    ownedBy: ["Code Agent", "CS Agent", "QA Agent"],
+    capabilities: ["public web deployment", "preview deployment", "production deployment", "shareable url"],
+    configSchema: ["VERCEL_TOKEN or profile.integrations.vercel_runtime.accessToken"],
+    envKeys: ["VERCEL_TOKEN"],
+    riskLevel: "external_hosting",
+  },
+  {
+    id: "netlify_runtime",
+    provider: "netlify/deploy-api",
+    name: "Netlify Deployment",
+    category: "deployment",
+    owner: "Code Agent",
+    ownedBy: ["Code Agent", "CS Agent", "QA Agent"],
+    capabilities: ["public web deployment", "preview deployment", "production deployment", "shareable url"],
+    configSchema: ["NETLIFY_AUTH_TOKEN or profile.integrations.netlify_runtime.accessToken"],
+    envKeys: ["NETLIFY_AUTH_TOKEN"],
+    riskLevel: "external_hosting",
+  },
+  {
     id: "courier_notifications",
     provider: "trycourier/courier-skills",
     name: "Multi-channel Notifications",
@@ -6513,6 +6537,9 @@ function profileIntegrationReady(config = {}, skillId = "") {
       return Boolean(config.endpoint && (config.apiKey || config.accessToken));
     case "cloudflare_runtime":
       return Boolean((config.apiKey || config.accessToken) && (config.accountId || config.projectId));
+    case "vercel_runtime":
+    case "netlify_runtime":
+      return Boolean(config.apiKey || config.accessToken);
     case "sentry_observability":
       return Boolean((config.apiKey || config.accessToken) && config.orgId);
     case "document_office":
@@ -7004,7 +7031,9 @@ function skillIdFromConfigKey(configKey = "") {
   if (/firecrawl|crawl|scrape|web_access|page_change|website_monitor/.test(key)) return "firecrawl_web_access";
   if (/playwright|webapp_testing|browser_test|qa_browser/.test(key)) return "webapp_testing";
   if (/acceptance_testing|artifact_validation|evidence_verification|release_gate/.test(key)) return "artifact_verification";
-  if (/cloudflare|worker|wrangler|durable|public_deployment/.test(key)) return "cloudflare_runtime";
+  if (/cloudflare|worker|wrangler|durable/.test(key)) return "cloudflare_runtime";
+  if (/vercel/.test(key)) return "vercel_runtime";
+  if (/netlify/.test(key)) return "netlify_runtime";
   if (/courier|notification|push|sms|chat_notify/.test(key)) return "courier_notifications";
   if (/sentry|observability|error_monitor|bug_monitor/.test(key)) return "sentry_observability";
   if (/remotion|video/.test(key)) return "remotion_video";
@@ -7066,7 +7095,10 @@ function skillIdsFromMissionPlan(plan = {}) {
     if (["web", "url", "website", "research", "browser", "search"].includes(source)) ids.add("web_research");
     if (["crawl", "scrape", "web_access"].includes(source)) ids.add("firecrawl_web_access");
     if (["notification", "push", "sms", "chat"].includes(channel) || ["notification", "notification_plan"].includes(type)) ids.add("courier_notifications");
-    if (channel === "public" || ["deployment", "deployment_plan", "worker", "public_url"].includes(type) || ["deployment_plan", "public_url"].includes(outputFormat)) ids.add("cloudflare_runtime");
+    const deploymentTarget = normalizeDeploymentProviderId(deliverable.deploymentTarget || "");
+    if (deploymentTarget === "cloudflare_runtime") ids.add("cloudflare_runtime");
+    if (deploymentTarget === "vercel_runtime") ids.add("vercel_runtime");
+    if (deploymentTarget === "netlify_runtime") ids.add("netlify_runtime");
     if (
       hasRecipient
       && (channel === "public" || ["public_url", "web_app"].includes(type) || ["public_url", "web_app"].includes(outputFormat))
@@ -7376,6 +7408,26 @@ function buildMockSkillExecutionOutput(capability = {}, input = {}) {
           emailRouting: true,
         },
       };
+    case "vercel_runtime":
+      return {
+        ...base,
+        ownerVisibleSummary: "Vercel mock produced a public preview deployment.",
+        deployment: {
+          provider: "vercel",
+          publicUrl: "https://lamboo-preview.vercel.app",
+          status: "ready",
+        },
+      };
+    case "netlify_runtime":
+      return {
+        ...base,
+        ownerVisibleSummary: "Netlify mock produced a public preview deployment.",
+        deployment: {
+          provider: "netlify",
+          publicUrl: "https://lamboo-preview.netlify.app",
+          status: "ready",
+        },
+      };
     case "courier_notifications":
       return {
         ...base,
@@ -7513,6 +7565,10 @@ function skillEnvConfig(skillId = "") {
       };
     case "cloudflare_runtime":
       return { apiKey: env.CLOUDFLARE_API_TOKEN || "", accountId: env.CLOUDFLARE_ACCOUNT_ID || "" };
+    case "vercel_runtime":
+      return { accessToken: env.VERCEL_TOKEN || "", accountId: env.VERCEL_TEAM_ID || "" };
+    case "netlify_runtime":
+      return { accessToken: env.NETLIFY_AUTH_TOKEN || "", projectId: env.NETLIFY_SITE_ID || "" };
     case "courier_notifications":
       return { apiKey: env.COURIER_AUTH_TOKEN || "" };
     case "sentry_observability":
@@ -7566,6 +7622,7 @@ function skillExecutionConfig(data = {}, skillId = "") {
     serviceAccountJson: integration.serviceAccountJson || env.serviceAccountJson || "",
     delegatedUser: integration.delegatedUser || env.delegatedUser || "",
     accountId: integration.accountId || integration.projectId || env.accountId || "",
+    projectId: integration.projectId || env.projectId || "",
     orgId: integration.orgId || env.orgId || "",
   };
 }
@@ -10357,6 +10414,154 @@ async function executeWebResearchCapability(input = {}, config = {}) {
   };
 }
 
+function hostedDeploymentFiles(input = {}) {
+  const supplied = Array.isArray(input.files) ? input.files : [];
+  const files = [];
+  const addFile = (fileName, buffer) => {
+    const normalizedName = String(fileName || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!normalizedName || normalizedName.includes("../")) {
+      throw createSkillAdapterError("Deployment files must use safe relative paths.", "REAL_ADAPTER_INPUT_REQUIRED");
+    }
+    if (!Buffer.isBuffer(buffer)) buffer = Buffer.from(String(buffer || ""), "utf8");
+    files.push({ file: normalizedName, buffer });
+  };
+  for (const item of supplied) {
+    if (!item || typeof item !== "object") continue;
+    const content = item.data ?? item.content ?? "";
+    addFile(
+      item.file || item.path || item.name,
+      String(item.encoding || "").toLowerCase() === "base64"
+        ? Buffer.from(String(content || ""), "base64")
+        : Buffer.from(String(content || ""), "utf8"),
+    );
+  }
+  const outputDir = String(input.outputDir || input.packageDir || "").trim();
+  if (!files.length && outputDir) {
+    const resolvedRoot = path.resolve(outputDir);
+    if (!isPathInside(CODEX_OUTPUT_ROOT, resolvedRoot) && !isPathInside(PUBLISHED_DIR, resolvedRoot)) {
+      throw createSkillAdapterError("Deployment outputDir is outside the approved artifact roots.", "REAL_ADAPTER_INPUT_REQUIRED");
+    }
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const absolute = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(absolute);
+        if (entry.isFile()) addFile(path.relative(resolvedRoot, absolute), fs.readFileSync(absolute));
+      }
+    };
+    walk(resolvedRoot);
+  }
+  if (!files.length) {
+    throw createSkillAdapterError("Public deployment needs files[] or an approved outputDir.", "REAL_ADAPTER_INPUT_REQUIRED");
+  }
+  const totalBytes = files.reduce((sum, item) => sum + item.buffer.length, 0);
+  if (files.length > 500 || totalBytes > 25 * 1024 * 1024) {
+    throw createSkillAdapterError("Deployment package exceeds the safe direct-upload limit.", "REAL_ADAPTER_INPUT_REQUIRED");
+  }
+  return files;
+}
+
+function deploymentPackageRuntimeProfile(files = []) {
+  const textFiles = files.filter((item) => (
+    /\.(?:js|cjs|mjs|ts|json)$/i.test(item.file)
+    && item.buffer.length <= 1024 * 1024
+  ));
+  const sourceText = textFiles.map((item) => `${item.file}\n${item.buffer.toString("utf8")}`).join("\n");
+  const serverFiles = files
+    .filter((item) => /(?:^|\/)(?:server|backend)\.(?:js|cjs|mjs|ts)$/i.test(item.file))
+    .map((item) => item.file);
+  const apiFiles = files
+    .filter((item) => /^(?:api|functions|netlify\/functions)\//i.test(item.file))
+    .map((item) => item.file);
+  const localMutableStorage = /(?:writeFile|appendFile|createWriteStream|better-sqlite3|new\s+sqlite|\.sqlite\b|\.db\b)/i.test(sourceText);
+  const remoteSharedStorage = /(?:DATABASE_URL|POSTGRES_URL|KV_REST_API_URL|UPSTASH|SUPABASE|MONGODB_URI|REDIS_URL|D1Database|DurableObject)/i.test(sourceText);
+  return {
+    staticOnly: serverFiles.length === 0 && apiFiles.length === 0,
+    serverFiles,
+    apiFiles,
+    localMutableStorage,
+    remoteSharedStorage,
+  };
+}
+
+function cloudflareWorkerMimeType(fileName = "") {
+  const extension = path.extname(String(fileName || "")).toLowerCase();
+  return {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".txt": "text/plain; charset=utf-8",
+    ".xml": "application/xml; charset=utf-8",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+  }[extension] || "application/octet-stream";
+}
+
+function cloudflareStaticWorkerScript(files = []) {
+  const runtime = deploymentPackageRuntimeProfile(files);
+  const dynamicFiles = [...runtime.apiFiles, ...runtime.serverFiles];
+  if (dynamicFiles.length) {
+    throw createSkillAdapterError(
+      "该应用包含服务端 API，不能当成纯静态文件发布到 Cloudflare Worker；需要先生成 Cloudflare Worker/Durable Object 兼容版本。",
+      "CLOUDFLARE_DYNAMIC_APP_ADAPTER_REQUIRED",
+      { files: dynamicFiles.slice(0, 12) },
+    );
+  }
+  const publicFiles = files.filter((item) => ![
+    "agent-deployment-manifest.json",
+    "package.json",
+    "package-lock.json",
+    "readme.md",
+  ].includes(item.file.toLowerCase()));
+  if (!publicFiles.some((item) => item.file.toLowerCase() === "index.html")) {
+    throw createSkillAdapterError(
+      "Cloudflare 公网发布需要 index.html。",
+      "REAL_ADAPTER_INPUT_REQUIRED",
+    );
+  }
+  const assets = Object.fromEntries(publicFiles.map((item) => [
+    item.file,
+    {
+      type: cloudflareWorkerMimeType(item.file),
+      body: item.buffer.toString("base64"),
+    },
+  ]));
+  const script = [
+    "'use strict';",
+    `const ASSETS=${JSON.stringify(assets)};`,
+    "function decode(value){const raw=atob(value);const bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i+=1)bytes[i]=raw.charCodeAt(i);return bytes;}",
+    "function candidates(pathname){const clean=decodeURIComponent(pathname).replace(/^\\/+/, '');if(!clean)return ['index.html'];const list=[clean];if(clean.endsWith('/'))list.push(clean+'index.html');else if(!clean.includes('.'))list.push(clean+'/index.html');return list;}",
+    "async function handle(request){const url=new URL(request.url);let asset=null;for(const key of candidates(url.pathname)){if(ASSETS[key]){asset=ASSETS[key];break;}}if(!asset&&request.headers.get('sec-fetch-mode')==='navigate')asset=ASSETS['index.html'];if(!asset)return new Response('Not found',{status:404,headers:{'content-type':'text/plain; charset=utf-8'}});return new Response(decode(asset.body),{status:200,headers:{'content-type':asset.type,'x-content-type-options':'nosniff','cache-control':asset.type.startsWith('text/html')?'no-cache':'public, max-age=300'}});}",
+    "addEventListener('fetch',(event)=>event.respondWith(handle(event.request)));",
+  ].join("\n");
+  if (Buffer.byteLength(script, "utf8") > 2.5 * 1024 * 1024) {
+    throw createSkillAdapterError(
+      "静态资源嵌入后的 Worker 超过安全体积限制，请改选 Vercel、Netlify 或公司服务器。",
+      "CLOUDFLARE_WORKER_PACKAGE_TOO_LARGE",
+    );
+  }
+  return script;
+}
+
+function cloudflareApiResult(payload = {}, operation = "Cloudflare request") {
+  if (!payload || payload.success !== true) {
+    throw createSkillAdapterError(
+      `${operation} did not return success.`,
+      "REAL_ADAPTER_PROVIDER_REJECTED",
+      { errors: payload?.errors || [], messages: payload?.messages || [] },
+    );
+  }
+  return payload.result || {};
+}
+
 async function executeRealSkillCapability(data = {}, capability = {}, input = {}) {
   const config = skillExecutionConfig(data, capability.id);
   const base = {
@@ -10816,29 +11021,53 @@ async function executeRealSkillCapability(data = {}, capability = {}, input = {}
         };
       }
       const webhookUrl = config.webhookUrl || "";
+      const isWecomWebhook = webhookUrl && String(config.provider || "").toLowerCase() === "wecom";
       const apiKey = webhookUrl
         ? ""
         : requireSkillInput(config.apiKey, "Courier real adapter needs COURIER_AUTH_TOKEN, or configure a notification webhook.", "REAL_ADAPTER_CONFIG_REQUIRED");
-      const recipient = requireSkillInput(input.to || input.recipient || firstDeliverable(input).recipient || config.defaultRecipient, "Courier real adapter needs a recipient.");
+      const recipient = isWecomWebhook
+        ? "configured_wecom_group"
+        : requireSkillInput(input.to || input.recipient || firstDeliverable(input).recipient || config.defaultRecipient, "Courier real adapter needs a recipient.");
       const endpoint = webhookUrl || config.endpoint || "https://api.courier.com/send";
+      const messageText = String(
+        input.body
+        || input.text
+        || input.ownerVisibleSummary
+        || input.message?.content?.body
+        || input.message
+        || "lamboo 任务通知",
+      );
       const response = await fetchJsonWithTimeout(endpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
-        body: JSON.stringify({
-          ...(webhookUrl ? { recipient } : {}),
-          message: input.message || {
-            to: { email: recipient },
-            content: { title: input.subject || "AI CEO notification", body: input.body || input.ownerVisibleSummary || "Notification from AI CEO." },
-          },
-        }),
+        body: JSON.stringify(isWecomWebhook
+          ? {
+              msgtype: "text",
+              text: { content: messageText },
+            }
+          : {
+              ...(webhookUrl ? { recipient } : {}),
+              message: input.message || {
+                to: { email: recipient },
+                content: { title: input.subject || "AI CEO notification", body: messageText },
+              },
+            }),
       });
+      if (isWecomWebhook && Number(response?.errcode || 0) !== 0) {
+        throw createSkillAdapterError(
+          `WeCom group robot rejected the message: ${response?.errmsg || response?.errcode}`,
+          "WECOM_GROUP_SEND_FAILED",
+        );
+      }
       return {
         ...base,
-        result: "notification_sent",
-        ownerVisibleSummary: "Notification request was submitted to Courier.",
+        result: isWecomWebhook ? "wecom_group_message_sent" : "notification_sent",
+        ownerVisibleSummary: isWecomWebhook
+          ? "企业微信群机器人已确认接收消息。"
+          : "Notification request was submitted to Courier.",
         notification: response,
       };
     }
@@ -10886,26 +11115,236 @@ async function executeRealSkillCapability(data = {}, capability = {}, input = {}
       }
       const apiKey = requireSkillInput(config.apiKey, "Cloudflare real adapter needs CLOUDFLARE_API_TOKEN or a configured token.", "REAL_ADAPTER_CONFIG_REQUIRED");
       const accountId = requireSkillInput(config.accountId, "Cloudflare real adapter needs CLOUDFLARE_ACCOUNT_ID or account id.", "REAL_ADAPTER_CONFIG_REQUIRED");
-      const scriptName = requireSkillInput(input.workerName || input.scriptName || firstDeliverable(input).title, "Cloudflare real adapter needs a worker/script name.");
-      if (!input.scriptContent && !input.dryRun) {
-        throw createSkillAdapterError("Cloudflare real deployment needs scriptContent, or set dryRun=true to only verify account access.", "REAL_ADAPTER_INPUT_REQUIRED");
+      const headers = { Authorization: `Bearer ${apiKey}` };
+      if (input.dryRun) {
+        const response = await fetchJsonWithTimeout("https://api.cloudflare.com/client/v4/user/tokens/verify", {
+          method: "GET",
+          headers,
+        });
+        const token = cloudflareApiResult(response, "Cloudflare token verification");
+        return {
+          ...base,
+          result: "cloudflare_token_verified",
+          ownerVisibleSummary: "Cloudflare account access was verified.",
+          account: {
+            accountId,
+            tokenId: String(token?.id || ""),
+            status: String(token?.status || "active"),
+          },
+        };
       }
-      const endpoint = input.dryRun
-        ? "https://api.cloudflare.com/client/v4/user/tokens/verify"
-        : `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(scriptName)}`;
-      const response = await fetchJsonWithTimeout(endpoint, {
-        method: input.dryRun ? "GET" : "PUT",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          ...(input.dryRun ? {} : { "Content-Type": "application/javascript" }),
+      const rawName = String(
+        input.workerName
+        || input.scriptName
+        || input.name
+        || input.missionTitle
+        || firstDeliverable(input).title
+        || "lamboo-app",
+      ).trim();
+      const normalizedName = rawName
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 63);
+      const scriptName = normalizedName || `lamboo-${crypto.createHash("sha256").update(rawName || now()).digest("hex").slice(0, 12)}`;
+      const files = input.outputDir || input.packageDir || Array.isArray(input.files)
+        ? hostedDeploymentFiles(input)
+        : [];
+      const scriptContent = input.scriptContent
+        ? String(input.scriptContent)
+        : cloudflareStaticWorkerScript(files);
+      const scriptResponse = await fetchJsonWithTimeout(
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(scriptName)}`,
+        {
+          method: "PUT",
+          headers: { ...headers, "Content-Type": "application/javascript" },
+          body: scriptContent,
         },
-        body: input.dryRun ? undefined : String(input.scriptContent || ""),
-      });
+        60000,
+      );
+      const script = cloudflareApiResult(scriptResponse, "Cloudflare Worker upload");
+      const routeResponse = await fetchJsonWithTimeout(
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(scriptName)}/subdomain`,
+        {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: true, previews_enabled: true }),
+        },
+        30000,
+      );
+      cloudflareApiResult(routeResponse, "Cloudflare workers.dev route activation");
+      const subdomainResponse = await fetchJsonWithTimeout(
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/workers/subdomain`,
+        { method: "GET", headers },
+        30000,
+      );
+      const subdomainResult = cloudflareApiResult(subdomainResponse, "Cloudflare account subdomain lookup");
+      const subdomain = requireSkillInput(
+        subdomainResult?.subdomain,
+        "Cloudflare did not return the account workers.dev subdomain.",
+      );
+      const publicUrl = `https://${scriptName}.${subdomain}.workers.dev`;
       return {
         ...base,
-        result: input.dryRun ? "cloudflare_token_verified" : "worker_deployed",
-        ownerVisibleSummary: input.dryRun ? "Cloudflare account access was verified." : "Cloudflare Worker deployment request completed.",
-        deployment: response,
+        result: "worker_deployed",
+        ownerVisibleSummary: `Cloudflare 公网链接已生成：${publicUrl}`,
+        deployment: {
+          provider: "cloudflare",
+          id: String(script?.id || scriptName),
+          workerName: scriptName,
+          status: "deployed",
+          publicUrl,
+          compatibility: input.scriptContent ? "worker_script" : "static_worker",
+        },
+      };
+    }
+    case "vercel_runtime": {
+      const token = requireSkillInput(
+        config.accessToken || config.apiKey,
+        "Vercel real adapter needs VERCEL_TOKEN or a configured access token.",
+        "REAL_ADAPTER_CONFIG_REQUIRED",
+      );
+      if (input.dryRun) {
+        const user = await fetchJsonWithTimeout("https://api.vercel.com/v2/user", {
+          method: "GET",
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        return {
+          ...base,
+          result: "vercel_token_verified",
+          ownerVisibleSummary: "Vercel account access was verified.",
+          account: { id: user?.user?.id || user?.id || "", username: user?.user?.username || user?.username || "" },
+        };
+      }
+      const files = hostedDeploymentFiles(input);
+      const runtime = deploymentPackageRuntimeProfile(files);
+      if (runtime.serverFiles.length) {
+        throw createSkillAdapterError(
+          "该应用包含通用 Node 服务器入口，不能直接冒充 Vercel Serverless 应用；请先转换为 api/ 函数或改选已配置的公司服务器。",
+          "VERCEL_DYNAMIC_APP_ADAPTER_REQUIRED",
+          { files: runtime.serverFiles.slice(0, 12) },
+        );
+      }
+      if (runtime.apiFiles.length && runtime.localMutableStorage && !runtime.remoteSharedStorage) {
+        throw createSkillAdapterError(
+          "该多人应用把共享数据写入 Serverless 本地文件；Vercel 实例文件系统不能作为可靠共享数据库，请先配置托管数据库/KV。",
+          "SERVERLESS_SHARED_STORAGE_REQUIRED",
+        );
+      }
+      const name = safeFileSlug(input.projectName || input.name || input.missionTitle || "lamboo-app").slice(0, 52);
+      const teamId = String(config.accountId || input.teamId || "").trim();
+      const endpoint = `https://api.vercel.com/v13/deployments${teamId ? `?teamId=${encodeURIComponent(teamId)}` : ""}`;
+      const response = await fetchJsonWithTimeout(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name,
+          target: input.production === true ? "production" : undefined,
+          files: files.map((item) => ({
+            file: item.file,
+            data: item.buffer.toString("base64"),
+            encoding: "base64",
+          })),
+          projectSettings: { framework: null },
+        }),
+      }, 60000);
+      const publicUrl = response?.url ? `https://${response.url}` : "";
+      return {
+        ...base,
+        result: "vercel_deployment_created",
+        ownerVisibleSummary: publicUrl ? `Vercel 公网链接已生成：${publicUrl}` : "Vercel deployment was created.",
+        deployment: {
+          provider: "vercel",
+          id: response?.id || "",
+          status: response?.readyState || response?.status || "queued",
+          publicUrl,
+          inspectorUrl: response?.inspectorUrl || "",
+        },
+      };
+    }
+    case "netlify_runtime": {
+      const token = requireSkillInput(
+        config.accessToken || config.apiKey,
+        "Netlify real adapter needs NETLIFY_AUTH_TOKEN or a configured access token.",
+        "REAL_ADAPTER_CONFIG_REQUIRED",
+      );
+      const headers = { Authorization: `Bearer ${token}` };
+      if (input.dryRun) {
+        const user = await fetchJsonWithTimeout("https://api.netlify.com/api/v1/user", {
+          method: "GET",
+          headers,
+        });
+        return {
+          ...base,
+          result: "netlify_token_verified",
+          ownerVisibleSummary: "Netlify account access was verified.",
+          account: { id: user?.id || "", email: user?.email || "" },
+        };
+      }
+      const files = hostedDeploymentFiles(input);
+      const runtime = deploymentPackageRuntimeProfile(files);
+      if (!runtime.staticOnly) {
+        throw createSkillAdapterError(
+          "当前 Netlify 适配器只发布静态站点；检测到服务端/API 文件，需要先生成 Netlify Functions 兼容包及共享存储配置。",
+          "NETLIFY_DYNAMIC_APP_ADAPTER_REQUIRED",
+          { files: [...runtime.apiFiles, ...runtime.serverFiles].slice(0, 12) },
+        );
+      }
+      let siteId = String(config.projectId || input.siteId || "").trim();
+      let site = null;
+      if (!siteId) {
+        site = await fetchJsonWithTimeout("https://api.netlify.com/api/v1/sites", {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: safeFileSlug(input.siteName || input.name || input.missionTitle || "lamboo-app").slice(0, 52),
+          }),
+        });
+        siteId = requireSkillInput(site?.id, "Netlify did not return a site id.");
+      }
+      const fileDigest = Object.fromEntries(files.map((item) => [
+        `/${item.file}`,
+        crypto.createHash("sha1").update(item.buffer).digest("hex"),
+      ]));
+      let deploy = await fetchJsonWithTimeout(`https://api.netlify.com/api/v1/sites/${encodeURIComponent(siteId)}/deploys`, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ files: fileDigest, draft: input.production !== true }),
+      }, 60000);
+      const required = new Set(Array.isArray(deploy?.required) ? deploy.required : []);
+      for (const item of files) {
+        const digest = fileDigest[`/${item.file}`];
+        if (required.size && !required.has(digest)) continue;
+        await fetchJsonWithTimeout(
+          `https://api.netlify.com/api/v1/deploys/${encodeURIComponent(deploy.id)}/files/${item.file.split("/").map(encodeURIComponent).join("/")}`,
+          {
+            method: "PUT",
+            headers: { ...headers, "Content-Type": "application/octet-stream" },
+            body: item.buffer,
+          },
+          60000,
+        );
+      }
+      deploy = await fetchJsonWithTimeout(`https://api.netlify.com/api/v1/deploys/${encodeURIComponent(deploy.id)}`, {
+        method: "GET",
+        headers,
+      });
+      const publicUrl = deploy?.ssl_url || deploy?.url || site?.ssl_url || site?.url || "";
+      return {
+        ...base,
+        result: "netlify_deployment_created",
+        ownerVisibleSummary: publicUrl ? `Netlify 公网链接已生成：${publicUrl}` : "Netlify deployment was created.",
+        deployment: {
+          provider: "netlify",
+          id: deploy?.id || "",
+          siteId,
+          status: deploy?.state || "uploading",
+          publicUrl,
+          adminUrl: deploy?.admin_url || site?.admin_url || "",
+        },
       };
     }
     case "google_workspace": {
@@ -13645,6 +14084,7 @@ function missionPlanSchema() {
             ownerVisibleResult: { type: "string" },
             outputFormat: { type: "string" },
             channel: { type: "string" },
+            deploymentTarget: { type: "string" },
             recipient: { type: "string" },
             artifactId: { type: "string" },
             producerWorkPackageId: { type: "string" },
@@ -15196,6 +15636,7 @@ function compactDataSourceForMemory(source = {}) {
 
 function summarizeProfileForMemory(profile = {}) {
   const normalized = normalizeProfile(profile);
+  const deploymentTargets = buildDeploymentTargetOptions(normalized);
   return {
     ownerName: normalized.ownerName,
     companyName: normalized.companyName,
@@ -15212,11 +15653,23 @@ function summarizeProfileForMemory(profile = {}) {
     },
     deployment: {
       enabled: Boolean(normalized.deployment.enabled),
+      preferredProvider: normalized.deployment.preferredProvider || "",
       host: normalized.deployment.host || "",
       username: normalized.deployment.username || "",
       remotePath: normalized.deployment.remotePath || "",
       domain: normalized.deployment.domain || "",
-      ready: Boolean(normalized.deployment.enabled && normalized.deployment.host && normalized.deployment.username && normalized.deployment.remotePath),
+      ready: deploymentTargets.selectedReady,
+      requiresChoice: deploymentTargets.requiresChoice,
+      selectedReady: deploymentTargets.selectedReady,
+      targets: deploymentTargets.targets.map((target) => ({
+        id: target.id,
+        label: target.label,
+        ready: target.ready,
+        status: target.status,
+        missing: target.missing,
+        accessScope: target.accessScope,
+        accessNote: target.accessNote,
+      })),
     },
     notifications: {
       enabled: Boolean(normalized.notifications.enabled),
@@ -15246,6 +15699,7 @@ function summarizeProfileForMemory(profile = {}) {
 
 function buildConfigurationStatusForMemory(profile = {}, dataSources = []) {
   const normalized = normalizeProfile(profile);
+  const deploymentTargets = buildDeploymentTargetOptions(normalized);
   const sources = (dataSources || []).map(normalizeDataSource);
   const douyinOfficialMessageSource = sources.some((source) => source.type === "douyin" && source.mode === "official_api" && source.accessToken && (source.scopes || []).includes("messages"));
   const emailSendMissing = [];
@@ -15261,12 +15715,10 @@ function buildConfigurationStatusForMemory(profile = {}, dataSources = []) {
   if (!normalized.email.imapPort) emailScanMissing.push("email.imapPort");
   if (!normalized.email.username) emailScanMissing.push("email.username");
   if (!normalized.email.smtpPassword) emailScanMissing.push("email.smtpPassword");
-  const deploymentMissing = [];
-  if (!normalized.deployment.enabled) deploymentMissing.push("deployment.enabled");
-  if (!normalized.deployment.host) deploymentMissing.push("deployment.host");
-  if (!normalized.deployment.username) deploymentMissing.push("deployment.username");
-  if (!normalized.deployment.remotePath) deploymentMissing.push("deployment.remotePath");
-  if (!normalized.deployment.domain) deploymentMissing.push("deployment.domain");
+  const selectedDeploymentTarget = deploymentTargets.targets.find((target) => target.id === deploymentTargets.selected);
+  const deploymentMissing = deploymentTargets.requiresChoice
+    ? ["deployment.preferredProvider"]
+    : (selectedDeploymentTarget?.missing || []).map((item) => `deployment.${deploymentTargets.selected}.${item}`);
   const operationalSources = sources.filter(isDataSourceOperationalForWatch);
   const blockedSources = sources.filter((source) => !isDataSourceOperationalForWatch(source));
   return {
@@ -15279,8 +15731,9 @@ function buildConfigurationStatusForMemory(profile = {}, dataSources = []) {
     douyinPrivateMessageBoundary: normalized.douyinMessaging.enabled
       ? "semi_auto_suggestions_only_for_personal_accounts"
       : "disabled",
-    publicDeploymentReady: deploymentMissing.length === 0,
+    publicDeploymentReady: deploymentTargets.selectedReady,
     publicDeploymentMissing: deploymentMissing,
+    publicDeploymentTargets: deploymentTargets,
     douyinGroupDigestSkillInstalled: fs.existsSync(path.join(__dirname, "vendor", "tzfilm-Group-Digest", "extract.py")),
     douyinGroupDigestNativeRuntimeReady: process.platform === "darwin" && fs.existsSync(path.join(__dirname, "vendor", "tzfilm-Group-Digest", "extract.py")),
     douyinGroupDigestBoundary: process.platform === "darwin"
@@ -15400,6 +15853,14 @@ function buildCeoContextMemory(prompt = "", currentMission = null, data = {}, mo
   return {
     mode,
     founderCommand: String(prompt || "").trim(),
+    deploymentDecision: {
+      provider: normalizeDeploymentProviderId(extraContext.deploymentDecision?.provider || extraContext.deploymentTarget || ""),
+      explicitlyConfirmed: Boolean(
+        normalizeDeploymentProviderId(extraContext.deploymentDecision?.provider || extraContext.deploymentTarget || ""),
+      ),
+      confirmedAt: String(extraContext.deploymentDecision?.confirmedAt || "").trim(),
+      instruction: "This decision applies only to the current owner command. A remembered profile preference is never consent for a new deployment.",
+    },
     runtimeClock: buildRuntimeClockContext(extraContext.now || new Date(), extraContext.timeZone || APP_TIME_ZONE),
     currentMission: currentMission ? compactMissionForMemory(currentMission) : null,
     recentMissions: (data.missions || []).slice(0, 8).map(compactMissionForMemory),
@@ -15736,7 +16197,7 @@ function normalizeMissionPlanDeliverableChannel(value = "") {
   if (!channel) return "";
   if (/^(mail|email|smtp)$/.test(channel)) return "email";
   if (/^(local|workspace|workspace_direct|workbench|review|local_review|local_download|direct)$/.test(channel)) return "workspace";
-  if (/^(public|publish|published|deploy|deployed|share|share_link|external|online|online_collection|production|wechat_group|wecom_group|company_group|qr)$/.test(channel)) return "public";
+  if (/^(public|publish|published|deploy|deployed|share|share_link|shareable_link|public_url|external|online|online_collection|production|web|website|url|link|wechat_group|wecom_group|company_group|qr)$/.test(channel)) return "public";
   if (/^(webhook|notification|notify|wecom|feishu|dingtalk)$/.test(channel)) return "notification";
   return channel;
 }
@@ -15760,6 +16221,8 @@ function normalizeMissionPlanConfigKey(value = "") {
   if (/webhook|callback|event/.test(key)) return "webhook_data_source";
   if (/csv|excel|sheet|spreadsheet|table|表格|订单表|报价表|库存表|客户表|琛ㄦ牸|璁㈠崟琛|鎶ヤ环琛|搴撳瓨琛|瀹㈡埛琛/.test(key)) return "table_data_source";
   if (/smtp|email|mail|imap|recipient|邮箱|邮件|授权码|收件人|閭|閭欢|鎺堟潈鐮|鏀朵欢浜/.test(key)) return "email_config";
+  if (/deployment_target_selection|deployment_choice|hosting_choice|deploy_target/.test(key)) return "deployment_target_selection";
+  if (/wecom_group|wechat_group|企业微信|微信群|公司群/.test(key)) return "wecom_group_delivery";
   if (/deploy|server|public|domain|host|ssh|公网|服务器|域名|部署|鍏綉|鏈嶅姟鍣|鍩熷悕|閮ㄧ讲/.test(key)) return "public_deployment";
   return key;
 }
@@ -15801,6 +16264,7 @@ function normalizeMissionPlanDeliverable(raw = {}, index = 0) {
     ownerVisibleResult,
     outputFormat,
     channel: normalizeMissionPlanDeliverableChannel(raw.channel),
+    deploymentTarget: normalizeDeploymentProviderId(planField(raw, "deploymentTarget", "deployment_target", "")),
     recipient: String(raw.recipient || "").trim(),
     artifactId: String(planField(raw, "artifactId", "artifact_id", "") || "").trim(),
     producerWorkPackageId: String(planField(raw, "producerWorkPackageId", "producer_work_package_id", "") || "").trim(),
@@ -16241,9 +16705,10 @@ function missionPlanNeedsNotification(plan = {}) {
 }
 
 function missionPlanConcreteNotificationRecipients(plan = {}, contextMemory = {}, data = {}) {
+  const profile = normalizeProfile(data.profile || {});
   const rawRecipients = [
     ...missionPlanRecipients(plan, contextMemory),
-    ...profileConcreteRecipients(data),
+    profile.notifications?.defaultRecipient,
   ].filter(Boolean);
   return [...new Set(rawRecipients.filter((item) => !missionPlanRecipientLooksPlaceholder(item)))];
 }
@@ -16277,6 +16742,17 @@ function missionPlanNeedsPublicDeployment(plan = {}) {
     const channel = normalizeMissionPlanDeliverableChannel(item.channel);
     return channel === "public" && missionPlanDeliverableIsRunnableApp(item);
   });
+}
+
+function missionPlanDeploymentProvider(plan = {}) {
+  const providers = [...new Set((plan.deliverables || [])
+    .filter((item) => (
+      normalizeMissionPlanDeliverableChannel(item.channel) === "public"
+      && missionPlanDeliverableIsRunnableApp(item)
+    ))
+    .map((item) => normalizeDeploymentProviderId(item.deploymentTarget || ""))
+    .filter(Boolean))];
+  return providers.length === 1 ? providers[0] : "";
 }
 
 function missionPlanReusesExistingArtifact(plan = {}) {
@@ -16495,6 +16971,45 @@ function reconcileMissionPlanDeterministicContracts(plan = {}, contextMemory = {
   const founderText = String(contextMemory.founderCommand || plan.understanding || "");
   const explicitOutputLimit = explicitRequestedOutputLimit(founderText);
   const reconciliations = [];
+  const deploymentDecisionConfirmed = contextMemory.deploymentDecision?.explicitlyConfirmed === true;
+  const selectedDeploymentProvider = deploymentDecisionConfirmed
+    ? normalizeDeploymentProviderId(contextMemory.deploymentDecision?.provider || "")
+    : "";
+
+  if (selectedDeploymentProvider) {
+    for (const deliverable of Array.isArray(plan.deliverables) ? plan.deliverables : []) {
+      if (
+        missionPlanDeliverableIsRunnableApp(deliverable)
+        && normalizeMissionPlanDeliverableChannel(deliverable.channel) === "public"
+        && deliverable.deploymentTarget !== selectedDeploymentProvider
+      ) {
+        const previousDeploymentTarget = deliverable.deploymentTarget || "";
+        deliverable.deploymentTarget = selectedDeploymentProvider;
+        reconciliations.push({
+          code: "OWNER_DEPLOYMENT_TARGET_APPLIED",
+          deliverableId: deliverable.id || "",
+          previousDeploymentTarget,
+          deploymentTarget: selectedDeploymentProvider,
+        });
+      }
+    }
+  } else {
+    for (const deliverable of Array.isArray(plan.deliverables) ? plan.deliverables : []) {
+      if (
+        missionPlanDeliverableIsRunnableApp(deliverable)
+        && normalizeMissionPlanDeliverableChannel(deliverable.channel) === "public"
+        && deliverable.deploymentTarget
+      ) {
+        const previousDeploymentTarget = deliverable.deploymentTarget;
+        deliverable.deploymentTarget = "";
+        reconciliations.push({
+          code: "UNCONFIRMED_DEPLOYMENT_TARGET_REMOVED",
+          deliverableId: deliverable.id || "",
+          previousDeploymentTarget,
+        });
+      }
+    }
+  }
 
   if (!founderCommandAuthorizesExternalEmail(contextMemory, plan)) {
     for (const deliverable of Array.isArray(plan.deliverables) ? plan.deliverables : []) {
@@ -16911,6 +17426,61 @@ function planEntitlementIssueToPlanIssue(issue = {}) {
   );
 }
 
+function missionPlanRequestsWecomGroupDelivery(plan = {}, contextMemory = {}) {
+  const text = [
+    contextMemory.founderCommand || "",
+    plan.understanding || "",
+    plan.ceoReply || "",
+    ...(plan.deliverables || []).flatMap((item) => [
+      item.channel,
+      item.recipient,
+      item.title,
+      item.ownerVisibleResult,
+    ]),
+  ].join(" ");
+  return /企业微信|企微|微信群|微信公司群|公司微信群|wecom|wechat\s*group/i.test(text);
+}
+
+function missionPlanHasWecomNotificationDeliverable(plan = {}) {
+  return (plan.deliverables || []).some((item) => {
+    const channel = normalizeMissionPlanDeliverableChannel(item.channel);
+    const type = normalizeMissionPlanDeliverableType(item.type);
+    return channel === "notification"
+      || ["notification", "notification_plan"].includes(type);
+  });
+}
+
+function missionPlanUsesBrowserStorageAsSharedSource(plan = {}) {
+  if (!missionPlanNeedsPublicDeployment(plan)) return false;
+  const text = JSON.stringify({
+    tasks: plan.tasks,
+    deliverables: plan.deliverables,
+    understanding: plan.understanding,
+    ceoReply: plan.ceoReply,
+  });
+  const hasSharedMultiUserState = /投票|问卷|报名|提交|参与者|员工|多人|共享|统计|总票数|每人|防重复|vote|poll|survey|signup|submission|participant|shared|multi[-\s]?user|one[-\s]?person/i.test(text);
+  return hasSharedMultiUserState
+    && /localStorage|sessionStorage|浏览器本地存储|单个\s*HTML|single[-\s]?file\s+html/i.test(text);
+}
+
+function missionPlanFutureDeadlineStateMismatch(plan = {}, contextMemory = {}) {
+  const command = String(contextMemory.founderCommand || "");
+  const deadlineMatch = command.match(/今天\s*(\d{1,2})[:：](\d{2})\s*(?:截止|结束)?/);
+  const runtimeTime = String(contextMemory.runtimeClock?.localTime || "");
+  if (!deadlineMatch || !/^\d{2}:\d{2}/.test(runtimeTime)) return false;
+  const deadlineMinutes = Number(deadlineMatch[1]) * 60 + Number(deadlineMatch[2]);
+  const [runtimeHour, runtimeMinute] = runtimeTime.split(":").map(Number);
+  const runtimeMinutes = runtimeHour * 60 + runtimeMinute;
+  if (!(runtimeMinutes < deadlineMinutes)) return false;
+  const planText = JSON.stringify({
+    understanding: plan.understanding,
+    ceoReply: plan.ceoReply,
+    deliverables: plan.deliverables,
+    tasks: plan.tasks,
+  });
+  return /已过期|已经过期|已截止|已经截止|expired|deadline\s+has\s+passed/i.test(planText);
+}
+
 function hasPlanEntitlementContext(data = {}) {
   return Boolean(
     data.accountControl?.subscription?.plan
@@ -17149,8 +17719,10 @@ function verifyMissionPlan(plan = {}, contextMemory = {}, data = {}) {
       issues.push(planIssue("MISSING_WEBHOOK_SOURCE", `Configure ${planConfigLabel(config)} first.`, "blocking", config));
     } else if (key === "email_config" && (!contextMemory.profile?.email?.enabled || !contextMemory.profile?.email?.hasSmtpPassword)) {
       issues.push(planIssue("MISSING_EMAIL_CONFIG", "Email configuration must be completed first.", "blocking", config));
-    } else if (key === "public_deployment" && !contextMemory.profile?.deployment?.ready) {
-      issues.push(planIssue("MISSING_DEPLOYMENT_CONFIG", "Public deployment server configuration must be completed first.", "blocking", config));
+    } else if (key === "public_deployment" || key === "deployment_target_selection") {
+      // Public deployment readiness is checked once below against the owner's
+      // selected provider, instead of assuming that every public app needs SSH.
+      continue;
     }
   }
 
@@ -17450,14 +18022,75 @@ function verifyMissionPlan(plan = {}, contextMemory = {}, data = {}) {
   if (needsEmail && externalEmailAuthorized && !concreteEmailRecipients.length) {
     issues.push(planIssue("MISSING_RECIPIENT", "璁″垝闇€瑕佸彂閫侀偖浠讹紝浣嗘病鏈夋槑纭敹浠朵汉锛屼篃娌℃湁鍙户鎵跨殑鍘嗗彶鏀朵欢浜恒€?", "blocking", "recipient"));
   }
-  if (missionPlanNeedsNotification(plan) && !concreteNotificationRecipients.length) {
+  const requestsWecomGroupDelivery = missionPlanRequestsWecomGroupDelivery(plan, contextMemory);
+  if (missionPlanNeedsNotification(plan) && !concreteNotificationRecipients.length && !requestsWecomGroupDelivery) {
     issues.push(planIssue("MISSING_RECIPIENT", "计划需要发送通知，但没有明确接收人，也没有可用的默认接收人。", "blocking", "recipient"));
   }
   if (needsEmail && externalEmailAuthorized && (!contextMemory.profile?.email?.enabled || !contextMemory.profile?.email?.hasSmtpPassword)) {
     issues.push(planIssue("MISSING_SMTP_CONFIG", "计划需要发送邮件，但个人中心的邮箱 SMTP 配置不完整。", "blocking", "email"));
   }
-  if (missionPlanNeedsPublicDeployment(plan) && !contextMemory.profile?.deployment?.ready) {
-    issues.push(planIssue("MISSING_DEPLOYMENT_CONFIG", "计划需要公网访问，但个人中心的服务器部署配置不完整。", "blocking", "deployment"));
+  if (missionPlanNeedsPublicDeployment(plan)) {
+    const requestedProvider = missionPlanDeploymentProvider(plan);
+    const decisionProvider = normalizeDeploymentProviderId(contextMemory.deploymentDecision?.provider || "");
+    const decisionConfirmed = contextMemory.deploymentDecision?.explicitlyConfirmed === true
+      && Boolean(decisionProvider)
+      && decisionProvider === requestedProvider;
+    const deploymentTargets = buildDeploymentTargetOptions(data.profile || {}, {
+      selectedProvider: requestedProvider,
+    });
+    if (!decisionConfirmed) {
+      issues.push(planIssue(
+        "DEPLOYMENT_TARGET_SELECTION_REQUIRED",
+        "计划需要公网访问。即使记住了上次选择，或者模型在计划里推荐了某个平台，也必须由老板为这次发布明确选择公司服务器、Vercel、Netlify 或 Cloudflare。",
+        "blocking",
+        "deliverables.deploymentTarget",
+      ));
+    } else if (!deploymentTargets.selectedReady) {
+      issues.push(planIssue(
+        "DEPLOYMENT_PROVIDER_CONFIG_REQUIRED",
+        `本次已选择 ${requestedProvider}，但该部署目标尚未完成配置。`,
+        "blocking",
+        requestedProvider,
+      ));
+    }
+  }
+  if (requestsWecomGroupDelivery) {
+    const notificationProfile = normalizeProfile(data.profile || {}).notifications || {};
+    if (!missionPlanHasWecomNotificationDeliverable(plan)) {
+      issues.push(planIssue(
+        "WECOM_GROUP_DELIVERY_CONTRACT_REQUIRED",
+        "Founder requested a real WeChat/WeCom group send, but the plan has no separate notification delivery contract.",
+        "replan",
+        "deliverables",
+      ));
+    } else if (
+      notificationProfile.enabled !== true
+      || notificationProfile.provider !== "wecom"
+      || !notificationProfile.webhookUrl
+    ) {
+      issues.push(planIssue(
+        "WECOM_GROUP_CONNECTOR_REQUIRED",
+        "A real WeCom group robot webhook must be configured before the link can be sent to the company group.",
+        "blocking",
+        "notifications.wecom",
+      ));
+    }
+  }
+  if (missionPlanUsesBrowserStorageAsSharedSource(plan)) {
+    issues.push(planIssue(
+      "PUBLIC_APP_REQUIRES_SHARED_PERSISTENCE",
+      "A public multi-user app cannot use localStorage or a single static HTML file as its canonical shared state. Replan with a service API, persistent shared storage, and server-side duplicate protection.",
+      "replan",
+      "tasks",
+    ));
+  }
+  if (missionPlanFutureDeadlineStateMismatch(plan, contextMemory)) {
+    issues.push(planIssue(
+      "DEADLINE_STATE_MISMATCH",
+      "The plan calls today's deadline expired even though runtimeClock is still before that time.",
+      "replan",
+      "runtimeClock",
+    ));
   }
   if (missionPlanNeedsDocReader(plan, contextMemory)) {
     const docSources = Array.isArray(contextMemory.documentSources) ? contextMemory.documentSources : [];
@@ -17604,6 +18237,72 @@ function normalizeFounderIntent(raw = {}, founderCommand = "") {
   };
 }
 
+function founderInteractiveParticipationInputContract(founderCommand = "") {
+  const command = String(founderCommand || "").trim();
+  const requestsConcreteAction = /(?:请|帮我|给我|我要|我想|现在|直接).{0,12}(?:做|弄|创建|生成|搭建|发布|发到|发送)|(?:create|build|publish|send)\b/i.test(command);
+  const requestsInteractiveParticipation = /投票|问卷|报名|抽签|转盘|poll|survey|signup|raffle|wheel/i.test(command);
+  if (!requestsConcreteAction || !requestsInteractiveParticipation) return null;
+
+  const missing = [];
+  if (!/(?:主题|关于|用于|要选|想知道|晚餐|午餐|早餐|活动|产品|日期|地点|人选|吃什么)/i.test(command)) {
+    missing.push("主题或要解决的问题");
+  }
+  if (!/(?:选项|候选|可选|包括|分别是|餐食(?:有|为|包括)|[A-DＡ-Ｄ][.、:：)]|(?:^|\\s)[1-9][.、:：)])/i.test(command)) {
+    missing.push("完整候选项");
+  }
+  if (
+    /投票.{0,4}转盘|转盘.{0,4}投票/i.test(command)
+    && !/(?:按票数统计|投票统计|随机转动|随机抽取|按权重抽取)/i.test(command)
+  ) {
+    missing.push("互动方式是投票统计还是随机转盘");
+  }
+  if (!/(?:每人|单选|多选|匿名|实名|重复提交|只能一次|最多.{0,3}(?:项|票)|随机抽取|按票数)/i.test(command)) {
+    missing.push("参与和防重复规则");
+  }
+  if (!/(?:截止|结束时间|有效期|今天|明天|后天|\\d{1,2}[:：]\\d{2}|\\d{1,2}月\\d{1,2}日)/i.test(command)) {
+    missing.push("截止时间");
+  }
+  const mentionsGroupDelivery = /公司群|微信群|企业微信群|企微群|wecom|wechat\s*group/i.test(command);
+  const namesExactGroup = /(?:发送到|发到|目标群(?:是|为)?)[「“\"']?[^，。；、\n]{2,24}(?:群|群聊)[」”\"']?/i.test(command)
+    && !/(?:发送到|发到)(?:公司群|微信群|企业微信群|企微群)(?:里|中)?(?:[，。；]|$)/i.test(command);
+  if (mentionsGroupDelivery && !namesExactGroup) {
+    missing.push("具体目标企业微信群");
+  } else if (!/(?:群|群聊|网页|链接|二维码|邮件|短信|工作台|public|web)/i.test(command)) {
+    missing.push("交付或发送渠道");
+  }
+  if (!missing.length) return null;
+
+  const ownerReply = [
+    "可以做，但这些信息会直接改变结果，我不会替你乱猜。",
+    `请一次补充：${missing.map((item, index) => `${index + 1}）${item}`).join("；")}。`,
+    "默认会做成手机可打开的网页；内容确认后，发布时我会再让你明确选择公司服务器、Vercel、Netlify 或 Cloudflare。若要真实发送到企业微信群但机器人尚未接入，发送前会提示配置。",
+  ].join("");
+  return {
+    missing,
+    ownerReply,
+  };
+}
+
+function applyFounderIntentRequiredInputContract(founderIntent = {}, founderCommand = "") {
+  const normalized = normalizeFounderIntent(founderIntent, founderCommand);
+  const inputContract = founderInteractiveParticipationInputContract(founderCommand);
+  if (!inputContract || normalized.outcomeMode === "answer") return normalized;
+  return {
+    ...normalized,
+    outcomeMode: "clarify",
+    executionMode: "none",
+    dataScope: "none",
+    requestedDataSources: [],
+    requiresExternalAction: false,
+    ownerReply: inputContract.ownerReply,
+    reasoningSummary: [
+      normalized.reasoningSummary,
+      `Material interactive-participation inputs are missing: ${inputContract.missing.join(", ")}.`,
+    ].filter(Boolean).join(" "),
+    confidence: Math.max(normalized.confidence, 0.95),
+  };
+}
+
 async function interpretFounderIntent(founderCommand, contextMemory = {}, data = {}) {
   const prompt = String(founderCommand || "").trim();
   if (CEO_DISPATCH_PROVIDER !== "deepseek" || !deepSeekProviderIsConfigured()) {
@@ -17613,7 +18312,8 @@ async function interpretFounderIntent(founderCommand, contextMemory = {}, data =
     "You are the semantic intent interpreter before lamboo's CEO Mission Planner.",
     "Judge the desired outcome from the full meaning and conversation context. Never classify by matching isolated keywords.",
     "Choose answer when the founder only needs a conversational response, explanation, advice, comparison, greeting, capability/status/date answer, or conceptual discussion and no real-world side effect or artifact is requested.",
-    "Choose clarify when a real action appears intended but its target, scope, recipient, source, or required referent cannot be determined safely from context. Ask one concise question that would unblock the action.",
+    "Choose clarify when a real action appears intended but its target, scope, recipient, source, or required referent cannot be determined safely from context. Ask one concise grouped question that collects every material fact needed to start safely, rather than asking only the first missing field.",
+    "For an interactive app or campaign with no defined content, the clarification should cover the subject, choices/content, participation rule, deadline, delivery channel, and exact target group when those facts are absent. Do not stop after asking only whether it should be a mini program or web page.",
     "Choose execute only when the founder requests a concrete artifact, data change, external action, communication, publication, integration operation, or other work that must actually be carried out.",
     "For execute, use recurring only when repetition, a schedule, monitoring, or an ongoing cadence is explicitly part of the founder's requested outcome. Otherwise it is one_time.",
     "For execute, classify the information dependency semantically in dataScope: none means no observed data is consumed, including when all source content is supplied directly inside the founder command; workspace means only current-account missions/tickets/deliveries/inbox are consumed; external means an outside source is consumed; mixed means both; and unknown means the source cannot be determined safely.",
@@ -17650,7 +18350,7 @@ async function interpretFounderIntent(founderCommand, contextMemory = {}, data =
       maxTokens: Math.max(700, Number(process.env.CEO_INTENT_MAX_OUTPUT_TOKENS || 1200)),
     }),
   );
-  return normalizeFounderIntent(raw, prompt);
+  return applyFounderIntentRequiredInputContract(raw, prompt);
 }
 
 function buildFounderIntentDirectReplyPlan(founderCommand, founderIntent = {}, contextMemory = {}) {
@@ -17887,6 +18587,7 @@ async function callDeepSeekMissionPlan(prompt, contextMemory = {}, verifierFeedb
     "Preserve explicit founder quantities exactly. For research, deliverable.outputLimit and deliverable.researchSpec.limit must both equal the requested number; never enlarge or shrink it for convenience.",
     "Use contextMemory.industryPack as the current customer edition. It provides vertical modules, connectors, KPIs, and owner-visible outcomes. Do not mix unrelated industry editions unless the founder explicitly asks to switch or combine them.",
     "Treat contextMemory.runtimeClock as the authoritative current date and time. Never infer today's date from model knowledge, training data, server region, or conversation history. If the user asks about today/current time, answer only from runtimeClock.",
+    "Compare every relative deadline such as 今天18:00 against runtimeClock.localDateTime. Never label a deadline expired or closed while runtimeClock is still before it.",
     "When a task requires enterprise identity, admin, member, integration, deployment, or sensitive delivery authorization, fill requiredPermissions[] with capabilityId, permission, actorEmail if known, role if known, requiresTwoFactor, twoFactorEnabled if known, and reason. Do not hide permission needs in prose.",
     "If a required capability has status needs_config, do not pretend it is usable. Either produce a blocked plan with blockingConfig/missingInformation, or choose an available fallback if it still satisfies the founder's outcome.",
     "The newest founder command has priority over older context. Use older context only to resolve references like '鍒氬垰閭ｄ釜閭', '涓婁竴涓皬绋嬪簭', or '缁х画鏀瑰垰鎵嶇殑椤甸潰'.",
@@ -17903,7 +18604,11 @@ async function callDeepSeekMissionPlan(prompt, contextMemory = {}, verifierFeedb
     "If this is a long-running monitoring/watch job, create a deliverable type watch_mission and assign only the workers truly needed. Do not create an app unless the owner asked for an app/interface.",
     "For Douyin private-message auto reply requests: if configurationStatus.douyinPrivateMessageOfficialReady is false, do not claim automatic reading/sending is available. Plan a semi-auto reply assistant with Craft suggestions and human confirmation, or block official automation until a Douyin official API data source is connected.",
     "For watch_mission deliverables, always fill sourceType by deriving it from founderIntent.dataScope and founderIntent.requestedDataSources. Use one of douyin, table, webhook, inbox, tickets, deliveries, missions, workspace, or configured. Do not treat recurrence itself as proof of external monitoring and do not leave sourceType empty.",
-    "For missing configuration, use canonical blockingConfig keys: douyin_data_source, table_data_source, webhook_data_source, email_config, public_deployment. Do not invent free-form config labels.",
+    "For missing configuration, use canonical blockingConfig keys: douyin_data_source, table_data_source, webhook_data_source, email_config, public_deployment, deployment_target_selection, wecom_group_delivery. Do not invent free-form config labels.",
+    "A shareable link, public URL, QR code, or externally opened web app must use deliverable.channel=public. Values such as web, link, local, or workspace must not be used for an externally shared result.",
+    "Public deployment is an owner choice for every new publish. Only contextMemory.deploymentDecision with explicitlyConfirmed=true authorizes a provider for the current command. A remembered contextMemory.profile.deployment.preferredProvider is merely a UI suggestion and must never be copied into a new plan as consent. Without a current decision, leave deliverable.deploymentTarget empty so the verifier can pause and ask the owner to choose company_server, vercel_runtime, netlify_runtime, or cloudflare_runtime.",
+    "When the founder asks to send an app or link into WeChat/WeCom/company group, declare two separately verifiable deliverables: the public app/link and a notification deliverable for the real group send. Do not replace the requested send with manual copy instructions, and do not describe a missing WeCom connector as an email problem.",
+    "Any public multi-user collection app must have a service API, shared persistent storage, server-side duplicate protection or participant identity, and an admin result view. localStorage may only remember the current device's convenience state; it can never be the canonical vote count or proof of one-person-one-vote.",
     "If this is a new app/tool, create tasks for the relevant workers. If it is a follow-up to an existing artifact, use context to decide whether to reuse the current mission or create a new one.",
     "For a newly created app, mini program, web page, dashboard, or user-facing tool, require user-experience and interface-design capabilities unless an existing accepted design artifact is explicitly reused in relationToPrevious/contextUsed.",
     "For plain PDF/document/file generation, require document-generation and independent acceptance capabilities; add outbound-delivery capabilities only when the founder requests sending or publishing, and add visual-design capabilities only when layout or marketing presentation is part of the result contract.",
@@ -18092,6 +18797,12 @@ function missionPlanIssueChineseMessage(issue = {}) {
   if (code === "WATCH_SOURCE_UNSPECIFIED") return "当前周期任务尚未明确要读取的数据来源";
   if (code === "WATCH_WITHOUT_DELIVERABLE") return "当前周期任务缺少可持续执行和交付的约定";
   if (code === "DATA_SOURCE_NOT_READY") return "当前任务所需的数据来源尚未连接或不可用";
+  if (code === "DEPLOYMENT_TARGET_SELECTION_REQUIRED") return "这个应用需要公网链接，请选择公司服务器、Vercel、Netlify 或 Cloudflare";
+  if (code === "DEPLOYMENT_PROVIDER_CONFIG_REQUIRED") return `已选择的部署服务尚未完成配置${target ? `（${target}）` : ""}`;
+  if (code === "WECOM_GROUP_DELIVERY_CONTRACT_REQUIRED") return "当前方案还没有把“生成链接”和“真正发到企业微信群”拆成可核验的两步";
+  if (code === "WECOM_GROUP_CONNECTOR_REQUIRED") return "尚未配置企业微信群机器人，无法真实发送到公司群";
+  if (code === "PUBLIC_APP_REQUIRES_SHARED_PERSISTENCE") return "多人共享应用不能把浏览器本地存储当作公司级数据源，需要服务端存储和防重复提交";
+  if (code === "DEADLINE_STATE_MISMATCH") return "当前方案对截止时间的判断与系统时间不一致，需要重新规划";
   if (code === "SKILL_CAPABILITY_NOT_READY") {
     if (/courier|notification|COURIER_AUTH_TOKEN/i.test(`${raw} ${target}`)) {
       return "当前任务需要多渠道通知能力，但通知服务凭证尚未配置";
@@ -18100,7 +18811,9 @@ function missionPlanIssueChineseMessage(issue = {}) {
   }
   if (code === "UNJUSTIFIED_NOTIFICATION_CAPABILITY") return "当前方案误挂载了通知能力，但没有明确的通知交付目标";
   if (code === "UNJUSTIFIED_OPTIONAL_EXTERNAL_CAPABILITY") return "当前方案误挂载了用户没有要求的外部服务能力，需要按最小工具和最小权限重新规划";
-  if (/EMAIL|SMTP|RECIPIENT/.test(code) || /smtp|email|recipient/i.test(raw)) return "邮件发送配置或收件人信息不完整";
+  if (code === "MISSING_RECIPIENT" && /通知|notification|notify|chat|wecom|wechat/i.test(raw)) return "通知目标不明确，请指定接收群或配置默认接收群";
+  if (/EMAIL|SMTP/.test(code) || /smtp|email/i.test(raw)) return "邮件发送配置或收件人信息不完整";
+  if (code === "MISSING_RECIPIENT") return "外部发送目标不明确，请指定接收人或接收群";
   if (/DEPLOY|PUBLIC|DOMAIN|HOST/.test(code) || /deployment|domain|host/i.test(raw)) return "公开部署所需的服务器或域名配置不完整";
   if (/INPUT|INFORMATION|CONTEXT/.test(code)) return "当前任务缺少开始执行所需的输入信息";
   if (/PERMISSION|AUTH|ACCESS/.test(code)) return "当前任务缺少所需的授权或访问权限";
@@ -18780,6 +19493,122 @@ function isGraphicMissionReviewed(mission = {}) {
   return ["code", "qa"].every((stageKey) => isMissionStageReviewed(mission, stageKey));
 }
 
+function normalizeDeploymentProviderId(value = "") {
+  const key = String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (["company", "company_server", "self_hosted", "ssh", "server"].includes(key)) return "company_server";
+  if (["vercel", "vercel_runtime"].includes(key)) return "vercel_runtime";
+  if (["netlify", "netlify_runtime"].includes(key)) return "netlify_runtime";
+  if (["cloudflare", "cloudflare_pages", "cloudflare_runtime", "pages"].includes(key)) return "cloudflare_runtime";
+  return "";
+}
+
+function deploymentProviderIntegration(profile = {}, providerId = "") {
+  const normalized = normalizeProfile(profile);
+  return normalized.integrations?.[normalizeDeploymentProviderId(providerId)] || {};
+}
+
+function buildDeploymentTargetOptions(profile = {}, options = {}) {
+  const normalized = normalizeProfile(profile);
+  const hasSelectedOverride = Object.prototype.hasOwnProperty.call(options, "selectedProvider");
+  const selected = normalizeDeploymentProviderId(
+    hasSelectedOverride ? options.selectedProvider : normalized.deployment.preferredProvider,
+  );
+  const companyMissing = [];
+  if (!normalized.deployment.enabled) companyMissing.push("启用公司服务器");
+  if (!normalized.deployment.host) companyMissing.push("服务器地址");
+  if (!normalized.deployment.username) companyMissing.push("SSH 账号");
+  if (!normalized.deployment.remotePath) companyMissing.push("发布目录");
+  if (!normalized.deployment.domain) companyMissing.push("访问域名");
+
+  const providerState = (id, envToken, additionalMissing = () => []) => {
+    const integration = deploymentProviderIntegration(normalized, id);
+    const tokenReady = Boolean(
+      integration.accessToken
+      || integration.apiKey
+      || process.env[envToken],
+    );
+    const missing = [
+      ...(tokenReady ? [] : ["访问令牌"]),
+      ...additionalMissing(integration),
+    ];
+    return { integration, missing, ready: missing.length === 0 };
+  };
+  const vercel = providerState("vercel_runtime", "VERCEL_TOKEN", () => []);
+  const netlify = providerState("netlify_runtime", "NETLIFY_AUTH_TOKEN", () => []);
+  const cloudflare = providerState("cloudflare_runtime", "CLOUDFLARE_API_TOKEN", (integration) => (
+    integration.accountId || integration.projectId || process.env.CLOUDFLARE_ACCOUNT_ID
+      ? []
+      : ["Account ID"]
+  ));
+
+  const targets = [
+    {
+      id: "company_server",
+      label: "公司服务器",
+      description: companyMissing.length
+        ? "配置自己的服务器、域名和发布目录；当前可安全上传静态站点，服务端应用还需配置受控运行时。"
+        : "使用已配置的服务器与域名；静态站点可直接上传，服务端应用会检查运行时而不会假装上线。",
+      ready: companyMissing.length === 0,
+      status: companyMissing.length ? "needs_config" : "ready",
+      missing: companyMissing,
+      accessScope: "mainland_recommended",
+      accessNote: "大陆访问优先；实际可用性仍以域名备案、线路和现场探测为准。",
+      freeTier: false,
+      configSection: "deployment",
+    },
+    {
+      id: "vercel_runtime",
+      label: "Vercel",
+      description: "快速生成公网预览；静态网页可直接发布，服务端能力需使用兼容的 api/ 函数和托管数据库。",
+      ready: vercel.ready,
+      status: vercel.ready ? "ready" : "needs_config",
+      missing: vercel.missing,
+      accessScope: "global_best_effort",
+      accessNote: "全球线路；中国大陆访问不作保证，部署后必须执行可达性探测。",
+      freeTier: true,
+      configSection: "deployment",
+    },
+    {
+      id: "netlify_runtime",
+      label: "Netlify",
+      description: "当前适配器用于静态站点和预览链接；多人共享应用需先生成 Functions 兼容包。",
+      ready: netlify.ready,
+      status: netlify.ready ? "ready" : "needs_config",
+      missing: netlify.missing,
+      accessScope: "global_best_effort",
+      accessNote: "全球线路；中国大陆访问不作保证，部署后必须执行可达性探测。",
+      freeTier: true,
+      configSection: "deployment",
+    },
+    {
+      id: "cloudflare_runtime",
+      label: "Cloudflare",
+      description: "快速生成 Workers 公网链接；需要共享后端时必须先转换为兼容的 Worker/Durable Object 应用。",
+      ready: cloudflare.ready,
+      status: cloudflare.ready ? "ready" : "needs_config",
+      missing: cloudflare.missing,
+      accessScope: "global_best_effort",
+      accessNote: "免费 workers.dev/Pages 不作为中国大陆稳定访问承诺，部署后必须执行实际可达性探测。",
+      freeTier: true,
+      configSection: "deployment",
+    },
+  ];
+  return {
+    selected,
+    selectedReady: Boolean(selected && targets.find((item) => item.id === selected)?.ready),
+    requiresChoice: hasSelectedOverride ? !selected : true,
+    confirmationRequiredPerDeployment: true,
+    targets,
+    policy: {
+      ownerMustChoose: true,
+      rememberedSelectionIsSuggestionOnly: true,
+      noMainlandGuaranteeForGlobalProviders: true,
+      accessibilityPreflightRequired: true,
+      checkedAt: options.checkedAt || now(),
+    },
+  };
+}
+
 function defaultProfile() {
   return {
     ownerName: "",
@@ -18789,6 +19618,8 @@ function defaultProfile() {
     deployment: {
       mode: "ssh",
       enabled: false,
+      preferredProvider: "",
+      lastSelectedAt: "",
       host: "",
       port: "22",
       username: "",
@@ -18974,6 +19805,8 @@ function normalizeProfile(profile = {}) {
     deployment: {
       mode: String(deployment.mode || defaults.deployment.mode).trim(),
       enabled: normalizeBoolean(deployment.enabled),
+      preferredProvider: normalizeDeploymentProviderId(deployment.preferredProvider || deployment.provider || ""),
+      lastSelectedAt: String(deployment.lastSelectedAt || "").trim(),
       host: String(deployment.host || "").trim(),
       port: String(deployment.port || "22").trim(),
       username: String(deployment.username || "").trim(),
@@ -19059,6 +19892,7 @@ function sanitizeProfileForModel(profile = {}) {
   const normalized = normalizeProfile(profile);
   const email = normalized.email || {};
   const deployment = normalized.deployment || {};
+  const deploymentTargets = buildDeploymentTargetOptions(normalized);
   const notifications = normalized.notifications || {};
   const industryPack = getIndustryPack(normalized.industryPackId) || getIndustryPack("commerce");
   return {
@@ -19074,10 +19908,19 @@ function sanitizeProfileForModel(profile = {}) {
     } : null,
     deployment: {
       enabled: deployment.enabled,
-      configured: Boolean(deployment.host && deployment.username && deployment.remotePath && deployment.domain),
+      configured: deploymentTargets.selectedReady,
+      preferredProvider: deployment.preferredProvider || "",
+      requiresChoice: deploymentTargets.requiresChoice,
       domain: deployment.domain,
       hasWebhook: Boolean(deployment.webhookUrl),
       processManager: deployment.processManager,
+      targets: deploymentTargets.targets.map((target) => ({
+        id: target.id,
+        label: target.label,
+        ready: target.ready,
+        accessScope: target.accessScope,
+        accessNote: target.accessNote,
+      })),
     },
     email: {
       enabled: email.enabled,
@@ -19266,8 +20109,10 @@ function getMissionDeployment(data, missionId) {
     .sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)))[0] || null;
 }
 
-function buildDeploymentUrls(profile, mission) {
+function buildDeploymentUrls(profile, mission, providerId = "") {
   const deployment = normalizeProfile(profile).deployment;
+  const provider = normalizeDeploymentProviderId(providerId || deployment.preferredProvider);
+  if (provider !== "company_server") return { publicUrl: "", adminUrl: "" };
   if (!deployment.domain) return { publicUrl: "", adminUrl: "" };
   const protocol = deployment.https ? "https" : "http";
   const base = `${protocol}://${deployment.domain.replace(/\/+$/, "")}/apps/${missionSlug(mission)}`;
@@ -21209,16 +22054,21 @@ function normalizeWatchRun(item = {}) {
   };
 }
 
-function deploymentConfigStatus(profile) {
-  const deployment = normalizeProfile(profile).deployment;
-  const missing = [];
-  if (!deployment.host) missing.push("server host");
-  if (!deployment.username) missing.push("ssh user");
-  if (!deployment.remotePath) missing.push("remote path");
-  if (!deployment.domain) missing.push("domain");
+function deploymentConfigStatus(profile, providerId = "") {
+  const requestedProvider = normalizeDeploymentProviderId(providerId || "");
+  const targets = buildDeploymentTargetOptions(profile, {
+    selectedProvider: requestedProvider,
+  });
+  const target = targets.targets.find((item) => item.id === targets.selected) || null;
+  const missing = targets.requiresChoice
+    ? ["deployment target choice"]
+    : (target?.missing || []);
   return {
-    ready: missing.length === 0,
+    ready: Boolean(target?.ready),
     missing,
+    provider: targets.selected,
+    target,
+    targets,
   };
 }
 
@@ -27239,6 +28089,7 @@ async function executeCeoCommand(data, {
   autoRun = false,
   attachments = [],
   industryPackId = "",
+  deploymentTarget = "",
   plannedOverride = null,
 } = {}) {
   const currentIndex = currentMissionId
@@ -27255,6 +28106,10 @@ async function executeCeoCommand(data, {
       currentMission,
       attachments: commandAttachments,
       industryPackId,
+      deploymentDecision: {
+        provider: normalizeDeploymentProviderId(deploymentTarget),
+        confirmedAt: deploymentTarget ? now() : "",
+      },
       profile: sanitizeProfileForModel(data.profile || {}),
       recentMissions: (data.missions || []).slice(0, 5).map((mission) => ({
         id: mission.id,
@@ -30078,7 +30933,121 @@ function runEvaluations(data) {
   return evaluation;
 }
 
-function publishMissionDeployment(data, missionId) {
+async function publicDeploymentAccessibilityPreflight(publicUrl = "", timeoutMs = 12000) {
+  if (!publicUrl) return { status: "not_available", reachable: false, checkedAt: now() };
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(publicUrl, {
+      method: "GET",
+      redirect: "follow",
+      signal: controller.signal,
+      headers: { "User-Agent": "lamboo-deployment-preflight/1.0" },
+    });
+    return {
+      status: response.ok ? "reachable" : "http_error",
+      reachable: response.ok,
+      statusCode: response.status,
+      finalUrl: response.url || publicUrl,
+      checkedAt: now(),
+    };
+  } catch (error) {
+    return {
+      status: "unreachable",
+      reachable: false,
+      error: error.name === "AbortError" ? "timeout" : String(error.message || "request_failed"),
+      checkedAt: now(),
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function publicDeploymentAccessibilityPreflightWithRetry(publicUrl = "", options = {}) {
+  const attempts = Math.max(1, Math.min(4, Number(options.attempts || 3)));
+  const delayMs = Math.max(0, Math.min(5000, Number(options.delayMs || 1200)));
+  const timeoutMs = Math.max(1000, Math.min(15000, Number(options.timeoutMs || 8000)));
+  const checks = [];
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const check = await publicDeploymentAccessibilityPreflight(publicUrl, timeoutMs);
+    checks.push({ ...check, attempt });
+    if (check.reachable) {
+      return { ...check, attempts: checks };
+    }
+    if (attempt < attempts && delayMs) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  const last = checks[checks.length - 1] || {
+    status: "not_available",
+    reachable: false,
+    checkedAt: now(),
+  };
+  return { ...last, attempts: checks };
+}
+
+function companyServerDeploymentTarget(profile = {}, mission = {}) {
+  const deployment = normalizeProfile(profile).deployment;
+  const host = String(deployment.host || "").trim();
+  const username = String(deployment.username || "").trim();
+  const remoteRoot = String(deployment.remotePath || "").trim().replace(/\/+$/, "");
+  const port = Number(deployment.port || 22);
+  if (!/^[a-z0-9.-]+$/i.test(host) || host.startsWith("-")) {
+    throw createSkillAdapterError("公司服务器地址格式不安全或无效。", "COMPANY_SERVER_HOST_INVALID");
+  }
+  if (!/^[a-z0-9._-]+$/i.test(username) || username.startsWith("-")) {
+    throw createSkillAdapterError("公司服务器 SSH 账号格式不安全或无效。", "COMPANY_SERVER_USERNAME_INVALID");
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw createSkillAdapterError("公司服务器 SSH 端口无效。", "COMPANY_SERVER_PORT_INVALID");
+  }
+  if (!/^\/[a-z0-9._/-]+$/i.test(remoteRoot) || remoteRoot.includes("..")) {
+    throw createSkillAdapterError("公司服务器发布目录必须是安全的绝对路径。", "COMPANY_SERVER_PATH_INVALID");
+  }
+  const remoteAppPath = `${remoteRoot}/apps/${missionSlug(mission)}`;
+  return {
+    host,
+    username,
+    port,
+    remoteAppPath,
+    sshTarget: `${username}@${host}`,
+  };
+}
+
+async function deployPackageToCompanyServer(profile = {}, mission = {}, packageDir = "") {
+  const target = companyServerDeploymentTarget(profile, mission);
+  await runProcessCapture("ssh", [
+    "-p",
+    String(target.port),
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=15",
+    target.sshTarget,
+    "mkdir",
+    "-p",
+    "--",
+    target.remoteAppPath,
+  ], { timeoutMs: 30000 });
+  await runProcessCapture("scp", [
+    "-P",
+    String(target.port),
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=15",
+    "-r",
+    `${path.resolve(packageDir)}${path.sep}.`,
+    `${target.sshTarget}:${target.remoteAppPath}/`,
+  ], { timeoutMs: 120000 });
+  return {
+    provider: "company_server",
+    status: "uploaded",
+    remotePath: target.remoteAppPath,
+  };
+}
+
+async function publishMissionDeployment(data, missionId) {
   const mission = (data.missions || []).find((item) => item.id === missionId);
   if (!mission) {
     const error = new Error("Mission not found");
@@ -30093,8 +31062,9 @@ function publishMissionDeployment(data, missionId) {
     throw error;
   }
   const profile = normalizeProfile(data.profile || {});
-  const config = deploymentConfigStatus(profile);
-  const urls = buildDeploymentUrls(profile, normalizedMission);
+  const missionDeploymentProvider = missionPlanDeploymentProvider(getMissionPlanForExecution(normalizedMission));
+  const config = deploymentConfigStatus(profile, missionDeploymentProvider);
+  const urls = buildDeploymentUrls(profile, normalizedMission, config.provider);
   const existingIndex = (data.deployments || []).findIndex((item) => item.missionId === missionId);
   const status = config.ready ? "ready_to_deploy" : "needs_config";
   const deployment = normalizeDeployment({
@@ -30108,7 +31078,12 @@ function publishMissionDeployment(data, missionId) {
     adminUrl: urls.adminUrl,
     outputDir: delivery.outputDir,
     target: {
-      mode: profile.deployment.mode,
+      provider: config.provider,
+      label: config.target?.label || "",
+      status: config.target?.status || "needs_config",
+      accessScope: config.target?.accessScope || "",
+      accessNote: config.target?.accessNote || "",
+      mode: config.provider === "company_server" ? profile.deployment.mode : "managed_hosting",
       host: profile.deployment.host,
       username: profile.deployment.username,
       remotePath: profile.deployment.remotePath,
@@ -30121,8 +31096,8 @@ function publishMissionDeployment(data, missionId) {
         at: now(),
         level: config.ready ? "info" : "warn",
         message: config.ready
-          ? "Deployment profile is complete. The next executor can upload this output directory and bind the public URL."
-          : `Deployment profile is incomplete: ${config.missing.join(", ")}`,
+          ? `${config.target?.label || config.provider} is selected and configured. The next executor can publish this package and run the public accessibility preflight.`
+          : `Deployment target is not ready: ${config.missing.join(", ")}`,
       },
       {
         at: now(),
@@ -30141,6 +31116,74 @@ function publishMissionDeployment(data, missionId) {
     level: "info",
     message: `Local publish package prepared: ${deployment.packageDir}`,
   });
+  let providerToolRun = null;
+  if (config.ready && config.provider === "company_server") {
+    try {
+      const packageRuntime = deploymentPackageRuntimeProfile(hostedDeploymentFiles({
+        outputDir: deployment.packageDir,
+      }));
+      if (!packageRuntime.staticOnly) {
+        throw createSkillAdapterError(
+          "当前公司服务器适配器只会安全上传静态目录；检测到服务端/API 文件。请先配置受控的启动命令、进程管理和反向代理，不能只上传后就声称多人应用已上线。",
+          "COMPANY_SERVER_DYNAMIC_RUNTIME_REQUIRED",
+          { files: [...packageRuntime.apiFiles, ...packageRuntime.serverFiles].slice(0, 12) },
+        );
+      }
+      deployment.providerDeployment = await deployPackageToCompanyServer(
+        profile,
+        normalizedMission,
+        deployment.packageDir,
+      );
+      deployment.accessibilityPreflight = await publicDeploymentAccessibilityPreflightWithRetry(deployment.publicUrl);
+      deployment.status = deployment.accessibilityPreflight.reachable ? "deployed" : "blocked";
+      deployment.logs.push({
+        at: now(),
+        level: deployment.accessibilityPreflight.reachable ? "info" : "warn",
+        message: deployment.accessibilityPreflight.reachable
+          ? `公司服务器上传完成，公网地址可达：${deployment.publicUrl}`
+          : `公司服务器上传完成，但公网可达性检查未通过：${deployment.accessibilityPreflight.status}`,
+      });
+    } catch (error) {
+      deployment.status = "blocked";
+      deployment.logs.push({
+        at: now(),
+        level: "error",
+        message: `公司服务器发布失败：${error.message}`,
+      });
+    }
+  } else if (config.ready && ["vercel_runtime", "netlify_runtime", "cloudflare_runtime"].includes(config.provider)) {
+    const execution = await executeSkillCapability(data, config.provider, {
+      missionId,
+      missionTitle: normalizedMission.title,
+      name: missionSlug(normalizedMission),
+      outputDir: deployment.packageDir,
+      production: false,
+      timeoutMs: 120000,
+    }, { mode: "real" });
+    providerToolRun = execution.toolRun || null;
+    const providerDeployment = providerToolRun?.output?.deployment || {};
+    if (providerToolRun?.status === "completed" && providerDeployment.publicUrl) {
+      deployment.publicUrl = providerDeployment.publicUrl;
+      deployment.adminUrl = providerDeployment.adminUrl || providerDeployment.inspectorUrl || "";
+      deployment.providerDeployment = providerDeployment;
+      deployment.accessibilityPreflight = await publicDeploymentAccessibilityPreflightWithRetry(deployment.publicUrl);
+      deployment.status = deployment.accessibilityPreflight.reachable ? "deployed" : "blocked";
+      deployment.logs.push({
+        at: now(),
+        level: deployment.accessibilityPreflight.reachable ? "info" : "warn",
+        message: deployment.accessibilityPreflight.reachable
+          ? `Public URL is reachable from the lamboo runtime: ${deployment.publicUrl}`
+          : `Public URL was created, but the immediate reachability preflight did not pass: ${deployment.accessibilityPreflight.status}`,
+      });
+    } else {
+      deployment.status = "blocked";
+      deployment.logs.push({
+        at: now(),
+        level: "error",
+        message: providerToolRun?.error || `${config.target?.label || config.provider} deployment did not return a public URL.`,
+      });
+    }
+  }
   if (existingIndex >= 0) {
     data.deployments[existingIndex] = deployment;
   } else {
@@ -30155,7 +31198,7 @@ function publishMissionDeployment(data, missionId) {
       files: delivery.files,
       target: deployment.target,
     },
-    config.ready ? "ready" : "blocked",
+    deployment.status === "deployed" ? "completed" : deployment.status === "ready_to_deploy" ? "ready" : "blocked",
     {
       localUrl: delivery.appUrl,
       packageUrl: deployment.packageUrl,
@@ -30164,9 +31207,11 @@ function publishMissionDeployment(data, missionId) {
       manifestFile: deployment.manifestFile,
       missing: config.missing,
     },
-    config.ready ? "" : "Deployment profile is incomplete.",
+    ["deployed", "ready_to_deploy"].includes(deployment.status)
+      ? ""
+      : (providerToolRun?.error || "Deployment target is incomplete or provider deployment failed."),
   );
-  return { mission: normalizedMission, delivery, deployment, toolRun };
+  return { mission: normalizedMission, delivery, deployment, toolRun, providerToolRun };
 }
 
 async function scanEmailInbox(data) {
@@ -30966,6 +32011,7 @@ function buildClientState(data) {
   const redactedData = redactSecrets(normalizedData);
   const clientState = { ...redactedData, summary: summarize(normalizedData), evalCases: getEvaluationCases(normalizedData) };
   clientState.profile = sanitizeProfileForClient(normalizedData.profile || {});
+  clientState.deploymentTargets = buildDeploymentTargetOptions(normalizedData.profile || {});
   clientState.industryPacks = getIndustryPacks();
   clientState.selectedIndustryPack = getIndustryPack(clientState.profile.industryPackId) || getIndustryPack("commerce");
   clientState.industryCeoContext = buildIndustryCeoContext(clientState.selectedIndustryPack);
@@ -33705,6 +34751,10 @@ async function handleApi(req, res, url) {
       {
         mode: normalizedCurrentMission ? "blueprint_follow_up" : "blueprint_new",
         attachments: resolveCommandAttachments(data, body.attachments || []),
+        deploymentDecision: {
+          provider: normalizeDeploymentProviderId(body.deploymentTarget || ""),
+          confirmedAt: body.deploymentTarget ? now() : "",
+        },
         currentMission: normalizedCurrentMission
           ? {
               id: normalizedCurrentMission.id,
@@ -33740,6 +34790,41 @@ async function handleApi(req, res, url) {
     data.profile = normalizeProfile(mergeProfileForSave(body, data.profile || {}));
     saveData(data);
     return sendJson(res, 200, { profile: sanitizeProfileForClient(data.profile), state: buildClientState(data) });
+  }
+
+  if (method === "POST" && pathname === "/api/deployment/choice") {
+    const body = await parseJson(req);
+    const provider = normalizeDeploymentProviderId(body?.provider || "");
+    if (!provider) {
+      return sendError(res, 400, "请选择有效的部署目标。", {
+        code: "INVALID_DEPLOYMENT_TARGET",
+      });
+    }
+    const current = normalizeProfile(data.profile || {});
+    data.profile = normalizeProfile(mergeProfileForSave({
+      deployment: {
+        ...current.deployment,
+        preferredProvider: provider,
+        lastSelectedAt: now(),
+      },
+    }, current));
+    saveData(data);
+    const deploymentTargets = buildDeploymentTargetOptions(data.profile || {});
+    const selectedTarget = deploymentTargets.targets.find((target) => target.id === provider) || null;
+    return sendJson(res, 200, {
+      provider,
+      deploymentDecision: {
+        provider,
+        explicitlyConfirmed: true,
+        confirmedAt: now(),
+        scope: "current_command_only",
+      },
+      selectedTarget,
+      deploymentTargets,
+      needsConfig: selectedTarget?.ready !== true,
+      profile: sanitizeProfileForClient(data.profile),
+      state: buildClientState(data),
+    });
   }
 
   if (method === "PUT" && pathname === "/api/enterprise-security") {
@@ -33872,7 +34957,7 @@ async function handleApi(req, res, url) {
   const deploymentPublishMatch = pathname.match(/^\/api\/deployments\/([^/]+)\/publish$/);
   if (method === "POST" && deploymentPublishMatch) {
     try {
-      const result = publishMissionDeployment(data, deploymentPublishMatch[1]);
+      const result = await publishMissionDeployment(data, deploymentPublishMatch[1]);
       saveData(data);
       return sendJson(res, 200, { ...result, state: buildClientState(data) });
     } catch (error) {
@@ -34015,6 +35100,7 @@ async function handleApi(req, res, url) {
         autoRun: body.autoRun === true,
         attachments: body.attachments || [],
         industryPackId: body.industryPackId || "",
+        deploymentTarget: body.deploymentTarget || "",
       });
       saveData(data);
       return sendJson(res, result.commandMode === "new_mission" ? 201 : 200, {
@@ -34049,6 +35135,7 @@ async function handleApi(req, res, url) {
         autoRun: body.autoRun === true,
         attachments: body.attachments || [],
         industryPackId: body.industryPackId || "",
+        deploymentTarget: body.deploymentTarget || "",
       });
       saveData(data);
       return sendJson(res, result.commandMode === "new_mission" ? 201 : 200, {
@@ -34085,6 +35172,7 @@ async function handleApi(req, res, url) {
         currentMissionId: data.missions[index].id,
         autoRun: false,
         attachments: body.attachments || [],
+        deploymentTarget: body.deploymentTarget || "",
       });
       saveData(data);
       return sendJson(res, result.commandMode === "new_mission" ? 201 : 200, {
@@ -35258,6 +36346,9 @@ module.exports = {
   buildClientState,
   buildClientStateWithControlPlane,
   normalizeProfile,
+  buildDeploymentTargetOptions,
+  deploymentPackageRuntimeProfile,
+  cloudflareStaticWorkerScript,
   cloudControlPlaneBaseUrl,
   CLOUD_CONTROL_PLANE_PROXY_PREFIXES,
   shouldProxyToCloudControlPlane,
@@ -35272,6 +36363,8 @@ module.exports = {
   buildCeoContextMemory,
   compactCeoContextForModel,
   normalizeFounderIntent,
+  founderInteractiveParticipationInputContract,
+  applyFounderIntentRequiredInputContract,
   applyFounderIntentDataSourceContract,
   interpretFounderIntent,
   buildFounderIntentDirectReplyPlan,

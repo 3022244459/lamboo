@@ -41,8 +41,14 @@ function makeData(overrides = {}) {
   };
 }
 
-function baseContext(data = makeData(), prompt = "") {
-  return buildCeoContextMemory(prompt, null, data);
+function baseContext(data = makeData(), prompt = "", deploymentTarget = "") {
+  return buildCeoContextMemory(prompt, null, data, "new", deploymentTarget ? {
+    deploymentDecision: {
+      provider: deploymentTarget,
+      explicitlyConfirmed: true,
+      confirmedAt: "2026-07-25T10:00:00.000Z",
+    },
+  } : {});
 }
 
 function directReplyPlanned(prompt, ownerReply) {
@@ -595,7 +601,13 @@ async function main() {
   const appMission = runMissionPipeline(createMissionShellFromPlan("生成一个可验收的小程序", appPlan), appData);
   const publicAppHandoffData = makeData({
     profile: {
-      deployment: { enabled: true, host: "deploy.example.com", username: "deployer", remotePath: "/var/www/agent-delivery" },
+      deployment: {
+        enabled: true,
+        preferredProvider: "cloudflare_runtime",
+        host: "deploy.example.com",
+        username: "deployer",
+        remotePath: "/var/www/agent-delivery",
+      },
       integrations: {
         cloudflare_runtime: { enabled: true, mode: "mock", apiKey: "mock-cf", accountId: "mock-account" },
         courier_notifications: { enabled: true, mode: "mock", apiKey: "mock-courier" },
@@ -621,6 +633,7 @@ async function main() {
           ownerVisibleResult: "A verified public app link and customer notification plan for customer@example.com.",
           outputFormat: "web_app",
           channel: "public",
+          deploymentTarget: "cloudflare_runtime",
           recipient: "customer@example.com",
           artifactId: "",
           sourceType: "",
@@ -635,7 +648,7 @@ async function main() {
   );
   const publicAppHandoffVerification = verifyMissionPlan(
     publicAppHandoffPlan,
-    baseContext(publicAppHandoffData, publicAppHandoffPlan.understanding),
+    baseContext(publicAppHandoffData, publicAppHandoffPlan.understanding, "cloudflare_runtime"),
     publicAppHandoffData,
   );
   assert.equal(publicAppHandoffVerification.status, "ready", "public app handoff should pass when Cloudflare and Courier mocks are configured");
@@ -760,7 +773,13 @@ async function main() {
   const launchData = makeData({
     profile: {
       contactEmail: "owner@example.com",
-      deployment: { enabled: true, ready: true },
+      deployment: { enabled: true, preferredProvider: "cloudflare_runtime" },
+      notifications: {
+        enabled: true,
+        provider: "generic",
+        webhookUrl: "https://example.com/notify",
+        defaultRecipient: "owner@example.com",
+      },
       integrations: {
         cloudflare_runtime: { enabled: true, mode: "mock", apiKey: "mock-cf", accountId: "mock-account" },
         remotion_video: { enabled: true, mode: "mock" },
@@ -822,6 +841,7 @@ async function main() {
           ownerVisibleResult: "A Cloudflare public launch package with worker and schedule plan.",
           outputFormat: "deployment_plan",
           channel: "public",
+          deploymentTarget: "cloudflare_runtime",
           recipient: "",
           artifactId: "",
           sourceType: "cloudflare_runtime",

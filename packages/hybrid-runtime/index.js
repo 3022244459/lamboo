@@ -117,6 +117,8 @@ const SKILL_MIN_PLANS = {
   firecrawl_web_access: "pro",
   webapp_testing: "pro",
   cloudflare_runtime: "pro",
+  vercel_runtime: "pro",
+  netlify_runtime: "pro",
   courier_notifications: "plus",
   sentry_observability: "business",
   remotion_video: "pro",

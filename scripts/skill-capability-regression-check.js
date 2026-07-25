@@ -31,6 +31,8 @@ const expectedSkillIds = [
   "web_research",
   "webapp_testing",
   "cloudflare_runtime",
+  "vercel_runtime",
+  "netlify_runtime",
   "courier_notifications",
   "sentry_observability",
   "remotion_video",
@@ -51,6 +53,8 @@ const externalConfigRequiredSkillIds = [
   "azure_document_intelligence",
   "firecrawl_web_access",
   "cloudflare_runtime",
+  "vercel_runtime",
+  "netlify_runtime",
   "courier_notifications",
   "sentry_observability",
   "typefully_social",
@@ -96,6 +100,14 @@ const mockOutputAssertions = {
     assert.ok(output.deployment?.durableObjects?.length, "Cloudflare mock should include Durable Objects");
     assert.ok(output.deployment?.schedules?.length, "Cloudflare mock should include schedules");
   },
+  vercel_runtime(output) {
+    assert.ok(output.deployment?.publicUrl, "Vercel mock should produce a public URL");
+    assert.equal(output.deployment?.provider, "vercel", "Vercel mock should identify its provider");
+  },
+  netlify_runtime(output) {
+    assert.ok(output.deployment?.publicUrl, "Netlify mock should produce a public URL");
+    assert.equal(output.deployment?.provider, "netlify", "Netlify mock should identify its provider");
+  },
   courier_notifications(output) {
     assert.ok(output.notification?.channels?.includes("email"), "Courier mock should include email channel");
     assert.ok(output.notification?.fallback?.length, "Courier mock should include fallback channels");
@@ -140,6 +152,10 @@ const envKeysToIsolate = [
   "SERPER_API_KEY",
   "CLOUDFLARE_API_TOKEN",
   "CLOUDFLARE_ACCOUNT_ID",
+  "VERCEL_TOKEN",
+  "VERCEL_TEAM_ID",
+  "NETLIFY_AUTH_TOKEN",
+  "NETLIFY_SITE_ID",
   "COURIER_AUTH_TOKEN",
   "SENTRY_AUTH_TOKEN",
   "SENTRY_ORG",
@@ -183,6 +199,8 @@ const realPreflightConfigBySkillId = {
   },
   firecrawl_web_access: { apiKey: "test-firecrawl-key" },
   cloudflare_runtime: { apiKey: "test-cloudflare-token", accountId: "test-cloudflare-account" },
+  vercel_runtime: { accessToken: "test-vercel-token" },
+  netlify_runtime: { accessToken: "test-netlify-token" },
   courier_notifications: { apiKey: "test-courier-token" },
   sentry_observability: { apiKey: "test-sentry-token", orgId: "test-sentry-org" },
   typefully_social: { apiKey: "test-typefully-token" },

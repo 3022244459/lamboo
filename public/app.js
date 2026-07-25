@@ -129,6 +129,8 @@ let ceoBlueprintError = "";
 let ceoBlueprintCollapsed = localStorage.getItem("ceoBlueprintCollapsed") !== "false";
 let ceoBlueprintModal = false;
 let ceoPlanPreviewMission = null;
+let ceoDeploymentResumePrompt = "";
+let ceoDeploymentDecision = null;
 let profileSection = localStorage.getItem("profileSection") || "overview";
 let settingsSection = localStorage.getItem("settingsSection") || "general";
 let startupPreferenceApplied = false;
@@ -3304,7 +3306,7 @@ function renderProfileConfigModal() {
   }[section] || "配置保存后会被 CEO Agent 调用。";
   const content = {
     identity: renderIdentitySettings(profile),
-    deployment: renderDeploymentSettings(profile.deployment || {}),
+    deployment: renderDeploymentSettings(profile),
     email: renderEmailSettings(profile.email || {}, profile),
     notifications: renderNotificationSettings(profile.notifications || {}),
     datasources: renderDataSourceSettings(dataSources),
@@ -3729,13 +3731,21 @@ function localizeMissionVerifierIssue(issue = {}) {
   if (code === "WATCH_SOURCE_UNSPECIFIED") return "当前周期任务尚未明确要读取的数据来源";
   if (code === "WATCH_WITHOUT_DELIVERABLE") return "当前周期任务缺少可持续执行和交付的约定";
   if (code === "DATA_SOURCE_NOT_READY") return "当前任务所需的数据来源尚未连接或不可用";
+  if (code === "DEPLOYMENT_TARGET_SELECTION_REQUIRED") return "这个应用需要公网链接，请先选择公司服务器、Vercel、Netlify 或 Cloudflare";
+  if (code === "DEPLOYMENT_PROVIDER_CONFIG_REQUIRED") return "已选择的部署服务尚未完成授权或配置";
+  if (code === "WECOM_GROUP_DELIVERY_CONTRACT_REQUIRED") return "当前方案还没有把生成链接和真实发送到企业微信群拆成两步";
+  if (code === "WECOM_GROUP_CONNECTOR_REQUIRED") return "尚未配置企业微信群机器人，无法真实发送到公司群";
+  if (code === "PUBLIC_APP_REQUIRES_SHARED_PERSISTENCE") return "多人共享应用需要服务端存储和防重复提交，不能用浏览器本地存储充当总票数";
+  if (code === "DEADLINE_STATE_MISMATCH") return "当前方案对截止时间的判断与系统时间不一致";
   if (code === "SKILL_CAPABILITY_NOT_READY" && /courier|notification|COURIER_AUTH_TOKEN/i.test(raw)) {
     return "当前任务需要多渠道通知能力，但通知服务凭证尚未配置";
   }
   if (code === "SKILL_CAPABILITY_NOT_READY") return "当前任务需要的能力尚未完成配置";
   if (code === "UNJUSTIFIED_NOTIFICATION_CAPABILITY") return "当前方案误挂载了通知能力，但没有明确的通知交付目标";
   if (code === "UNJUSTIFIED_OPTIONAL_EXTERNAL_CAPABILITY") return "当前方案误挂载了用户没有要求的外部服务能力，需要按最小工具和最小权限重新规划";
-  if (/EMAIL|SMTP|RECIPIENT/.test(code) || /smtp|email|recipient/i.test(raw)) return "邮件发送配置或收件人信息不完整";
+  if (code === "MISSING_RECIPIENT" && /通知|notification|notify|chat|wecom|wechat/i.test(raw)) return "通知目标不明确，请指定接收群或配置默认接收群";
+  if (/EMAIL|SMTP/.test(code) || /smtp|email/i.test(raw)) return "邮件发送配置或收件人信息不完整";
+  if (code === "MISSING_RECIPIENT") return "外部发送目标不明确，请指定接收人或接收群";
   if (/DEPLOY|PUBLIC|DOMAIN|HOST/.test(code) || /deployment|domain|host/i.test(raw)) return "公开部署所需的服务器或域名配置不完整";
   if (/INPUT|INFORMATION|CONTEXT/.test(code)) return "当前任务缺少开始执行所需的输入信息";
   if (/PERMISSION|AUTH|ACCESS/.test(code)) return "当前任务缺少所需的授权或访问权限";
@@ -3926,6 +3936,48 @@ function renderCeoSkillApprovalCard() {
   `;
 }
 
+function getPendingDeploymentChoice() {
+  const plan = getMissionPlan(ceoPlanPreviewMission || {}) || getBlueprintMissionPlan(ceoBlueprintPreview || {});
+  const issues = plan?.verification?.issues || [];
+  const deploymentIssue = issues.find((issue) => [
+    "DEPLOYMENT_TARGET_SELECTION_REQUIRED",
+    "DEPLOYMENT_PROVIDER_CONFIG_REQUIRED",
+  ].includes(String(issue?.code || "").toUpperCase()));
+  if (!deploymentIssue) return null;
+  const deploymentTargets = state?.deploymentTargets || {};
+  return {
+    issue: deploymentIssue,
+    prompt: ceoBlueprintPreview?.currentRequest || ceoPlanPreviewMission?.founderInput || "",
+    selected: deploymentTargets.selected || "",
+    targets: Array.isArray(deploymentTargets.targets) ? deploymentTargets.targets : [],
+  };
+}
+
+function renderCeoDeploymentChoiceCard() {
+  const choice = getPendingDeploymentChoice();
+  if (!choice || !choice.targets.length) return "";
+  return `
+    <div class="ceo-deployment-choice">
+      <strong>这个应用发布到哪里？</strong>
+      <small>请为本次发布明确选择；“上次选择”只作提示。未配置的服务会先打开配置，不会假装发布成功。</small>
+      <div class="ceo-deployment-options">
+        ${choice.targets.map((target) => `
+          <button
+            type="button"
+            class="${choice.selected === target.id ? "selected" : ""}"
+            data-ceo-deployment-choice="${escapeHtml(target.id)}"
+          >
+            <b>${escapeHtml(target.label)}</b>
+            <span>${choice.selected === target.id ? "上次选择 · " : ""}${target.ready ? "已配置，可继续" : "选择并配置"}</span>
+            <p>${escapeHtml(target.description || "")}</p>
+            <em>${escapeHtml(target.accessNote || "")}</em>
+          </button>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
 function sanitizeCeoAssistantMessage(message = "") {
   const raw = String(message || "");
   const text = cleanDisplayText(raw).trim();
@@ -3961,6 +4013,7 @@ function renderCeoFloatingAssistant() {
   const showDeliveryLink = Boolean(finalMessage && message === finalMessage && !pendingCeoCommand);
   const capabilityActivity = renderCeoCapabilityActivity();
   const approvalCard = renderCeoSkillApprovalCard();
+  const deploymentChoiceCard = renderCeoDeploymentChoiceCard();
   const animationState = pendingCeoCommand
     ? "thinking"
     : (/blocked|failed|error/i.test(String(mission?.status || "")) ? "blocked" : (finalMessage ? "done" : "idle"));
@@ -3977,6 +4030,7 @@ function renderCeoFloatingAssistant() {
           <span>${pendingCeoCommand ? "思考中" : "在线"}</span>
         </div>
         <p>${escapeHtml(message)}${showDeliveryLink ? ` <button class="ceo-inline-delivery-link" type="button" data-open-ceo-deliverables="${escapeHtml(mission?.id || "")}">交付产物</button></p>` : "</p>"}
+        ${deploymentChoiceCard}
         ${approvalCard}
         ${capabilityActivity}
       </div>
@@ -13765,11 +13819,47 @@ function renderIdentitySettings(profile = {}) {
   `;
 }
 
-function renderDeploymentSettings(deployment = {}) {
+function renderDeploymentSettings(profile = {}) {
+  const deployment = profile.deployment || {};
+  const integrations = profile.integrations || {};
+  const deploymentTargets = state?.deploymentTargets || {};
+  const targets = Array.isArray(deploymentTargets.targets) ? deploymentTargets.targets : [];
+  const selected = deployment.preferredProvider || deploymentTargets.selected || "";
+  const target = (id, fallbackLabel) => targets.find((item) => item.id === id) || {
+    id,
+    label: fallbackLabel,
+    ready: false,
+    status: "needs_config",
+    missing: [],
+    accessNote: "",
+  };
+  const providerCard = (item) => `
+    <label class="deployment-provider-choice ${item.ready ? "ready" : "needs-config"} ${selected === item.id ? "selected" : ""}">
+      <input type="radio" name="deployment.preferredProvider" value="${escapeHtml(item.id)}" ${checkedIf(selected === item.id)} />
+      <span>
+        <strong>${escapeHtml(item.label)}</strong>
+        <small>${item.ready ? "已配置" : "需要配置"}${item.freeTier ? " · 可使用免费额度" : ""}</small>
+        <em>${escapeHtml(item.accessNote || "")}</em>
+      </span>
+    </label>
+  `;
+  const vercel = integrations.vercel_runtime || {};
+  const netlify = integrations.netlify_runtime || {};
+  const cloudflare = integrations.cloudflare_runtime || {};
   return `
     <div class="settings-section profile-config-modal-section">
-      <h4>公网发布</h4>
-      <label class="check-row"><input type="checkbox" name="deployment.enabled" ${checkedIf(deployment.enabled)} /> 启用发布配置</label>
+      <h4>公网发布方式</h4>
+      <p class="settings-block-desc">每次需要公网链接时由老板明确选择。全球托管平台部署后会做可达性检查，但不承诺中国大陆线路。</p>
+      <div class="deployment-provider-grid">
+        ${providerCard(target("company_server", "公司服务器"))}
+        ${providerCard(target("vercel_runtime", "Vercel"))}
+        ${providerCard(target("netlify_runtime", "Netlify"))}
+        ${providerCard(target("cloudflare_runtime", "Cloudflare"))}
+      </div>
+    </div>
+    <div class="settings-section profile-config-modal-section">
+      <h4>公司服务器</h4>
+      <label class="check-row"><input type="checkbox" name="deployment.enabled" ${checkedIf(deployment.enabled)} /> 启用公司服务器发布</label>
       <div class="form-grid">
         <input class="field" name="deployment.host" placeholder="服务器地址" value="${escapeHtml(deployment.host || "")}" />
         <input class="field" name="deployment.port" placeholder="SSH 端口" value="${escapeHtml(deployment.port || "22")}" />
@@ -13777,6 +13867,27 @@ function renderDeploymentSettings(deployment = {}) {
         <input class="field" name="deployment.remotePath" placeholder="发布目录" value="${escapeHtml(deployment.remotePath || "/var/www/agent-deliveries")}" />
         <input class="field wide" name="deployment.domain" placeholder="访问域名，例如 apps.yourcompany.com" value="${escapeHtml(deployment.domain || "")}" />
         <input class="field wide" name="deployment.webhookUrl" placeholder="企业消息推送地址（可选）" value="${escapeHtml(deployment.webhookUrl || "")}" />
+      </div>
+    </div>
+    <div class="settings-section profile-config-modal-section">
+      <h4>免费 / 托管平台凭证</h4>
+      <div class="deployment-provider-configs">
+        <fieldset>
+          <legend>Vercel</legend>
+          <input class="field wide" type="password" name="integrations.vercel_runtime.accessToken" placeholder="Vercel Access Token" value="${escapeHtml(vercel.accessToken || "")}" />
+          <input class="field wide" name="integrations.vercel_runtime.accountId" placeholder="Team ID（个人账号可留空）" value="${escapeHtml(vercel.accountId || "")}" />
+        </fieldset>
+        <fieldset>
+          <legend>Netlify</legend>
+          <input class="field wide" type="password" name="integrations.netlify_runtime.accessToken" placeholder="Netlify Personal Access Token" value="${escapeHtml(netlify.accessToken || "")}" />
+          <input class="field wide" name="integrations.netlify_runtime.projectId" placeholder="Site ID（首次创建时可留空）" value="${escapeHtml(netlify.projectId || "")}" />
+        </fieldset>
+        <fieldset>
+          <legend>Cloudflare</legend>
+          <input class="field wide" type="password" name="integrations.cloudflare_runtime.accessToken" placeholder="Cloudflare API Token" value="${escapeHtml(cloudflare.accessToken || cloudflare.apiKey || "")}" />
+          <input class="field wide" name="integrations.cloudflare_runtime.accountId" placeholder="Cloudflare Account ID" value="${escapeHtml(cloudflare.accountId || "")}" />
+          <small>Cloudflare Pages 官方未在中国大陆网络提供服务，此选项仅用于全球访问。</small>
+        </fieldset>
       </div>
     </div>
   `;
@@ -14369,7 +14480,8 @@ function renderCapabilityStatus(profile) {
   const douyinReady = (state?.dataSources || []).some((source) => source.type === "douyin" && source.status === "connected");
   const tableReady = (state?.dataSources || []).some((source) => source.type === "table" && source.status === "connected");
   const webhookReady = (state?.dataSources || []).some((source) => source.type === "webhook" && source.status === "connected");
-  const deploymentReady = deployment.host && deployment.username && deployment.remotePath && deployment.domain;
+  const deploymentReady = Boolean(state?.deploymentTargets?.selectedReady);
+  const deploymentTarget = (state?.deploymentTargets?.targets || []).find((item) => item.id === state?.deploymentTargets?.selected);
   const emailReady = email.enabled && email.smtpHost && email.username && email.smtpPassword;
   const notificationReady = notifications.enabled && notifications.webhookUrl;
   const scanIntervalText = formatScanInterval(email.scanIntervalMinutes);
@@ -14377,7 +14489,7 @@ function renderCapabilityStatus(profile) {
     <div class="capability-list">
       <div class="capability-card ${deploymentReady ? "ready" : "blocked"}">
         <strong>Public deployment</strong>
-        <p>${deploymentReady ? `Can generate public links under ${deployment.domain}.` : "Missing deployment account, publish path, or access domain."}</p>
+        <p>${deploymentReady ? `${deploymentTarget?.label || "Selected provider"} is ready for public publishing.` : "Choose and configure a company server, Vercel, Netlify, or Cloudflare."}</p>
       </div>
       <div class="capability-card ${emailReady ? "ready" : "blocked"}">
         <strong>Email tools</strong>
@@ -14490,6 +14602,49 @@ function bindCommonEvents() {
       } finally {
         busy = false;
         render();
+      }
+    });
+  });
+  document.querySelectorAll("[data-ceo-deployment-choice]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (busy) return;
+      const provider = button.dataset.ceoDeploymentChoice || "";
+      const pendingChoice = getPendingDeploymentChoice();
+      const prompt = pendingChoice?.prompt || "";
+      let resumeNow = false;
+      busy = true;
+      setCeoAssistantMessage("收到，我会按你选择的发布方式继续；如果缺少授权，会先请你完成配置。");
+      render();
+      try {
+        const payload = await api("/api/deployment/choice", {
+          method: "POST",
+          body: JSON.stringify({ provider }),
+        });
+        updateFromPayload(payload);
+        ceoDeploymentDecision = payload.deploymentDecision || {
+          provider,
+          explicitlyConfirmed: true,
+          confirmedAt: new Date().toISOString(),
+        };
+        if (payload.needsConfig) {
+          ceoDeploymentResumePrompt = prompt;
+          profileConfigModal = { section: "deployment" };
+        } else {
+          ceoDeploymentResumePrompt = "";
+          resumeNow = Boolean(prompt);
+        }
+      } catch (error) {
+        alert(error.message);
+      } finally {
+        busy = false;
+        render();
+      }
+      if (resumeNow) {
+        window.setTimeout(() => {
+          void resumeCeoPromptAfterDeploymentChoice(prompt, provider);
+        }, 0);
       }
     });
   });
@@ -15131,6 +15286,7 @@ function buildProfilePayload(form) {
   const watermark = existing.watermark || {};
   const approvalPolicy = existing.approvalPolicy || {};
   const preferences = existing.preferences || {};
+  const integrations = existing.integrations || {};
   const has = (name) => Boolean(form.querySelector(`[name="${name}"]`));
   const value = (name, fallback = "") => (has(name) ? readFormValue(form, name) : fallback);
   const checked = (name, fallback = false) => (has(name) ? readFormChecked(form, name) : Boolean(fallback));
@@ -15143,6 +15299,7 @@ function buildProfilePayload(form) {
     deployment: {
       ...deployment,
       enabled: checked("deployment.enabled", deployment.enabled),
+      preferredProvider: value("deployment.preferredProvider", deployment.preferredProvider || ""),
       host: value("deployment.host", deployment.host || ""),
       port: value("deployment.port", deployment.port || "22"),
       username: value("deployment.username", deployment.username || ""),
@@ -15152,6 +15309,30 @@ function buildProfilePayload(form) {
       https: true,
       mode: "ssh",
       processManager: "pm2",
+    },
+    integrations: {
+      ...integrations,
+      vercel_runtime: {
+        ...(integrations.vercel_runtime || {}),
+        enabled: true,
+        mode: "real",
+        accessToken: value("integrations.vercel_runtime.accessToken", integrations.vercel_runtime?.accessToken || ""),
+        accountId: value("integrations.vercel_runtime.accountId", integrations.vercel_runtime?.accountId || ""),
+      },
+      netlify_runtime: {
+        ...(integrations.netlify_runtime || {}),
+        enabled: true,
+        mode: "real",
+        accessToken: value("integrations.netlify_runtime.accessToken", integrations.netlify_runtime?.accessToken || ""),
+        projectId: value("integrations.netlify_runtime.projectId", integrations.netlify_runtime?.projectId || ""),
+      },
+      cloudflare_runtime: {
+        ...(integrations.cloudflare_runtime || {}),
+        enabled: true,
+        mode: "real",
+        accessToken: value("integrations.cloudflare_runtime.accessToken", integrations.cloudflare_runtime?.accessToken || integrations.cloudflare_runtime?.apiKey || ""),
+        accountId: value("integrations.cloudflare_runtime.accountId", integrations.cloudflare_runtime?.accountId || ""),
+      },
     },
     email: {
       ...email,
@@ -15441,6 +15622,27 @@ async function requestCeoBlueprint(prompt) {
   return ceoBlueprintPreview;
 }
 
+async function resumeCeoPromptAfterDeploymentChoice(prompt = "", provider = "") {
+  const text = String(prompt || "").trim();
+  if (!text || busy) return;
+  if (provider) {
+    ceoDeploymentDecision = {
+      provider,
+      explicitlyConfirmed: true,
+      confirmedAt: new Date().toISOString(),
+    };
+  }
+  activeTab = "ceo";
+  ceoPlanPreviewMission = null;
+  ceoBlueprintPreview = null;
+  render();
+  const form = document.getElementById("missionForm");
+  const input = form?.querySelector('[name="prompt"]');
+  if (!form || !input) return;
+  input.value = text;
+  await submitMissionForm(form);
+}
+
 function beginCeoOpsCommandReset() {
   ceoOpsManualOverrideUntil = 0;
   ceoOpsAutoPendingPhase = "";
@@ -15521,6 +15723,7 @@ async function submitMissionForm(formElement) {
         attachments: submittedAttachments,
         industryPackId: getSelectedIndustryPack()?.id || "commerce",
         industryCeoContext: state?.industryCeoContext || "",
+        deploymentTarget: ceoDeploymentDecision?.provider || "",
       }),
     });
     pendingCeoCommand = null;
@@ -15540,6 +15743,7 @@ async function submitMissionForm(formElement) {
       localStorage.setItem("ceoBlueprintCollapsed", "true");
       formElement.reset();
       pendingAttachments = [];
+      ceoDeploymentDecision = null;
       busy = false;
       render();
       return;
@@ -15564,6 +15768,7 @@ async function submitMissionForm(formElement) {
       return;
     }
     if (payload.watchMission) selectedWatchId = payload.watchMission.id;
+    ceoDeploymentDecision = null;
     busy = false;
     render();
     const responseMission = payload.mission || { missionPlan: payload.missionPlan };
@@ -16921,7 +17126,12 @@ function bindProfileEvents() {
     event.preventDefault();
     if (busy) return;
     const savingProfileModal = Boolean(profileConfigModal);
+    const savingProfileSection = profileConfigModal?.section || "";
+    const deploymentResumePrompt = savingProfileSection === "deployment" ? ceoDeploymentResumePrompt : "";
     const payload = buildProfilePayload(event.currentTarget);
+    const deploymentResumeProvider = deploymentResumePrompt
+      ? (payload.deployment?.preferredProvider || ceoDeploymentDecision?.provider || "")
+      : "";
     const previousProfile = optimisticallyApplyProfilePayload(payload);
     busy = true;
     render();
@@ -16932,12 +17142,33 @@ function bindProfileEvents() {
           body: JSON.stringify(payload),
         }),
       );
+      const deploymentReady = Boolean(state?.deploymentTargets?.selectedReady);
+      if (deploymentResumePrompt && deploymentResumeProvider) {
+        ceoDeploymentDecision = {
+          provider: deploymentResumeProvider,
+          explicitlyConfirmed: true,
+          confirmedAt: new Date().toISOString(),
+        };
+      }
       if (savingProfileModal) {
-        profileConfigModal = null;
+        profileConfigModal = deploymentResumePrompt && !deploymentReady
+          ? { section: "deployment" }
+          : null;
       } else {
         activeTab = "integrations";
       }
       render();
+      if (deploymentResumePrompt && deploymentReady) {
+        ceoDeploymentResumePrompt = "";
+        window.setTimeout(() => {
+          void resumeCeoPromptAfterDeploymentChoice(
+            deploymentResumePrompt,
+            deploymentResumeProvider,
+          );
+        }, 0);
+      } else if (deploymentResumePrompt && !deploymentReady) {
+        alert("当前部署方式仍缺少必要配置，请补全标记为必需的授权信息后再保存。");
+      }
     } catch (error) {
       state.profile = previousProfile;
       alert(error.message);
