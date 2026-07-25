@@ -71,5 +71,26 @@ assert.match(css, /--app-code-font:/, "CSS must expose the code font variable");
 assert.match(css, /html\[data-theme="dark"\]/, "CSS must include a real dark theme");
 assert.match(css, /html\[data-ui-density="dense"\]/, "CSS must include dense layout behavior");
 assert.match(css, /html\[data-motion="reduced"\]/, "CSS must honor reduced motion");
+assert.match(
+  css,
+  /body \.enterprise-app \.settings-detail-panel\s*\{[\s\S]*?width:\s*100%\s*!important;[\s\S]*?max-width:\s*1040px\s*!important;[\s\S]*?min-width:\s*0\s*!important;/,
+  "settings detail panel must size from its grid track instead of the full viewport",
+);
+const settingsDetailPanelRule = css.match(/body \.enterprise-app \.settings-detail-panel\s*\{([^}]*)\}/)?.[1] || "";
+assert.doesNotMatch(
+  settingsDetailPanelRule,
+  /100vw/,
+  "settings detail panel must not use viewport width inside the outer workspace sidebar",
+);
+assert.match(
+  css,
+  /body \.enterprise-app \.settings-shell\s*\{[\s\S]*?min-width:\s*0\s*!important;[\s\S]*?max-width:\s*100%\s*!important;[\s\S]*?overflow:\s*hidden\s*!important;/,
+  "settings shell must be allowed to shrink within the application main column",
+);
+assert.match(
+  css,
+  /body \.enterprise-app \.settings-save-bar\s*\{[\s\S]*?min-width:\s*0\s*!important;[\s\S]*?max-width:\s*100%\s*!important;/,
+  "sticky settings actions must remain within the visible detail panel",
+);
 
 console.log("Settings preferences regression passed: persistence, application, selectors, and safety are wired.");

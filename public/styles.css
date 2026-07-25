@@ -22942,6 +22942,12 @@ body,
   transform: translateY(0) scale(1) !important;
 }
 
+.enterprise-app .plugin-module.direct-management .plugin-actions {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+  transform: translateY(0) scale(1) !important;
+}
+
 .enterprise-app .plugin-action {
   min-height: 24px !important;
   padding: 0 9px !important;
@@ -23599,6 +23605,7 @@ body .enterprise-app .ceo-mission-desk.ops-drawer-enter .worker-task-card:nth-ch
 body .enterprise-app .settings-page {
   max-width: none !important;
   width: 100% !important;
+  min-width: 0 !important;
   min-height: calc(100vh - 72px) !important;
   margin: 0 !important;
   padding: 0 !important;
@@ -23612,7 +23619,10 @@ body .enterprise-app .settings-shell {
   display: grid !important;
   grid-template-columns: 282px minmax(0, 1fr) !important;
   min-height: calc(100vh - 72px) !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
   width: 100% !important;
+  overflow: hidden !important;
 }
 
 body .enterprise-app .settings-nav-panel {
@@ -23620,6 +23630,7 @@ body .enterprise-app .settings-nav-panel {
   top: 0 !important;
   align-self: start !important;
   height: calc(100vh - 72px) !important;
+  min-width: 0 !important;
   padding: 18px 10px 18px 12px !important;
   overflow: auto !important;
   border-right: 1px solid rgba(203, 213, 225, 0.72) !important;
@@ -23707,7 +23718,9 @@ body .enterprise-app .settings-nav-item small {
 }
 
 body .enterprise-app .settings-detail-panel {
-  width: min(1040px, calc(100vw - 340px)) !important;
+  width: 100% !important;
+  max-width: 1040px !important;
+  min-width: 0 !important;
   height: calc(100vh - 72px) !important;
   margin: 0 auto !important;
   padding: clamp(46px, 6vh, 74px) 40px 80px !important;
@@ -23716,6 +23729,7 @@ body .enterprise-app .settings-detail-panel {
 
 body .enterprise-app .settings-detail-head {
   display: flex !important;
+  min-width: 0 !important;
   align-items: flex-start !important;
   justify-content: space-between !important;
   gap: 24px !important;
@@ -23748,11 +23762,15 @@ body .enterprise-app .settings-detail-head p {
 
 body .enterprise-app .settings-detail-form {
   display: grid !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
   gap: 38px !important;
 }
 
 body .enterprise-app .settings-section-block {
   display: grid !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
   gap: 0 !important;
   padding: 0 2px !important;
 }
@@ -23773,6 +23791,8 @@ body .enterprise-app .settings-block-desc {
 body .enterprise-app .settings-row {
   display: grid !important;
   grid-template-columns: minmax(230px, 0.86fr) minmax(360px, 1.14fr) !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
   gap: 36px !important;
   align-items: center !important;
   min-height: 76px !important;
@@ -23926,6 +23946,8 @@ body .enterprise-app .settings-save-bar {
   bottom: 18px !important;
   z-index: 4 !important;
   display: flex !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
   align-items: center !important;
   justify-content: space-between !important;
   gap: 16px !important;
@@ -23939,8 +23961,13 @@ body .enterprise-app .settings-save-bar {
 }
 
 body .enterprise-app .settings-save-bar span {
+  min-width: 0 !important;
   color: #64748b !important;
   font-size: 13px !important;
+}
+
+body .enterprise-app .settings-save-bar .btn {
+  flex: 0 0 auto !important;
 }
 
 body .enterprise-app .settings-enterprise-security .settings-section,

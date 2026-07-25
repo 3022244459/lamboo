@@ -1520,54 +1520,54 @@ function getEnterpriseSecurityConfig() {
 
 const skillConfigDefinitions = {
   composio_external_apps: {
-    title: "杩炴帴 Composio 澶栭儴搴旂敤",
-    summary: "鐢ㄤ簬璁?CEO 璋冪敤绗笁鏂圭郴缁熼噷鐨勫姩浣滐紝渚嬪 CRM銆佽〃鏍笺€佸鏈嶃€侀」鐩鐞嗗伐鍏枫€?",
+    title: "连接 Composio 外部应用",
+    summary: "让 CEO 调用第三方业务系统中的动作，例如 CRM、表格、客服和项目管理工具。",
     docsUrl: "https://docs.composio.dev/",
     setupUrl: "https://app.composio.dev/",
     fields: [
-      { name: "apiKey", label: "Composio API Key", type: "password", required: true, placeholder: "鍦?Composio 鎺у埗鍙板垱寤?API Key" },
-      { name: "accountLabel", label: "璐﹀彿澶囨敞", placeholder: "渚嬪锛氬叕鍙?Composio 璐﹀彿" },
+      { name: "apiKey", label: "Composio API Key", type: "password", required: true, placeholder: "在 Composio 控制台创建 API Key" },
+      { name: "accountLabel", label: "账号备注", placeholder: "例如：公司 Composio 账号" },
     ],
   },
   google_workspace: {
-    title: "杩炴帴 Google Workspace",
-    summary: "鐢ㄤ簬璇诲彇 Gmail銆丏rive銆丼heets銆丆alendar銆丏ocs锛屼篃鍙互鍙戦€侀偖浠跺拰澶勭悊闄勪欢銆?",
+    title: "连接 Google Workspace",
+    summary: "读取 Gmail、Drive、Sheets、Calendar 和 Docs，也可以发送邮件和处理附件。",
     docsUrl: "https://developers.google.com/workspace/guides/create-credentials",
     setupUrl: "https://console.cloud.google.com/apis/credentials",
     fields: [
       { name: "clientId", label: "OAuth Client ID", required: true, placeholder: "Google Cloud OAuth Client ID" },
-      { name: "clientSecret", label: "OAuth Client Secret", type: "password", required: true, placeholder: "鐣欑┖鍒欎繚鐣欏凡淇濆瓨瀵嗛挜" },
-      { name: "refreshToken", label: "Refresh Token", type: "password", placeholder: "鐢ㄤ簬闀挎湡璇诲彇閭欢鍜屾枃浠?" },
-      { name: "serviceAccountJson", label: "Service Account JSON", textarea: true, placeholder: "涔熷彲浠ョ矘璐存湇鍔¤处鍙?JSON" },
-      { name: "delegatedUser", label: "榛樿鐢ㄦ埛閭", placeholder: "渚嬪 boss@company.com" },
+      { name: "clientSecret", label: "OAuth Client Secret", type: "password", required: true, placeholder: "留空则保留已保存密钥" },
+      { name: "refreshToken", label: "Refresh Token", type: "password", placeholder: "用于长期读取邮件和文件" },
+      { name: "serviceAccountJson", label: "Service Account JSON", textarea: true, placeholder: "也可以粘贴服务账号 JSON" },
+      { name: "delegatedUser", label: "默认用户邮箱", placeholder: "例如 boss@company.com" },
     ],
   },
   document_office: {
-    title: "鏈湴鏂囨。鑳藉姏",
-    summary: "PDF銆乄ord銆丒xcel銆丳PT 鐨勮鍙栥€佹€荤粨銆佺鍚嶃€佹按鍗板拰浜や粯鑳藉姏宸插唴缃湪褰撳墠绯荤粺銆?",
+    title: "本地文档能力",
+    summary: "PDF、Word、Excel、PPT 的读取、总结、签名、水印和交付能力已内置。",
     builtIn: true,
     fields: [],
   },
   azure_document_intelligence: {
-    title: "杩炴帴 Azure Document Intelligence",
-    summary: "鐢ㄤ簬浼佷笟绾?OCR銆佸鏉?PDF 鐗堥潰銆佽〃鏍兼娊鍙栥€佹贩鍚堟绱㈠拰寮曠敤杩芥函銆?",
+    title: "连接 Azure Document Intelligence",
+    summary: "用于企业级 OCR、复杂 PDF 版面、表格抽取、混合检索和引用追溯。",
     docsUrl: "https://learn.microsoft.com/azure/ai-services/document-intelligence/",
     setupUrl: "https://portal.azure.com/",
     fields: [
       { name: "endpoint", label: "Document Intelligence Endpoint", required: true, placeholder: "https://xxx.cognitiveservices.azure.com/" },
-      { name: "apiKey", label: "Document Intelligence Key", type: "password", required: true, placeholder: "Azure 璧勬簮 Key" },
+      { name: "apiKey", label: "Document Intelligence Key", type: "password", required: true, placeholder: "Azure 资源 Key" },
       { name: "searchEndpoint", label: "Azure Search Endpoint", placeholder: "https://xxx.search.windows.net" },
-      { name: "searchKey", label: "Azure Search Key", type: "password", placeholder: "鐢ㄤ簬娣峰悎妫€绱?" },
-      { name: "indexName", label: "Search Index Name", placeholder: "渚嬪 documents" },
+      { name: "searchKey", label: "Azure Search Key", type: "password", placeholder: "用于混合检索" },
+      { name: "indexName", label: "Search Index Name", placeholder: "例如 documents" },
     ],
   },
   firecrawl_web_access: {
-    title: "杩炴帴 Firecrawl 缃戦〉閲囬泦",
-    summary: "鐢ㄤ簬鍏紑缃戦〉鎶撳彇銆佷环鏍煎彉鍖栫洃鎺с€佺綉椤靛唴瀹规娊鍙栧拰鍙巿鏉冮〉闈㈤噰闆嗐€?",
+    title: "连接 Firecrawl 网页采集",
+    summary: "用于公开网页抓取、价格变化监控、网页内容抽取和已授权页面采集。",
     docsUrl: "https://docs.firecrawl.dev/",
     setupUrl: "https://www.firecrawl.dev/app/api-keys",
     fields: [
-      { name: "apiKey", label: "Firecrawl API Key", type: "password", required: true, placeholder: "Firecrawl 鎺у埗鍙?API Key" },
+      { name: "apiKey", label: "Firecrawl API Key", type: "password", required: true, placeholder: "Firecrawl 控制台 API Key" },
     ],
   },
   web_research: {
@@ -1592,55 +1592,55 @@ const skillConfigDefinitions = {
     ],
   },
   webapp_testing: {
-    title: "椤甸潰鑷姩楠屾敹鑳藉姏",
-    summary: "鐢ㄤ簬璁?QA Agent 鎵撳紑浜や粯缃戦〉銆佹墽琛岀偣鍑汇€佹埅鍥俱€佹柇瑷€鍜屽洖褰掓鏌ャ€傚綋鍓嶄负鏈満杩愯鑳藉姏銆?",
+    title: "页面自动验收能力",
+    summary: "由 QA Agent 打开交付网页，执行点击、截图、断言和回归检查。当前为本机运行能力。",
     builtIn: true,
     fields: [],
   },
   cloudflare_runtime: {
-    title: "杩炴帴 Cloudflare 鍙戝竷杩愯鏃?",
-    summary: "鐢ㄤ簬鍏綉閮ㄧ讲銆佸畾鏃朵换鍔°€乄orker銆丏urable Objects 鍜岀敓浜ц闂叆鍙ｃ€?",
+    title: "连接 Cloudflare 发布运行时",
+    summary: "用于公网部署、定时任务、Workers、Durable Objects 和生产访问入口。",
     docsUrl: "https://developers.cloudflare.com/fundamentals/api/get-started/create-token/",
     setupUrl: "https://dash.cloudflare.com/profile/api-tokens",
     fields: [
-      { name: "apiKey", label: "Cloudflare API Token", type: "password", required: true, placeholder: "闇€瑕?Workers / Pages / Account 鏉冮檺" },
-      { name: "accountId", label: "Account ID", required: true, placeholder: "Cloudflare 璐﹀彿 ID" },
-      { name: "projectId", label: "椤圭洰鎴?Worker 鍚嶇О", placeholder: "渚嬪 ai-delivery-workbench" },
+      { name: "apiKey", label: "Cloudflare API Token", type: "password", required: true, placeholder: "需要 Workers / Pages / Account 权限" },
+      { name: "accountId", label: "Account ID", required: true, placeholder: "Cloudflare 账号 ID" },
+      { name: "projectId", label: "项目或 Worker 名称", placeholder: "例如 ai-delivery-workbench" },
     ],
   },
   courier_notifications: {
-    title: "杩炴帴 Courier 澶氭笭閬撻€氱煡",
-    summary: "鐢ㄤ簬閭欢銆佺煭淇°€丳ush銆侀涔?浼佷笟寰俊/閽夐拤鏈哄櫒浜虹瓑閫氱煡鍙戦€併€?",
+    title: "连接 Courier 多渠道通知",
+    summary: "用于邮件、短信、Push、飞书、企业微信或钉钉机器人等通知发送。",
     docsUrl: "https://www.courier.com/docs/",
     setupUrl: "https://app.courier.com/",
     fields: [
       { name: "apiKey", label: "Courier Auth Token", type: "password", placeholder: "Courier API Token" },
-      { name: "webhookUrl", label: "閫氱煡 Webhook", placeholder: "涔熷彲浠ュ～浼佷笟寰俊/椋炰功/閽夐拤鏈哄櫒浜?Webhook" },
-      { name: "provider", label: "榛樿娓犻亾", placeholder: "courier / feishu / wecom / dingtalk" },
-      { name: "defaultRecipient", label: "榛樿鎺ユ敹浜?", placeholder: "閭銆佹墜鏈哄彿鎴栫兢鏈哄櫒浜哄娉?" },
+      { name: "webhookUrl", label: "通知 Webhook", placeholder: "也可以填写企业微信、飞书或钉钉机器人 Webhook" },
+      { name: "provider", label: "默认渠道", placeholder: "courier / feishu / wecom / dingtalk" },
+      { name: "defaultRecipient", label: "默认接收人", placeholder: "邮箱、手机号或群机器人备注" },
     ],
   },
   sentry_observability: {
-    title: "杩炴帴 Sentry 鐢熶骇鐩戞帶",
-    summary: "鐢ㄤ簬鏀堕泦绾夸笂閿欒銆佺敓鎴?bug 鍥炴祦浠诲姟锛屽苟璁?QA / Craft 璺熻繘銆?",
+    title: "连接 Sentry 生产监控",
+    summary: "用于收集线上错误、生成问题回流任务，并由 QA 与 Craft 跟进。",
     docsUrl: "https://docs.sentry.io/api/auth/",
     setupUrl: "https://sentry.io/settings/account/api/auth-tokens/",
     fields: [
       { name: "apiKey", label: "Sentry Auth Token", type: "password", required: true, placeholder: "Sentry User Auth Token" },
-      { name: "orgId", label: "Organization Slug", required: true, placeholder: "渚嬪 my-company" },
-      { name: "projectId", label: "Project Slug", placeholder: "渚嬪 web-app" },
+      { name: "orgId", label: "Organization Slug", required: true, placeholder: "例如 my-company" },
+      { name: "projectId", label: "Project Slug", placeholder: "例如 web-app" },
     ],
   },
   remotion_video: {
-    title: "浜у搧瑙嗛鐢熸垚鑳藉姏",
-    summary: "鐢ㄤ簬鐢熸垚浜у搧瀹ｄ紶瑙嗛銆佷氦浠樿鏄庤棰戝拰 MP4 浜х墿銆傚綋鍓嶄负鏈満杩愯鑳藉姏銆?",
+    title: "产品视频生成能力",
+    summary: "用于生成产品宣传视频、交付说明视频和 MP4 产物。当前为本机运行能力。",
     builtIn: true,
     docsUrl: "https://www.remotion.dev/docs/",
     fields: [],
   },
   typefully_social: {
-    title: "杩炴帴 Typefully 绀惧獟鍙戝竷",
-    summary: "鐢ㄤ簬鐢熸垚绀惧獟鍐呭銆佹帓绋嬪彂甯冨拰绠＄悊鍐呭闃熷垪銆?",
+    title: "连接 Typefully 社媒发布",
+    summary: "用于生成社媒内容、安排发布时间并管理内容队列。",
     docsUrl: "https://support.typefully.com/",
     setupUrl: "https://typefully.com/settings/integrations",
     fields: [
@@ -1648,23 +1648,43 @@ const skillConfigDefinitions = {
     ],
   },
   better_auth_identity: {
-    title: "浼佷笟璐﹀彿涓庢潈闄?",
-    summary: "鐢ㄤ簬鑰佹澘璐﹀彿銆佷紒涓氱┖闂淬€佽鑹叉潈闄愬拰浜屾楠岃瘉銆傚彲浣跨敤鏈湴瀵嗛挜鍏堝惎鐢ㄣ€?",
+    title: "企业账号与权限",
+    summary: "用于老板账号、企业空间、角色权限和二次验证，也可以先使用本地密钥启用。",
     docsUrl: "https://www.better-auth.com/docs",
     fields: [
-      { name: "clientSecret", label: "Auth Secret", type: "password", required: true, placeholder: "鐢ㄤ簬绛惧悕浼氳瘽鐨勯暱闅忔満瀵嗛挜" },
-      { name: "endpoint", label: "搴旂敤璁块棶鍦板潃", placeholder: "渚嬪 https://app.company.com" },
+      { name: "clientSecret", label: "Auth Secret", type: "password", required: true, placeholder: "用于签名会话的长随机密钥" },
+      { name: "endpoint", label: "应用访问地址", placeholder: "例如 https://app.company.com" },
     ],
+  },
+  artifact_verification: {
+    title: "产物与证据验收",
+    summary: "核验任务产物、执行记录和验收证据，避免在没有真实结果时宣称任务完成。",
+    builtIn: true,
+    fields: [],
+  },
+  billing_payments: {
+    title: "支付网关",
+    summary: "用于支付宝、微信支付的套餐开通、续费和订单状态确认。该能力由 lamboo 平台统一维护，客户无需填写密钥。",
+    statusText: "支付网关由平台统一管理；这里展示当前接入状态，不会跳转到应用设置。",
+    builtIn: true,
+    fields: [],
   },
 };
 
 function getSkillConfigDefinition(skillId = "") {
-  return skillConfigDefinitions[skillId] || {
-    title: "杩炴帴鑳藉姏",
-    summary: "涓鸿繖涓兘鍔涜ˉ鍏呮湇鍔″晢鎺堟潈淇℃伅銆?",
-    fields: [
-      { name: "apiKey", label: "API Key / Token", type: "password", required: true, placeholder: "鏈嶅姟鍟嗗悗鍙版彁渚涚殑瀵嗛挜" },
-      { name: "endpoint", label: "鏈嶅姟鍦板潃", placeholder: "濡傛灉鏈嶅姟鍟嗚姹傚～鍐?Endpoint锛屽垯濉湪杩欓噷" },
+  if (skillConfigDefinitions[skillId]) return skillConfigDefinitions[skillId];
+  const item = findClientSkill(skillId) || {};
+  const builtIn = ["local_runtime_ready", "system_real_ready"].includes(item.productionStatus);
+  const name = String(item.name || "能力").trim();
+  return {
+    title: builtIn ? name : `连接 ${name}`,
+    summary: ownerSkillSummary(item) || (builtIn
+      ? "这是 lamboo 内置能力，无需填写第三方授权。"
+      : "为这个能力补充服务商授权信息，保存后系统会自动检查连接状态。"),
+    builtIn,
+    fields: builtIn ? [] : [
+      { name: "apiKey", label: "API Key / Token", type: "password", required: true, placeholder: "服务商后台提供的密钥" },
+      { name: "endpoint", label: "服务地址", placeholder: "如果服务商要求填写 Endpoint，请填在这里" },
     ],
   };
 }
@@ -1677,7 +1697,7 @@ function skillConfigValue(config = {}, field = {}) {
 }
 
 function skillConfigPlaceholder(config = {}, field = {}) {
-  if ((field.type === "password" || field.textarea) && config[field.name] === "<configured>") return "宸蹭繚瀛橈紝鐣欑┖涓嶄慨鏀?";
+  if ((field.type === "password" || field.textarea) && config[field.name] === "<configured>") return "已保存，留空则不修改";
   return field.placeholder || "";
 }
 
@@ -2386,11 +2406,19 @@ function renderVideoModal() {
 function renderSkillConfigModal() {
   if (!skillConfigModal) return "";
   const skillId = skillConfigModal.skillId || "";
-  const item = findClientSkill(skillId) || {};
+  const billingReady = Boolean(state.billingGateway?.mainlandPayments?.enabled || state.billingGateway?.provider?.provider);
+  const item = findClientSkill(skillId) || (skillId === "billing_payments"
+    ? {
+        id: skillId,
+        name: "支付网关",
+        status: billingReady ? "ready" : "needs_config",
+        ownerStatusLabel: billingReady ? "已接入" : "平台配置中",
+      }
+    : {});
   const definition = getSkillConfigDefinition(skillId);
   const config = getProfile().integrations?.[skillId] || {};
   const fields = definition.fields || [];
-  const statusText = skillConfigModal.statusText || ownerSkillNextStep(item);
+  const statusText = skillConfigModal.statusText || definition.statusText || ownerSkillNextStep(item);
   const statusTone = skillConfigModal.statusTone || (item.status === "ready" ? "ok" : "warn");
   const fieldHtml = fields.map((field) => {
     const inputType = field.type || "text";
@@ -5067,12 +5095,12 @@ async function saveSkillConfig(form) {
   const definition = getSkillConfigDefinition(skillId);
   const patch = buildSkillConfigPatchFromForm(form, skillId);
   if (!definition.builtIn && Object.keys(patch).length <= 2) {
-    skillConfigModal = { skillId, statusText: "璇峰厛濉啓杩欎釜鑳藉姏闇€瑕佺殑鎺堟潈淇℃伅銆?", statusTone: "warn" };
+    skillConfigModal = { skillId, statusText: "请先填写这个能力需要的授权信息。", statusTone: "warn" };
     render();
     return;
   }
   busy = true;
-  skillConfigModal = { skillId, saving: true, statusText: "姝ｅ湪淇濆瓨閰嶇疆...", statusTone: "warn" };
+  skillConfigModal = { skillId, saving: true, statusText: "正在保存配置…", statusTone: "warn" };
   render();
   try {
     const saved = await api(`/api/skills/${skillId}/config`, {
@@ -5080,18 +5108,18 @@ async function saveSkillConfig(form) {
       body: JSON.stringify(patch),
     });
     updateFromPayload(saved);
-    skillConfigModal = { skillId, saving: true, statusText: "閰嶇疆宸蹭繚瀛橈紝姝ｅ湪妫€鏌ヨ繛鎺?..", statusTone: "warn" };
+    skillConfigModal = { skillId, saving: true, statusText: "配置已保存，正在检查连接…", statusTone: "warn" };
     render();
     const checked = await api(`/api/skills/${skillId}/test`, {
       method: "POST",
       body: JSON.stringify({ mode: "real" }),
     });
     updateFromPayload(checked);
-    const message = ownerPreflightStatusMessage(checked.toolRun || {}) || "杩炴帴妫€鏌ュ凡瀹屾垚銆?";
+    const message = ownerPreflightStatusMessage(checked.toolRun || {}) || "连接检查已完成。";
     const ok = checked.toolRun?.status === "completed";
     skillConfigModal = { skillId, statusText: message, statusTone: ok ? "ok" : "warn" };
   } catch (error) {
-    skillConfigModal = { skillId, statusText: error.message || "淇濆瓨鎴栬繛鎺ユ鏌ュけ璐ャ€?", statusTone: "warn" };
+    skillConfigModal = { skillId, statusText: error.message || "保存或连接检查失败。", statusTone: "warn" };
   } finally {
     busy = false;
     render();
@@ -12069,9 +12097,10 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
     {
       id: "billing_payments",
       kind: "system",
-      name: "鏀粯缃戝叧",
+      configId: "billing_payments",
+      name: "支付网关",
       type: "Payment",
-      description: "鏀粯瀹濄€佸井淇℃敮浠樿鍗曚笌濂楅寮€閫?",
+      description: "支付宝、微信支付订单与套餐开通",
       category: "Payments",
       ready: Boolean(state.billingGateway?.mainlandPayments?.enabled || state.billingGateway?.provider?.provider),
       enabled: true,
@@ -12243,19 +12272,21 @@ function renderIntegrationPluginModule(plugin = null, options = {}) {
   const productionTone = plugin.productionTone || (plugin.productionReady ? "ready" : plugin.kind === "skill" ? "blocked" : "");
   const productionLabel = plugin.productionStatusLabel || "";
   const productionTitle = [plugin.productionReason, plugin.productionNextStep].filter(Boolean).join(" ");
-  const actionHtml = plugin.kind === "skill"
+  const actionHtml = plugin.configId
+    ? `<button class="plugin-action" type="button" data-config-skill="${escapeHtml(plugin.configId)}">管理</button>`
+    : plugin.kind === "skill"
     ? `
-      <button class="plugin-action" type="button" data-config-skill="${escapeHtml(plugin.skillId)}">${plugin.ready ? "绠＄悊" : "杩炴帴"}</button>
-      <button class="plugin-action subtle" type="button" data-skill-toggle="${escapeHtml(plugin.skillId)}" data-enabled="${plugin.enabled ? "false" : "true"}">${plugin.enabled ? "鍋滅敤" : "鍚敤"}</button>
+      <button class="plugin-action" type="button" data-config-skill="${escapeHtml(plugin.skillId)}">${plugin.ready ? "管理" : "连接"}</button>
+      <button class="plugin-action subtle" type="button" data-skill-toggle="${escapeHtml(plugin.skillId)}" data-enabled="${plugin.enabled ? "false" : "true"}">${plugin.enabled ? "停用" : "启用"}</button>
     `
     : plugin.profileSection
       ? `
-        <button class="plugin-action" type="button" data-open-profile-section="${escapeHtml(plugin.profileSection)}">${plugin.ready ? "绠＄悊" : "杩炴帴"}</button>
-        ${plugin.profileSection !== "datasources" ? `<button class="plugin-action subtle" type="button" data-profile-toggle="${escapeHtml(plugin.profileSection)}" data-enabled="${plugin.enabled ? "false" : "true"}">${plugin.enabled ? "鍋滅敤" : "鍚敤"}</button>` : ""}
+        <button class="plugin-action" type="button" data-open-profile-section="${escapeHtml(plugin.profileSection)}">${plugin.ready ? "管理" : "连接"}</button>
+        ${plugin.profileSection !== "datasources" ? `<button class="plugin-action subtle" type="button" data-profile-toggle="${escapeHtml(plugin.profileSection)}" data-enabled="${plugin.enabled ? "false" : "true"}">${plugin.enabled ? "停用" : "启用"}</button>` : ""}
       `
-      : `<button class="plugin-action" type="button" data-tab-jump="settings">绠＄悊</button>`;
+      : `<button class="plugin-action" type="button" data-open-skill-marketplace>查看详情</button>`;
   return `
-    <div class="plugin-module ${options.floating ? "floating" : ""} ${options.dock ? "dock-item" : ""} ${options.slotted ? "slotted" : ""} ${plugin.ready ? "ready" : "pending"}" draggable="false" data-plugin-id="${escapeHtml(plugin.id)}">
+    <div class="plugin-module ${options.floating ? "floating" : ""} ${options.dock ? "dock-item" : ""} ${options.slotted ? "slotted" : ""} ${plugin.configId ? "direct-management" : ""} ${plugin.ready ? "ready" : "pending"}" draggable="false" data-plugin-id="${escapeHtml(plugin.id)}">
       <span class="plugin-grip" aria-hidden="true"></span>
       <span class="plugin-logo">${plugin.icon || renderSkillCapabilityIcon({ category: plugin.category })}</span>
       <span class="plugin-copy">
@@ -12263,7 +12294,7 @@ function renderIntegrationPluginModule(plugin = null, options = {}) {
         <small>${escapeHtml(plugin.description)}</small>
         ${productionLabel ? `<em class="plugin-production-pill ${escapeHtml(productionTone)}" title="${escapeHtml(productionTitle)}">${escapeHtml(productionLabel)}</em>` : ""}
       </span>
-      <span class="plugin-lights" aria-label="杩炴帴鍜屽惎鐢ㄧ姸鎬?">
+      <span class="plugin-lights" aria-label="连接和启用状态">
         <i class="status-light ${connectedTone}" title="${plugin.ready ? "Connected" : "Pending"}"></i>
         <i class="status-light ${enabledTone}" title="${plugin.enabled ? "Enabled" : "Disabled"}"></i>
       </span>
@@ -12381,33 +12412,37 @@ function renderSkillCapabilityIcon(item = {}) {
 }
 
 function ownerSkillSummary(item = {}) {
-  if (item.ownerVisibleSummary) return item.ownerVisibleSummary;
   const summaries = {
-    composio_external_apps: "鏇夸綘杩炴帴澶栭儴涓氬姟绯荤粺骞舵墽琛屽姩浣?",
-    google_workspace: "璇诲彇閭欢銆佺綉鐩樸€佽〃鏍笺€佹棩鍘嗗拰鏂囨。",
-    document_office: "澶勭悊 PDF銆乄ord銆丒xcel銆丳PT銆佺鍚嶅拰姘村嵃",
-    azure_document_intelligence: "瑙ｆ瀽澶嶆潅鏂囨。銆佹壂鎻忎欢銆佽〃鏍煎拰寮曠敤",
-    firecrawl_web_access: "鎶撳彇缃戦〉銆佹悳绱俊鎭€佺洃鎺ч〉闈㈠彉鍖?",
+    composio_external_apps: "连接外部业务系统并执行已授权动作",
+    google_workspace: "读取邮件、网盘、表格、日历和在线文档",
+    document_office: "处理 PDF、Word、Excel、PPT、签名和水印",
+    azure_document_intelligence: "解析复杂文档、扫描件、表格和引用来源",
+    firecrawl_web_access: "抓取网页、抽取信息并监控公开页面变化",
     web_research: "检索公开网页、读取 URL、生成带来源引用的研究结果",
-    webapp_testing: "鑷姩鎵撳紑椤甸潰骞堕獙鏀跺叧閿祦绋?",
-    cloudflare_runtime: "鎶婂簲鐢ㄥ彂甯冨埌鍏綉骞惰繍琛屽畾鏃朵换鍔?",
-    courier_notifications: "閫氳繃閭欢銆佺煭淇℃垨缇ゆ満鍣ㄤ汉鍙戦€侀€氱煡",
-    sentry_observability: "鍙戠幇绾夸笂閿欒骞跺洖娴佺粰 QA 鍜屽鏈?",
-    remotion_video: "鐢熸垚浜у搧浠嬬粛鎴栦氦浠樿鏄庤棰?",
-    typefully_social: "鐢熸垚绀惧獟鍐呭骞跺畨鎺掑彂甯冩椂闂?",
-    better_auth_identity: "绠＄悊鑰佹澘璐﹀彿銆佷紒涓氱┖闂淬€佹潈闄愬拰浜屾楠岃瘉",
+    webapp_testing: "自动打开页面并验收关键流程",
+    cloudflare_runtime: "将应用发布到公网并运行定时任务",
+    courier_notifications: "通过邮件、短信或群机器人发送通知",
+    sentry_observability: "发现线上错误并回流给 QA 与客服跟进",
+    remotion_video: "生成产品介绍或交付说明视频",
+    typefully_social: "生成社媒内容并安排发布时间",
+    better_auth_identity: "管理老板账号、企业空间、权限和二次验证",
+    artifact_verification: "核验任务产物、执行记录和验收证据",
   };
-  return summaries[item.id] || (item.capabilities || []).slice(0, 2).join(" / ") || "CEO 鍙皟鐢ㄧ殑浼佷笟鑳藉姏";
+  if (summaries[item.id]) return summaries[item.id];
+  const serverSummary = cleanDisplayText(item.ownerVisibleSummary || "").trim();
+  if (serverSummary && !containsMojibakeText(serverSummary)) return serverSummary;
+  return (item.capabilities || []).slice(0, 2).join(" / ") || "CEO 可调用的企业能力";
 }
 
 function ownerSkillNextStep(item = {}) {
-  if (item.ownerNextStep) return item.ownerNextStep;
+  const serverNextStep = cleanDisplayText(item.ownerNextStep || "").trim();
+  if (serverNextStep && !containsMojibakeText(serverNextStep)) return serverNextStep;
   if (item.status === "plan_required" || item.allowedByPlan === false) {
-    return `Upgrade to ${item.minPlan || "Pro"} to use this capability.`;
+    return `升级到 ${item.minPlan || "Pro"} 套餐后可使用此能力。`;
   }
-  if (item.status === "ready") return "CEO can call this capability directly.";
+  if (item.status === "ready") return "CEO 可以直接调用此能力。";
   const missing = skillNextStepOwnerLabels(item);
-  return missing ? `Next step: ${missing}` : "Next step: complete authorization";
+  return missing ? `下一步：${missing}` : "下一步：完成授权";
 }
 
 function findClientSkill(skillId = "") {
@@ -12419,29 +12454,29 @@ function skillIdFromToolRun(run = {}) {
   return match ? match[1] : "";
 }
 
-function ownerSkillActionMessage(skillId = "", fallback = "褰撳墠鑳藉姏杩橀渶瑕佹巿鏉冩垨閰嶇疆銆?") {
+function ownerSkillActionMessage(skillId = "", fallback = "当前能力还需要授权或配置。") {
   const item = findClientSkill(skillId);
   if (!item) return fallback;
   const nextStep = ownerSkillNextStep(item);
-  return `${item.name || "杩欎釜鑳藉姏"}锛?{nextStep || fallback}`;
+  return `${item.name || "这个能力"}：${nextStep || fallback}`;
 }
 
 function ownerPreflightStatusMessage(run = {}) {
   const output = run.output || {};
   const skillId = skillIdFromToolRun(run);
   if (!String(run.tool || "").includes(":test")) return "";
-  if (output.adapterMode === "mock") return "鍐呴儴妫€鏌ュ彲鐢?";
+  if (output.adapterMode === "mock") return "内部检查可用";
   if (run.status === "blocked" || output.safeToExecute === false) {
-    return ownerSkillActionMessage(skillId, "闇€瑕佸畬鎴愭巿鏉冩垨閰嶇疆銆?");
+    return ownerSkillActionMessage(skillId, "需要完成授权或配置。");
   }
   if (output.preflightType === "local_runtime" && output.runtimeVerified) {
-    return "鏈湴杩愯鏃跺彲鐢?";
+    return "本地运行时可用";
   }
   if (output.verifiedScope === "configuration_present_only" && output.externalProviderContacted === false) {
-    return "閰嶇疆宸蹭繚瀛橈紝鐪熷疄鍔ㄤ綔鏃堕獙璇佹湇鍔″晢";
+    return "配置已保存，将在真实动作执行时验证服务商连接";
   }
-  if (output.connectionVerified) return "鏈嶅姟鍟嗚繛鎺ュ凡楠岃瘉";
-  return output.message ? "杩炴帴妫€鏌ュ凡瀹屾垚" : "";
+  if (output.connectionVerified) return "服务商连接已验证";
+  return output.message ? "连接检查已完成" : "";
 }
 
 function ownerToolRunSummary(run = {}) {
@@ -12461,24 +12496,24 @@ function ownerToolRunSummary(run = {}) {
 function skillConfigOwnerLabel(value = "") {
   const text = String(value || "").toLowerCase();
   if (!text) return "";
-  if (text.includes("disabled")) return "闇€瑕侀噸鏂板惎鐢?";
-  if (text.includes("google")) return "杩炴帴 Google Workspace 鎺堟潈";
-  if (text.includes("azure")) return "杩炴帴浼佷笟鏂囨。瑙ｆ瀽鏈嶅姟";
-  if (text.includes("firecrawl")) return "杩炴帴缃戦〉鎶撳彇鏈嶅姟";
-  if (text.includes("cloudflare")) return "閰嶇疆鍏綉鍙戝竷璐﹀彿";
-  if (text.includes("courier")) return "杩炴帴閫氱煡娓犻亾";
-  if (text.includes("sentry")) return "杩炴帴閿欒鐩戞帶璐﹀彿";
-  if (text.includes("typefully")) return "杩炴帴绀惧獟鍙戝竷璐﹀彿";
-  if (text.includes("composio")) return "杩炴帴澶栭儴搴旂敤涓績";
-  if (text.includes("better_auth") || text.includes("auth")) return "閰嶇疆浼佷笟璐﹀彿鏉冮檺";
-  if (text.includes("playwright")) return "瀹夎椤甸潰楠屾敹杩愯鏃?";
-  if (text.includes("remotion")) return "瀹夎瑙嗛鐢熸垚杩愯鏃?";
-  if (text.includes("module:")) return "瀹夎鏈湴杩愯鑳藉姏";
-  if (text.includes("one_of")) return "閫夋嫨涓€绉嶆巿鏉冩柟寮?";
-  if (text.includes("account")) return "閰嶇疆璐﹀彿 ID";
-  if (text.includes("endpoint")) return "閰嶇疆鏈嶅姟鍦板潃";
-  if (text.includes("token") || text.includes("key") || text.includes("secret")) return "琛ュ厖鎺堟潈鍑瘉";
-  return "琛ュ厖杩炴帴閰嶇疆";
+  if (text.includes("disabled")) return "重新启用此能力";
+  if (text.includes("google")) return "连接 Google Workspace 授权";
+  if (text.includes("azure")) return "连接企业文档解析服务";
+  if (text.includes("firecrawl")) return "连接网页采集服务";
+  if (text.includes("cloudflare")) return "配置公网发布账号";
+  if (text.includes("courier")) return "连接通知渠道";
+  if (text.includes("sentry")) return "连接错误监控账号";
+  if (text.includes("typefully")) return "连接社媒发布账号";
+  if (text.includes("composio")) return "连接外部应用中心";
+  if (text.includes("better_auth") || text.includes("auth")) return "配置企业账号权限";
+  if (text.includes("playwright")) return "安装页面验收运行时";
+  if (text.includes("remotion")) return "安装视频生成运行时";
+  if (text.includes("module:")) return "安装本地运行能力";
+  if (text.includes("one_of")) return "选择一种授权方式";
+  if (text.includes("account")) return "配置账号 ID";
+  if (text.includes("endpoint")) return "配置服务地址";
+  if (text.includes("token") || text.includes("key") || text.includes("secret")) return "补充授权凭证";
+  return "补充连接配置";
 }
 
 function skillNextStepText(item = {}) {
@@ -14528,6 +14563,24 @@ function renderCapabilityStatus(profile) {
 }
 
 function bindCommonEvents() {
+  document.querySelectorAll("[data-config-skill]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const skillId = button.dataset.configSkill;
+      if (!skillId) return;
+      const definition = getSkillConfigDefinition(skillId);
+      skillConfigModal = {
+        skillId,
+        statusText: definition.statusText || (definition.builtIn
+          ? "这是系统内置能力，无需填写第三方授权。"
+          : "填写配置后保存，系统会自动检查连接。"),
+        statusTone: definition.builtIn ? "ok" : "warn",
+      };
+      accountMenuOpen = false;
+      render();
+    });
+  });
   bindCeoAssistantEvents();
   document.getElementById("sidebarToggle")?.addEventListener("click", () => {
     sidebarCollapsed = !sidebarCollapsed;
@@ -14834,18 +14887,6 @@ function bindCommonEvents() {
       event.stopPropagation();
       const section = button.dataset.openProfileSection || "overview";
       profileConfigModal = { section: section === "overview" ? "identity" : section };
-      accountMenuOpen = false;
-      render();
-    });
-  });
-  document.querySelectorAll("[data-config-skill]").forEach((button) => {
-    button.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (busy) return;
-      const skillId = button.dataset.configSkill;
-      if (!skillId) return;
-      skillConfigModal = { skillId, statusText: "填写配置后保存，系统会自动检查连接。", statusTone: "warn" };
       accountMenuOpen = false;
       render();
     });
@@ -16468,7 +16509,15 @@ function bindSkillMarketplaceEvents() {
       event.preventDefault();
       const skillId = button.dataset.marketplaceConfig || "";
       if (!skillId) return;
-      skillConfigModal = { skillId, statusText: "填写授权信息后保存，系统会自动检查是否可用。", statusTone: "warn" };
+      const definition = getSkillConfigDefinition(skillId);
+      skillConfigModal = {
+        skillId,
+        statusText: definition.statusText || (definition.builtIn
+          ? "这是系统内置能力，无需填写第三方授权。"
+          : "填写授权信息后保存，系统会自动检查是否可用。"),
+        statusTone: definition.builtIn ? "ok" : "warn",
+      };
+      skillMarketplaceOpen = false;
       render();
     });
   });
@@ -16839,45 +16888,8 @@ function bindProfileEvents() {
         updateFromPayload(payload);
         activeTab = "integrations";
         if (payload.validation?.status === "blocked") {
-          alert(ownerSkillActionMessage(skillId, "褰撳墠鑳藉姏杩樼己灏戦厤缃垨鎺堟潈銆?"));
+          alert(ownerSkillActionMessage(skillId, "当前能力还缺少配置或授权。"));
         }
-      } catch (error) {
-        alert(error.message);
-      } finally {
-        busy = false;
-        render();
-      }
-    });
-  });
-
-  document.querySelectorAll("[data-config-skill]").forEach((button) => {
-    button.addEventListener("click", async (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (busy) return;
-      const skillId = button.dataset.configSkill;
-      skillConfigModal = { skillId, statusText: "濉啓閰嶇疆鍚庝繚瀛橈紝绯荤粺浼氳嚜鍔ㄦ鏌ヨ繛鎺ャ€?", statusTone: "warn" };
-      render();
-      return;
-      const credential = null;
-      if (credential === null) return;
-      const value = String(credential || "").trim();
-      if (!value) return;
-      const patch = {
-        enabled: true,
-        mode: "real",
-      };
-      if (/^https?:\/\//i.test(value)) patch.endpoint = value;
-      else patch.apiKey = value;
-      busy = true;
-      render();
-      try {
-        const payload = await api(`/api/skills/${skillId}/config`, {
-          method: "PATCH",
-          body: JSON.stringify(patch),
-        });
-        updateFromPayload(payload);
-        activeTab = "integrations";
       } catch (error) {
         alert(error.message);
       } finally {

@@ -6893,23 +6893,23 @@ function buildSkillCapabilitiesForModel(data = {}) {
 function ownerSkillConfigLabel(value = "") {
   const text = String(value || "").toLowerCase();
   if (!text) return "";
-  if (text.includes("disabled")) return "閲嶆柊鍚敤杩欎釜鑳藉姏";
-  if (text.includes("google")) return "杩炴帴 Google Workspace 鎺堟潈";
-  if (text.includes("azure")) return "杩炴帴浼佷笟鏂囨。瑙ｆ瀽鏈嶅姟";
-  if (text.includes("firecrawl")) return "杩炴帴缃戦〉閲囬泦鏈嶅姟";
-  if (text.includes("cloudflare")) return "閰嶇疆鍏綉鍙戝竷璐﹀彿";
-  if (text.includes("courier")) return "杩炴帴閫氱煡娓犻亾";
-  if (text.includes("sentry")) return "杩炴帴閿欒鐩戞帶璐﹀彿";
-  if (text.includes("typefully")) return "杩炴帴绀惧獟鍙戝竷璐﹀彿";
-  if (text.includes("composio")) return "杩炴帴澶栭儴搴旂敤涓績";
-  if (text.includes("better_auth") || text.includes("auth")) return "閰嶇疆浼佷笟璐﹀彿鏉冮檺";
-  if (text.includes("playwright")) return "瀹夎椤甸潰楠屾敹杩愯鐜";
-  if (text.includes("remotion")) return "瀹夎瑙嗛鐢熸垚杩愯鐜";
-  if (text.includes("module:") || text.includes("one_of_module")) return "瀹夎鏈湴杩愯鑳藉姏";
-  if (text.includes("account")) return "濉啓璐﹀彿淇℃伅";
-  if (text.includes("endpoint")) return "濉啓鏈嶅姟鍦板潃";
-  if (text.includes("token") || text.includes("key") || text.includes("secret")) return "琛ュ厖鎺堟潈鍑瘉";
-  return "琛ュ厖杩炴帴閰嶇疆";
+  if (text.includes("disabled")) return "重新启用此能力";
+  if (text.includes("google")) return "连接 Google Workspace 授权";
+  if (text.includes("azure")) return "连接企业文档解析服务";
+  if (text.includes("firecrawl")) return "连接网页采集服务";
+  if (text.includes("cloudflare")) return "配置公网发布账号";
+  if (text.includes("courier")) return "连接通知渠道";
+  if (text.includes("sentry")) return "连接错误监控账号";
+  if (text.includes("typefully")) return "连接社媒发布账号";
+  if (text.includes("composio")) return "连接外部应用中心";
+  if (text.includes("better_auth") || text.includes("auth")) return "配置企业账号权限";
+  if (text.includes("playwright")) return "安装页面验收运行环境";
+  if (text.includes("remotion")) return "安装视频生成运行环境";
+  if (text.includes("module:") || text.includes("one_of_module")) return "安装本地运行能力";
+  if (text.includes("account")) return "填写账号信息";
+  if (text.includes("endpoint")) return "填写服务地址";
+  if (text.includes("token") || text.includes("key") || text.includes("secret")) return "补充授权凭证";
+  return "补充连接配置";
 }
 
 function compactSkillCapabilityForClient(item = {}) {
@@ -6967,33 +6967,34 @@ function compactSkillCapabilityForClient(item = {}) {
     installedSkill: Boolean(item.installedSkill),
     installedSkillAuditStatus: item.installedSkillAuditStatus || "",
     installedSkillAuditProductionReady: item.installedSkillAuditProductionReady,
-    ownerStatusLabel: !enabled ? "Disabled" : ready ? "Connected" : webSearchNeedsProvider ? "Search provider needed" : "Needs authorization",
+    ownerStatusLabel: !enabled ? "已停用" : ready ? "已连接" : webSearchNeedsProvider ? "需要搜索服务商" : "需要授权",
     ownerNextStep: ready
-      ? "CEO can call this capability directly."
+      ? "CEO 可以直接调用此能力。"
       : webSearchNeedsProvider
-        ? "Next step: connect Brave, Bing, Tavily, or Serper for real web search. Direct URL reading remains available."
-        : `Next step: ${ownerNextSteps.join(" / ") || "complete authorization"}`,
+        ? "下一步：连接 Brave、Bing、Tavily 或 Serper，以执行真实网页搜索；公开 URL 读取仍可使用。"
+        : `下一步：${ownerNextSteps.join(" / ") || "完成授权"}`,
     ownerVisibleSummary: skillOwnerSummaryForClient(item),
   };
 }
 
 function skillOwnerSummaryForClient(item = {}) {
   const summaries = {
-    composio_external_apps: "杩炴帴澶栭儴涓氬姟绯荤粺锛屽苟璁?CEO 璋冪敤瀹冧滑瀹屾垚鍔ㄤ綔銆?",
-    google_workspace: "鎺ュ叆閭欢銆佺綉鐩樸€佽〃鏍笺€佹棩鍘嗗拰鍦ㄧ嚎鏂囨。銆?",
-    document_office: "澶勭悊 PDF銆乄ord銆丒xcel銆丳PT銆佺鍚嶃€佹按鍗板拰鎬荤粨銆?",
-    azure_document_intelligence: "瑙ｆ瀽澶嶆潅鏂囨。銆佹壂鎻忎欢銆佽〃鏍煎拰寮曠敤鏉ユ簮銆?",
-    firecrawl_web_access: "閲囬泦缃戦〉鍐呭骞剁洃鎺у叕寮€椤甸潰鍙樺寲銆?",
+    composio_external_apps: "连接外部业务系统，并让 CEO 调用已授权动作。",
+    google_workspace: "接入邮件、网盘、表格、日历和在线文档。",
+    document_office: "处理 PDF、Word、Excel、PPT、签名、水印和总结。",
+    azure_document_intelligence: "解析复杂文档、扫描件、表格和引用来源。",
+    firecrawl_web_access: "采集网页内容并监控公开页面变化。",
     web_research: "通过合法搜索提供商检索公开网页，也可以读取你提供的公开 URL。",
-    webapp_testing: "鑷姩鎵撳紑椤甸潰锛屽畬鎴愬皬绋嬪簭鍜岀綉椤甸獙鏀躲€?",
-    cloudflare_runtime: "鐢熸垚鍏綉鍙戝竷鍜岄暱鏈熷畾鏃惰繍琛屾柟妗堛€?",
-    courier_notifications: "鎶婃姤鍛婇€氳繃閭欢銆佺煭淇℃垨鏈哄櫒浜哄彂缁欒礋璐ｄ汉銆?",
-    sentry_observability: "鍙戠幇绾夸笂閿欒锛屽苟鍥炴祦缁?QA 鍜屽鏈嶈窡杩涖€?",
-    remotion_video: "鐢熸垚浜у搧瀹ｄ紶鎴栦氦浠樿鏄庤棰戙€?",
-    typefully_social: "鐢熸垚绀惧獟鍐呭骞跺畨鎺掑彂甯冩椂闂淬€?",
-    better_auth_identity: "绠＄悊鑰佹澘璐﹀彿銆佷紒涓氱┖闂淬€佹潈闄愬拰浜屾楠岃瘉銆?",
+    webapp_testing: "自动打开页面，完成应用和网页的关键流程验收。",
+    cloudflare_runtime: "生成公网发布和长期定时运行方案。",
+    courier_notifications: "通过邮件、短信或群机器人把报告发送给负责人。",
+    sentry_observability: "发现线上错误，并回流给 QA 与客服跟进。",
+    remotion_video: "生成产品宣传或交付说明视频。",
+    typefully_social: "生成社媒内容并安排发布时间。",
+    better_auth_identity: "管理老板账号、企业空间、权限和二次验证。",
+    artifact_verification: "核验任务产物、执行记录和验收证据。",
   };
-  return summaries[item.id] || (item.capabilities || []).slice(0, 2).join(" / ") || "CEO 鍙皟鐢ㄧ殑浼佷笟鑳藉姏銆?";
+  return summaries[item.id] || (item.capabilities || []).slice(0, 2).join(" / ") || "CEO 可调用的企业能力。";
 }
 
 const CLIENT_HIDDEN_SYSTEM_SKILL_IDS = new Set([
