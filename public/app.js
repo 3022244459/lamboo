@@ -11116,7 +11116,7 @@ function renderCustomerServiceAdvancedConfig(channel, platform, status, statusTe
   const fields = customerServiceChannelFields(channel);
   const isWechat = String(platform || "").trim().toLowerCase() === "wechat";
   return `
-    <details class="cs-connect-advanced">
+    <details class="cs-connect-advanced" data-detail-id="customer-service-channel:${escapeHtml(platform)}:advanced">
       <summary>高级手动接入 <span>仅供技术人员使用</span></summary>
       <form class="cs-connect-advanced-form" data-cs-channel-form="${escapeHtml(platform)}">
         <div class="cs-channel-fields">

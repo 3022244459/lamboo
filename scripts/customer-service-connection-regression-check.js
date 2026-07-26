@@ -154,6 +154,12 @@ function accountWorkspace(accountControl, marker) {
 
 async function main() {
   const projectRoot = path.resolve(__dirname, "..");
+  const clientSource = fs.readFileSync(path.join(projectRoot, "public", "app.js"), "utf8");
+  assert.match(
+    clientSource,
+    /<details class="cs-connect-advanced" data-detail-id="customer-service-channel:\$\{escapeHtml\(platform\)\}:advanced">/,
+    "高级手动接入必须声明稳定 data-detail-id，才能在实时状态轮询重绘后保留展开状态",
+  );
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lamboo-cs-connection-"));
   const authSecret = `connection-${crypto.randomBytes(24).toString("hex")}`;
   const tokenA = `session-a-${crypto.randomBytes(24).toString("base64url")}`;
