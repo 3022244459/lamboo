@@ -1779,11 +1779,11 @@ function defaultCustomerServiceStores() {
       platform: "douyin",
       platformName: "抖音小店",
       name: "兰博旗舰店",
-      online: true,
-      aiOn: true,
-      aiMode: "auto",
-      conversations: 218,
-      status: "connected",
+      online: false,
+      aiOn: false,
+      aiMode: "off",
+      conversations: 0,
+      status: "needs_auth",
       updatedAt: ts,
     },
     {
@@ -1791,11 +1791,11 @@ function defaultCustomerServiceStores() {
       platform: "taobao",
       platformName: "淘宝店铺",
       name: "兰博数码",
-      online: true,
-      aiOn: true,
-      aiMode: "auto",
-      conversations: 156,
-      status: "connected",
+      online: false,
+      aiOn: false,
+      aiMode: "off",
+      conversations: 0,
+      status: "needs_auth",
       updatedAt: ts,
     },
     {
@@ -1803,11 +1803,11 @@ function defaultCustomerServiceStores() {
       platform: "jd",
       platformName: "京东店铺",
       name: "兰博官方店",
-      online: true,
-      aiOn: true,
-      aiMode: "auto",
-      conversations: 98,
-      status: "connected",
+      online: false,
+      aiOn: false,
+      aiMode: "off",
+      conversations: 0,
+      status: "needs_auth",
       updatedAt: ts,
     },
     {
@@ -1817,8 +1817,8 @@ function defaultCustomerServiceStores() {
       name: "Lamboo 企微客服",
       online: false,
       aiOn: false,
-      aiMode: "manual",
-      conversations: 72,
+      aiMode: "off",
+      conversations: 0,
       status: "needs_auth",
       updatedAt: ts,
     },
@@ -1827,11 +1827,11 @@ function defaultCustomerServiceStores() {
       platform: "pdd",
       platformName: "拼多多店铺",
       name: "兰博优选",
-      online: true,
-      aiOn: true,
-      aiMode: "auto",
-      conversations: 134,
-      status: "connected",
+      online: false,
+      aiOn: false,
+      aiMode: "off",
+      conversations: 0,
+      status: "needs_auth",
       updatedAt: ts,
     },
     {
@@ -1841,8 +1841,8 @@ function defaultCustomerServiceStores() {
       name: "兰博优品",
       online: false,
       aiOn: false,
-      aiMode: "manual",
-      conversations: 61,
+      aiMode: "off",
+      conversations: 0,
       status: "needs_auth",
       updatedAt: ts,
     },
@@ -2396,67 +2396,11 @@ function syncCustomerServiceKnowledgeFromDocs(data) {
 }
 
 function defaultCustomerServiceConversations(stores = defaultCustomerServiceStores()) {
-  const ts = now();
-  return stores.map((store, index) => ({
-    id: `cs_conv_${store.id}`,
-    storeId: store.id,
-    customerName: index === 0 ? "寮犲コ澹?" : "瀹㈡埛",
-    channel: store.platformName,
-    status: "open",
-    aiManaged: Boolean(store.aiOn),
-    sentiment: "neutral",
-    unread: index === 0 ? 4 : 0,
-    lastMessage: index === 0 ? "鏈変紭鎯犲埜鍙互鐢ㄥ悧锛?" : "",
-    createdAt: ts,
-    updatedAt: ts,
-  }));
+  return [];
 }
 
 function defaultCustomerServiceMessages(conversations = []) {
-  const primary = conversations[0] || { id: "cs_conv_douyin_orchid", storeId: "douyin_orchid" };
-  const ts = now();
-  return [
-    { id: "cs_msg_demo_001", conversationId: primary.id, storeId: primary.storeId, role: "customer", text: "鎴戠殑璁㈠崟浠€涔堟椂鍊欏彂璐у憖锛?", time: "10:21", createdAt: ts },
-    {
-      id: "cs_msg_demo_002",
-      conversationId: primary.id,
-      storeId: primary.storeId,
-      role: "agent",
-      text: "鎮ㄥソ锛佹偍鐨勮鍗曞凡浜庝粖澶?10:18 鎵撳寘瀹屾垚锛岄璁′粖鏃?18:00 鍓嶇敱鍦嗛€氬揩閫掑彂鍑猴紝杩愬崟鍙凤細YT9876543210987銆?",
-      time: "10:21",
-      createdAt: ts,
-    },
-    { id: "cs_msg_demo_003", conversationId: primary.id, storeId: primary.storeId, role: "customer", text: "杩欎釜鍟嗗搧鏈夌幇璐у悧锛?", time: "10:22", createdAt: ts },
-    {
-      id: "cs_msg_demo_004",
-      conversationId: primary.id,
-      storeId: primary.storeId,
-      role: "agent",
-      text: "杩欐鍟嗗搧鐩墠鏈夌幇璐э紝鎮ㄥ彲浠ユ斁蹇冧笅鍗曘€傛垜浠細灏藉揩涓烘偍瀹夋帓鍙戣揣銆?",
-      time: "10:22",
-      createdAt: ts,
-    },
-    { id: "cs_msg_demo_005", conversationId: primary.id, storeId: primary.storeId, role: "customer", text: "涓嶆兂瑕佷簡锛屽彲浠ラ€€璐у悧锛?", time: "10:23", createdAt: ts },
-    {
-      id: "cs_msg_demo_006",
-      conversationId: primary.id,
-      storeId: primary.storeId,
-      role: "agent",
-      text: "鍙互鐨勩€傛湰搴楁敮鎸?7 澶╂棤鐞嗙敱閫€璐э紝璇峰湪璁㈠崟绛炬敹鍚?7 澶╁唴鎻愪氦閫€璐х敵璇凤紝骞朵繚鎸佸晢鍝併€佸寘瑁呭拰閰嶄欢瀹屾暣銆?",
-      time: "10:23",
-      createdAt: ts,
-    },
-    { id: "cs_msg_demo_007", conversationId: primary.id, storeId: primary.storeId, role: "customer", text: "鏈変紭鎯犲埜鍙互鐢ㄥ悧锛?", time: "10:24", createdAt: ts },
-    {
-      id: "cs_msg_demo_008",
-      conversationId: primary.id,
-      storeId: primary.storeId,
-      role: "agent",
-      text: "鐩墠搴楅摵鏈夋弧 199 鍑?20銆佸叧娉ㄥ簵閾洪 5 鍏冨埜銆佷細鍛樻棩鍙屽€嶇Н鍒嗭紝鎮ㄤ笅鍗曟椂鍙互鐩存帴鍕鹃€夊彲鐢ㄦ椿鍔ㄣ€?",
-      time: "10:24",
-      createdAt: ts,
-    },
-  ];
+  return [];
 }
 
 const CUSTOMER_SERVICE_AI_MODES = new Set(["off", "draft", "auto", "auto_high_confidence"]);
@@ -2909,6 +2853,7 @@ function normalizeCustomerServiceState(customerService = {}) {
     storeCredentials: Array.isArray(customerService.storeCredentials) ? customerService.storeCredentials : [],
     customers: Array.isArray(customerService.customers) ? customerService.customers : [],
     messageEvents: Array.isArray(customerService.messageEvents) ? customerService.messageEvents.slice(0, 300) : [],
+    aiReplyDecisions: Array.isArray(customerService.aiReplyDecisions) ? customerService.aiReplyDecisions.slice(0, 200) : [],
     aiReplyDrafts: Array.isArray(customerService.aiReplyDrafts) ? customerService.aiReplyDrafts.slice(0, 200) : [],
     knowledgeArticles: Array.isArray(customerService.knowledgeArticles) ? customerService.knowledgeArticles : [],
     knowledgeChunks: Array.isArray(customerService.knowledgeChunks) ? customerService.knowledgeChunks : [],
@@ -2971,10 +2916,13 @@ function normalizeCustomerServiceState(customerService = {}) {
       websocketReady: true,
     },
     metrics: {
-      autoResolutionRate: 82.4,
-      knowledgeCoverage: 92,
-      accuracy: 95,
       ...(customerService.metrics || {}),
+      autoResolutionRate: normalizedTables.aiReplyDecisions.length
+        ? Math.round((normalizedTables.aiReplyDecisions.filter((item) => item.action === "auto_reply").length
+          / normalizedTables.aiReplyDecisions.length) * 1000) / 10
+        : 0,
+      autoResolutionSampleSize: normalizedTables.aiReplyDecisions.length,
+      source: "real_activity",
     },
   };
 }

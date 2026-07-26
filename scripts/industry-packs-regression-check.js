@@ -43,6 +43,7 @@ for (const pack of packs) {
 
 const siteHtml = fs.readFileSync(path.join(__dirname, "..", "public", "site.html"), "utf8");
 const appJs = fs.readFileSync(path.join(__dirname, "..", "public", "app.js"), "utf8");
+const serverJs = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
 for (const pack of packs) {
   assert(
     siteHtml.includes(pack.editionName),
@@ -81,6 +82,27 @@ assert(commerceBlueprint?.customerService, "commerce should expose a customer se
 assert(
   commerceBlueprint.customerService.stores.length >= 6,
   "commerce customer service blueprint should seed multi-platform stores",
+);
+assert(
+  commerceBlueprint.customerService.stores.every((store) => (
+    store.authStatus === "needs_config"
+      && store.online === false
+      && store.aiOn === false
+      && Number(store.conversations || 0) === 0
+  )),
+  "commerce blueprint stores must be honest setup templates, not fake connected stores or traffic",
+);
+assert(
+  appJs.includes("getCustomerServiceRealMetrics")
+    && appJs.includes("暂无真实会话")
+    && appJs.includes("暂无真实处理记录"),
+  "customer service KPI cards should render from real channel, conversation, and AI decision records",
+);
+assert(
+  !appJs.includes("<strong>82.4%</strong>")
+    && !appJs.includes("stores.reduce((sum, item) => sum + item.conversations, 0)")
+    && !serverJs.includes("autoResolutionRate: 82.4"),
+  "customer service KPI cards must not retain demo traffic or hard-coded resolution rates",
 );
 assert(
   commerceBlueprint.customerService.knowledgeCategories.length >= 6,

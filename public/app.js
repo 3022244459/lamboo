@@ -10450,33 +10450,36 @@ function renderWatchEmptyDashboard() {
 
 function getCustomerServiceStores() {
   const service = state?.customerService || {};
-  if (Array.isArray(service.stores) && service.stores.length) {
-    return service.stores.map((store) => normalizeCustomerServiceStoreForDisplay({
+  const withRuntimeTruth = (store = {}) => {
+    const channel = getCustomerServiceChannel(store.platform);
+    const online = isCustomerServiceChannelLive(channel);
+    const configuredMode = store.aiMode || (store.aiOn === false ? "off" : "auto");
+    const realConversationCount = (service.conversations || [])
+      .filter((conversation) => conversation.storeId === store.id && isRealCustomerServiceConversation(conversation))
+      .length;
+    return normalizeCustomerServiceStoreForDisplay({
       ...store,
-      online: store.online !== false,
-      aiMode: store.aiMode || (store.aiOn === false ? "off" : "auto"),
-      aiOn: store.aiOn !== false && (store.aiMode || "auto") !== "off",
-      conversations: Number(store.conversations || 0),
-    }));
+      online,
+      aiMode: online ? configuredMode : "off",
+      aiOn: online && configuredMode !== "off",
+      conversations: realConversationCount,
+    });
+  };
+  if (Array.isArray(service.stores) && service.stores.length) {
+    return service.stores.map(withRuntimeTruth);
   }
   const blueprintStores = getCommerceCustomerServiceBlueprint()?.stores;
   const baseStores = Array.isArray(blueprintStores) && blueprintStores.length
     ? blueprintStores
     : [
-        { id: "douyin_orchid", platform: "douyin", platformName: "抖音小店", name: "兰博旗舰店", online: true, aiOn: true, conversations: 218 },
-        { id: "taobao_lanbo", platform: "taobao", platformName: "淘宝店铺", name: "兰博数码", online: true, aiOn: true, conversations: 156 },
-        { id: "jd_official", platform: "jd", platformName: "京东店铺", name: "兰博官方店", online: true, aiOn: true, conversations: 98 },
-        { id: "wechat_life", platform: "wechat", platformName: "企业微信 / 微信客服", name: "Lamboo 企微客服", online: false, aiOn: false, conversations: 72 },
-        { id: "pdd_select", platform: "pdd", platformName: "拼多多店铺", name: "兰博优选", online: true, aiOn: true, conversations: 134 },
-        { id: "kuaishou_best", platform: "kuaishou", platformName: "快手小店", name: "兰博优品", online: false, aiOn: false, conversations: 61 },
+        { id: "douyin_orchid", platform: "douyin", platformName: "抖音小店", name: "兰博旗舰店", online: false, aiOn: false, aiMode: "off", conversations: 0 },
+        { id: "taobao_lanbo", platform: "taobao", platformName: "淘宝店铺", name: "兰博数码", online: false, aiOn: false, aiMode: "off", conversations: 0 },
+        { id: "jd_official", platform: "jd", platformName: "京东店铺", name: "兰博官方店", online: false, aiOn: false, aiMode: "off", conversations: 0 },
+        { id: "wechat_life", platform: "wechat", platformName: "企业微信 / 微信客服", name: "Lamboo 企微客服", online: false, aiOn: false, aiMode: "off", conversations: 0 },
+        { id: "pdd_select", platform: "pdd", platformName: "拼多多店铺", name: "兰博优选", online: false, aiOn: false, aiMode: "off", conversations: 0 },
+        { id: "kuaishou_best", platform: "kuaishou", platformName: "快手小店", name: "兰博优品", online: false, aiOn: false, aiMode: "off", conversations: 0 },
       ];
-  return baseStores.map((store) => normalizeCustomerServiceStoreForDisplay({
-    ...store,
-    online: store.online !== false,
-    aiMode: store.aiMode || (store.aiOn ? "auto" : "off"),
-    aiOn: Object.prototype.hasOwnProperty.call(customerStoreAiOverrides, store.id) ? Boolean(customerStoreAiOverrides[store.id]) : store.aiOn,
-    conversations: Number(store.conversations || 0),
-  }));
+  return baseStores.map(withRuntimeTruth);
 }
 
 function normalizeCustomerServiceStoreForDisplay(store = {}) {
@@ -10486,6 +10489,51 @@ function normalizeCustomerServiceStoreForDisplay(store = {}) {
     ...store,
     name: name || "未命名店铺",
     platformName: customerServicePlatformLabel(platform),
+  };
+}
+
+function isCustomerServiceChannelLive(channel = null) {
+  if (String(channel?.status || "") !== "connected") return false;
+  return Boolean(
+    channel?.platformVerifiedAt
+      || channel?.callbackVerifiedAt
+      || channel?.lastHandshakeAt
+      || channel?.lastInboundMessageAt
+      || channel?.platformHandshakeStatus === "verified",
+  );
+}
+
+function customerServiceActivityDateKey(value = Date.now()) {
+  const parsed = new Date(value || Date.now());
+  if (Number.isNaN(parsed.getTime())) return "";
+  return parsed.toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
+}
+
+function getCustomerServiceRealMetrics(stores = []) {
+  const service = state?.customerService || {};
+  const realConversations = (Array.isArray(service.conversations) ? service.conversations : [])
+    .filter(isRealCustomerServiceConversation);
+  const realConversationIds = new Set(realConversations.map((conversation) => String(conversation.id || "")));
+  const todayKey = customerServiceActivityDateKey();
+  const todayConversations = realConversations.filter((conversation) => (
+    customerServiceActivityDateKey(conversation.updatedAt || conversation.createdAt) === todayKey
+  ));
+  const todayDecisions = (Array.isArray(service.aiReplyDecisions) ? service.aiReplyDecisions : [])
+    .filter((decision) => (
+      realConversationIds.has(String(decision.conversationId || ""))
+        && customerServiceActivityDateKey(decision.createdAt || decision.updatedAt) === todayKey
+    ));
+  const automaticDecisions = todayDecisions.filter((decision) => decision.action === "auto_reply");
+  const onlineCount = stores.filter((store) => store.online === true).length;
+  const aiCount = stores.filter((store) => store.online === true && store.aiOn === true).length;
+  return {
+    onlineCount,
+    aiCount,
+    todayConversationCount: todayConversations.length,
+    autoResolutionRate: todayDecisions.length
+      ? Math.round((automaticDecisions.length / todayDecisions.length) * 1000) / 10
+      : 0,
+    autoResolutionSampleSize: todayDecisions.length,
   };
 }
 
@@ -11531,9 +11579,14 @@ function renderCustomerService() {
   const riskLabel = customerServiceRiskLabel(conversationSignals);
   const effectiveAiModeText = conversationSignals.isEscalated ? "人工跟进中" : selectedAiModeText;
   const knowledgeCards = getCustomerKnowledgeCards();
-  const onlineCount = stores.filter((item) => item.online).length;
-  const aiCount = stores.filter((item) => item.aiOn).length;
-  const todayConversations = stores.reduce((sum, item) => sum + item.conversations, 0);
+  const customerServiceMetrics = getCustomerServiceRealMetrics(stores);
+  const {
+    onlineCount,
+    aiCount,
+    todayConversationCount,
+    autoResolutionRate,
+    autoResolutionSampleSize,
+  } = customerServiceMetrics;
   const realtimeLabel = {
     connected: "实时已连接",
     connecting: "实时连接中",
@@ -11582,10 +11635,10 @@ function renderCustomerService() {
           </div>
         </div>
         <div class="cs-stats">
-          <article><span>${renderCustomerKnowledgeIcon("product")}</span><small>在线店铺</small><strong>${onlineCount}</strong><em>较昨日 +2</em></article>
-          <article><span>${renderCustomerKnowledgeIcon("service")}</span><small>AI 托管中</small><strong>${aiCount}</strong><em>托管率 ${Math.round((aiCount / stores.length) * 100)}%</em></article>
-          <article><span>${renderCustomerKnowledgeIcon("order")}</span><small>今日会话</small><strong>${todayConversations.toLocaleString("zh-CN")}</strong><em>较昨日 +18.6%</em></article>
-          <article><span>${renderCustomerKnowledgeIcon("refund")}</span><small>自动解决率</small><strong>82.4%</strong><em>Shopify 级后台</em></article>
+          <article><span>${renderCustomerKnowledgeIcon("product")}</span><small>在线店铺</small><strong>${onlineCount}</strong><em>${onlineCount ? "基于官方渠道连接状态" : "暂无已接通店铺"}</em></article>
+          <article><span>${renderCustomerKnowledgeIcon("service")}</span><small>AI 托管中</small><strong>${aiCount}</strong><em>${onlineCount ? `${aiCount}/${onlineCount} 个已连接店铺` : "连接店铺后可开启"}</em></article>
+          <article><span>${renderCustomerKnowledgeIcon("order")}</span><small>今日会话</small><strong>${todayConversationCount.toLocaleString("zh-CN")}</strong><em>${todayConversationCount ? "由真实客户消息统计" : "暂无真实会话"}</em></article>
+          <article><span>${renderCustomerKnowledgeIcon("refund")}</span><small>自动解决率</small><strong>${autoResolutionRate}%</strong><em>${autoResolutionSampleSize ? `基于 ${autoResolutionSampleSize} 次真实 AI 决策` : "暂无真实处理记录"}</em></article>
         </div>
       </header>
 

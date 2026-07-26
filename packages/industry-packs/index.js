@@ -68,12 +68,12 @@ const INDUSTRY_PACKS = [
           { id: "auto_high_confidence", label: "高置信自动", description: "只在知识库、订单和物流信息都明确时自动回复。" },
         ],
         stores: [
-          { id: "commerce_douyin_flagship", platform: "douyin", platformName: "抖音小店", name: "兰博旗舰店", online: true, aiOn: true, aiMode: "auto", conversations: 218, authStatus: "needs_config" },
-          { id: "commerce_taobao_data", platform: "taobao", platformName: "淘宝店铺", name: "兰博数码", online: true, aiOn: true, aiMode: "auto", conversations: 156, authStatus: "needs_config" },
-          { id: "commerce_jd_official", platform: "jd", platformName: "京东店铺", name: "兰博官方店", online: true, aiOn: true, aiMode: "auto", conversations: 98, authStatus: "needs_config" },
-          { id: "commerce_wechat_life", platform: "wechat", platformName: "微信小店", name: "Lamboo 生活馆", online: false, aiOn: false, aiMode: "draft", conversations: 72, authStatus: "needs_config" },
-          { id: "commerce_pdd_select", platform: "pdd", platformName: "拼多多店铺", name: "兰博优选", online: true, aiOn: true, aiMode: "auto_high_confidence", conversations: 134, authStatus: "needs_config" },
-          { id: "commerce_kuaishou_best", platform: "kuaishou", platformName: "快手小店", name: "兰博优品", online: false, aiOn: false, aiMode: "draft", conversations: 61, authStatus: "needs_config" },
+          { id: "commerce_douyin_flagship", platform: "douyin", platformName: "抖音小店", name: "兰博旗舰店", online: false, aiOn: false, aiMode: "off", conversations: 0, authStatus: "needs_config" },
+          { id: "commerce_taobao_data", platform: "taobao", platformName: "淘宝店铺", name: "兰博数码", online: false, aiOn: false, aiMode: "off", conversations: 0, authStatus: "needs_config" },
+          { id: "commerce_jd_official", platform: "jd", platformName: "京东店铺", name: "兰博官方店", online: false, aiOn: false, aiMode: "off", conversations: 0, authStatus: "needs_config" },
+          { id: "commerce_wechat_life", platform: "wechat", platformName: "微信小店", name: "Lamboo 生活馆", online: false, aiOn: false, aiMode: "off", conversations: 0, authStatus: "needs_config" },
+          { id: "commerce_pdd_select", platform: "pdd", platformName: "拼多多店铺", name: "兰博优选", online: false, aiOn: false, aiMode: "off", conversations: 0, authStatus: "needs_config" },
+          { id: "commerce_kuaishou_best", platform: "kuaishou", platformName: "快手小店", name: "兰博优品", online: false, aiOn: false, aiMode: "off", conversations: 0, authStatus: "needs_config" },
         ],
         knowledgeCategories: [
           { id: "orders", icon: "order", title: "下单咨询", count: 2, detail: "价格、库存、规格、下单路径、支付状态和发票说明。" },
