@@ -57,7 +57,7 @@
     "userAgent": "AlibabaCloud-Agent-Skills",
     "forbiddenActions": ["delete_knowledge_base", "remove_document", "delete_memory_store"]
   },
-  "safetyBoundary": "Read-only competition adapter. Delete, remove, upload and mutation actions are rejected before any provider call.",
+  "safetyBoundary": "Read-only provider adapter. Delete, remove, upload and mutation actions are rejected before any provider call.",
   "smokeTest": {
     "mode": "mock",
     "action": "list_knowledge_bases",

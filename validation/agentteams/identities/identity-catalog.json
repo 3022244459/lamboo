@@ -1,0 +1,771 @@
+{
+  "version": "lamboo-agent-identity-catalog.v1",
+  "organizationId": "lamboo_default_company",
+  "organizationVersion": "organization.v3",
+  "status": "ready",
+  "agents": [
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_ceo",
+      "roleId": "ceo",
+      "displayName": "Eon",
+      "title": "CEO",
+      "departmentId": "executive",
+      "mode": "manager",
+      "status": "online",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "ceo",
+      "capabilities": [
+        "mission_planning",
+        "organization_orchestration",
+        "executive_decision"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "mission:plan",
+        "mission:assign",
+        "organization:read"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "planning"
+      ],
+      "concurrencyLimit": 2,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_chief_of_staff",
+      "roleId": "chief_of_staff",
+      "displayName": "Nova",
+      "title": "总裁助理",
+      "departmentId": "executive",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "chief_of_staff",
+      "capabilities": [
+        "mission_coordination",
+        "handoff_management",
+        "executive_summary"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "mission:plan",
+        "mission:assign",
+        "organization:read"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "planning"
+      ],
+      "concurrencyLimit": 1,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_research_analyst",
+      "roleId": "research_analyst",
+      "displayName": "Atlas",
+      "title": "研究分析师",
+      "departmentId": "planning",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "research_analyst",
+      "capabilities": [
+        "web_research",
+        "source_analysis",
+        "evidence_synthesis"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "research:read",
+        "artifact:write",
+        "analytics:read"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "research"
+      ],
+      "concurrencyLimit": 1,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_business_analyst",
+      "roleId": "business_analyst",
+      "displayName": "Sage",
+      "title": "商业分析师",
+      "departmentId": "planning",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "business_analyst",
+      "capabilities": [
+        "business_analysis",
+        "requirements_analysis",
+        "kpi_design"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "research:read",
+        "artifact:write",
+        "analytics:read"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "research"
+      ],
+      "concurrencyLimit": 1,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_product_planner",
+      "roleId": "product_planner",
+      "displayName": "Mira",
+      "title": "产品策划",
+      "departmentId": "planning",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "product_planner",
+      "capabilities": [
+        "product_planning",
+        "requirements_analysis",
+        "workflow_design"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "research:read",
+        "artifact:write",
+        "analytics:read"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "research"
+      ],
+      "concurrencyLimit": 2,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_ux_designer",
+      "roleId": "ux_designer",
+      "displayName": "Iris",
+      "title": "UX 设计师",
+      "departmentId": "design",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "ux_designer",
+      "capabilities": [
+        "user_experience",
+        "interaction_design",
+        "wireframe"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "artifact:write",
+        "asset:generate"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "visual_planning"
+      ],
+      "concurrencyLimit": 2,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_visual_designer",
+      "roleId": "visual_designer",
+      "displayName": "Luna",
+      "title": "视觉设计师",
+      "departmentId": "design",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "visual_designer",
+      "capabilities": [
+        "visual_design",
+        "graphic_design",
+        "design_system"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "artifact:write",
+        "asset:generate"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "visual_planning"
+      ],
+      "concurrencyLimit": 1,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_motion_designer",
+      "roleId": "motion_designer",
+      "displayName": "Kite",
+      "title": "动效设计师",
+      "departmentId": "design",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "motion_designer",
+      "capabilities": [
+        "motion_design",
+        "animation_design",
+        "visual_design"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "artifact:write",
+        "asset:generate"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "visual_planning"
+      ],
+      "concurrencyLimit": 1,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_solution_architect",
+      "roleId": "solution_architect",
+      "displayName": "Linus",
+      "title": "解决方案架构师",
+      "departmentId": "engineering",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "solution_architect",
+      "capabilities": [
+        "solution_architecture",
+        "system_design",
+        "technical_planning"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "artifact:write",
+        "code:write",
+        "integration:execute"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "code_generation"
+      ],
+      "concurrencyLimit": 2,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_frontend_engineer",
+      "roleId": "frontend_engineer",
+      "displayName": "Ada",
+      "title": "前端工程师",
+      "departmentId": "engineering",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "frontend_engineer",
+      "capabilities": [
+        "frontend_development",
+        "web_app",
+        "interaction_implementation"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "artifact:write",
+        "code:write",
+        "integration:execute"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "code_generation"
+      ],
+      "concurrencyLimit": 1,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_backend_engineer",
+      "roleId": "backend_engineer",
+      "displayName": "Ken",
+      "title": "后端工程师",
+      "departmentId": "engineering",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "backend_engineer",
+      "capabilities": [
+        "backend_development",
+        "api_development",
+        "database_design"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "artifact:write",
+        "code:write",
+        "integration:execute"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "code_generation"
+      ],
+      "concurrencyLimit": 1,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_integration_engineer",
+      "roleId": "integration_engineer",
+      "displayName": "River",
+      "title": "数据与集成工程师",
+      "departmentId": "engineering",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "integration_engineer",
+      "capabilities": [
+        "data_processing",
+        "system_integration",
+        "connector_development"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "artifact:write",
+        "code:write",
+        "integration:execute"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "code_generation"
+      ],
+      "concurrencyLimit": 1,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_quality_engineer",
+      "roleId": "quality_engineer",
+      "displayName": "Turing",
+      "title": "质量工程师",
+      "departmentId": "quality",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "quality_engineer",
+      "capabilities": [
+        "acceptance_testing",
+        "regression_testing",
+        "artifact_validation"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "audit:write",
+        "release:gate"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "artifact_review",
+        "evidence_validation"
+      ],
+      "concurrencyLimit": 2,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_security_reviewer",
+      "roleId": "security_reviewer",
+      "displayName": "Shield",
+      "title": "安全审查员",
+      "departmentId": "quality",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "security_reviewer",
+      "capabilities": [
+        "security_review",
+        "permission_review",
+        "privacy_review"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "audit:write",
+        "release:gate"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "artifact_review",
+        "evidence_validation"
+      ],
+      "concurrencyLimit": 1,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_release_manager",
+      "roleId": "release_manager",
+      "displayName": "Gate",
+      "title": "发布验收经理",
+      "departmentId": "quality",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "release_manager",
+      "capabilities": [
+        "release_gate",
+        "deployment_verification",
+        "delivery_acceptance"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "audit:write",
+        "release:gate"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "artifact_review",
+        "evidence_validation"
+      ],
+      "concurrencyLimit": 1,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_content_operator",
+      "roleId": "content_operator",
+      "displayName": "Echo",
+      "title": "内容运营",
+      "departmentId": "operations",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "content_operator",
+      "capabilities": [
+        "content_operations",
+        "campaign_operations",
+        "social_delivery"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "analytics:read",
+        "campaign:write",
+        "notification:send"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "communication",
+        "delivery_management"
+      ],
+      "concurrencyLimit": 1,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_growth_operator",
+      "roleId": "growth_operator",
+      "displayName": "Pulse",
+      "title": "增长运营",
+      "departmentId": "operations",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "growth_operator",
+      "capabilities": [
+        "growth_operations",
+        "funnel_analysis",
+        "business_watch"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "analytics:read",
+        "campaign:write",
+        "notification:send"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "communication",
+        "delivery_management"
+      ],
+      "concurrencyLimit": 1,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_customer_success_manager",
+      "roleId": "customer_success_manager",
+      "displayName": "Craft",
+      "title": "客户成功经理",
+      "departmentId": "customer_success",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "customer_success_manager",
+      "capabilities": [
+        "customer_success",
+        "feedback_loop",
+        "customer_service"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "customer:read",
+        "customer:write",
+        "notification:send"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "communication",
+        "delivery_management"
+      ],
+      "concurrencyLimit": 2,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    },
+    {
+      "version": "lamboo-agent-identity.v1",
+      "id": "employee_delivery_manager",
+      "roleId": "delivery_manager",
+      "displayName": "Harbor",
+      "title": "交付经理",
+      "departmentId": "customer_success",
+      "mode": "worker",
+      "status": "idle",
+      "executionProtocol": "universal-agent.v1",
+      "specialization": "delivery_manager",
+      "capabilities": [
+        "delivery_management",
+        "notification_delivery",
+        "recipient_follow_up"
+      ],
+      "accessScopes": [
+        "workspace:read",
+        "artifact:read",
+        "customer:read",
+        "customer:write",
+        "notification:send"
+      ],
+      "modelCapabilities": [
+        "text_generation",
+        "reasoning",
+        "structured_output",
+        "tool_use",
+        "tool_selection",
+        "analysis",
+        "communication",
+        "delivery_management"
+      ],
+      "concurrencyLimit": 1,
+      "tracePolicy": {
+        "required": true,
+        "inputRecording": "references_only",
+        "outputEvidenceRequired": true,
+        "decisionRecordingRequired": true
+      }
+    }
+  ],
+  "issues": [],
+  "validationDisclosure": {
+    "fullIdentityPoolSize": 19,
+    "staffingPolicy": "mission_plan_capability_matching",
+    "minimumSelectedAgents": 3,
+    "fixedTeam": false
+  }
+}

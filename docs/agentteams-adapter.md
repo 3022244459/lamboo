@@ -2,7 +2,7 @@
 
 ## 1. 定位
 
-AgentTeams Adapter 是 Lamboo 正常产品链路中的协同执行边界，不是比赛专用分支，也不会把现有岗位缩减成固定的 6 人团队。
+AgentTeams Adapter 是 Lamboo 产品链路中的协同执行边界。它把当前 MissionPlan 动态选出的岗位映射到外部团队运行时，同时保留 Lamboo 的任务、权限和验收真相。
 
 ```text
 老板自然语言需求
@@ -15,7 +15,7 @@ AgentTeams Adapter 是 Lamboo 正常产品链路中的协同执行边界，不�
   -> QA 验收、返工、审批、交付与审计
 ```
 
-Lamboo 仍保留完整的 19 个 Agent Identity 岗位池。每次 Mission 只激活完成本次任务所需的岗位；激活 3 个、6 个或更多 Agent 取决于 MissionPlan，而不是比赛配置或业务关键词。
+Lamboo 保留完整的 19 个 Agent Identity 岗位池。每次 Mission 只激活完成当前目标所需的岗位，参与人数由 MissionPlan 的能力、依赖、权限、预算和并发约束共同决定。
 
 ## 2. 核心原则
 
@@ -146,7 +146,7 @@ node scripts\run-agentteams-mission-live.js --mission-id <mission-id> --sync-onl
 
 ## 8. 已验证的真实链路
 
-比赛规则 PDF Mission 已真实完成以下闭环：
+文档分析 Mission 已完成以下端到端验证：
 
 - 从 19 岗位池动态激活 CEO、研究分析、质量工程 3 个 Agent；
 - 创建真实 HiClaw Team 和两个有依赖关系的工作包；

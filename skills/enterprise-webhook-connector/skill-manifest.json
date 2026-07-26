@@ -57,9 +57,9 @@
   "safetyBoundary": "One non-destructive notification only. The connector rejects HTTP, localhost, private-network and .local targets, excludes secrets from evidence, and never retries without the same idempotency key.",
   "smokeTest": {
     "mode": "mock",
-    "eventType": "lamboo.competition.connector_test",
+    "eventType": "lamboo.validation.connector_test",
     "subject": "Lamboo connector verification",
     "summary": "Synthetic non-customer test notification",
-    "idempotencyKey": "competition-connector-smoke-v1"
+    "idempotencyKey": "validation-connector-smoke-v1"
   }
 }

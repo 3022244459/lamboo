@@ -96,7 +96,7 @@ assert.deepStrictEqual(
     "quality_engineer",
     "delivery_manager",
   ],
-  "existing staffing results must map directly to AgentTeams without a competition-only role layer",
+  "existing staffing results must map directly to AgentTeams without a special-purpose role layer",
 );
 assert.deepStrictEqual(complaintBundle.executionSummary.approvalBlockedTaskIds, ["execute_resolution"]);
 assert.strictEqual(complaintBundle.tasks.find((entry) => entry.id === "execute_resolution").approval.state, "pending");

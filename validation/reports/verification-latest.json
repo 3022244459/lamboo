@@ -1,0 +1,102 @@
+{
+  "schemaVersion": "validation-verification.v1",
+  "generatedAt": "2026-07-26T16:40:17.778Z",
+  "status": "passed",
+  "checks": [
+    {
+      "id": "all_replay_cases",
+      "passed": true,
+      "blocking": true,
+      "evidence": {
+        "runs": [
+          {
+            "caseId": "complaint-success",
+            "status": "passed",
+            "passed": true,
+            "directory": "validation/runs/complaint-success/complaint-success-20260726164009-74cd4a",
+            "missionId": "mission_complaint_success_20260726164009_74cd4a",
+            "traceId": "trace_mission_complaint_success_20260726164009_74cd4a",
+            "actualOutcome": "completed",
+            "issues": []
+          },
+          {
+            "caseId": "complaint-rework",
+            "status": "passed",
+            "passed": true,
+            "directory": "validation/runs/complaint-rework/complaint-rework-20260726164009-c3b87c",
+            "missionId": "mission_complaint_rework_20260726164009_c3b87c",
+            "traceId": "trace_mission_complaint_rework_20260726164009_c3b87c",
+            "actualOutcome": "completed_after_rework",
+            "issues": []
+          },
+          {
+            "caseId": "complaint-approval-blocked",
+            "status": "passed",
+            "passed": true,
+            "directory": "validation/runs/complaint-approval-blocked/complaint-approval-blocked-20260726164009-3aea69",
+            "missionId": "mission_complaint_approval_blocked_20260726164009_3aea69",
+            "traceId": "trace_mission_complaint_approval_blocked_20260726164009_3aea69",
+            "actualOutcome": "approval_required",
+            "issues": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "live_agentteams",
+      "passed": true,
+      "blocking": true,
+      "evidence": {
+        "passed": true,
+        "status": "passed",
+        "file": "validation/evidence/agentteams-live.json",
+        "code": ""
+      }
+    },
+    {
+      "id": "three_real_alibaba_cloud_skills",
+      "passed": true,
+      "blocking": true,
+      "evidence": {
+        "passed": true,
+        "status": "passed",
+        "file": "validation/evidence/alibaba-cloud-skills.json",
+        "code": ""
+      }
+    },
+    {
+      "id": "real_enterprise_connector",
+      "passed": true,
+      "blocking": true,
+      "evidence": {
+        "passed": true,
+        "status": "passed",
+        "file": "validation/evidence/enterprise-connector.json",
+        "code": ""
+      }
+    },
+    {
+      "id": "business_value_quantified",
+      "passed": true,
+      "blocking": true,
+      "evidence": {
+        "passed": true,
+        "status": "passed",
+        "file": "validation/evidence/business-value.json",
+        "code": ""
+      }
+    },
+    {
+      "id": "secret_scan_passed",
+      "passed": true,
+      "blocking": true,
+      "evidence": {
+        "passed": true,
+        "status": "passed",
+        "file": "validation/reports/secret-scan-latest.json"
+      }
+    }
+  ],
+  "blockingFailureIds": [],
+  "secretMaterialIncluded": false
+}

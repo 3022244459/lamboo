@@ -58,4 +58,4 @@ data/complaint-closure-regression-output/
 data/local-secret-vault.json
 data/workflow-data*.json
 vendor/
-competition/runs/
+validation/runs/

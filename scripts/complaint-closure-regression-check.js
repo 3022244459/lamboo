@@ -127,7 +127,7 @@ async function runCompleteScenario(scenario, { approve = false, financialAuthori
       scenario.data,
       scenario.mission.id,
       "governed_action",
-      { action: "approve", decidedBy: "competition_demo_owner", note: "Approve case handling, subject to financial authorization." },
+      { action: "approve", decidedBy: "validation_owner", note: "Approve case handling, subject to financial authorization." },
     );
     assert.equal(decision.approvalRecord.decision, "approved");
     assert.equal(actionTask.approval.state, "approved");

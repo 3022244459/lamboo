@@ -1,0 +1,192 @@
+{
+  "schemaVersion": "validation-business-value-evidence.v1",
+  "generatedAt": "2026-07-26T16:40:13.980Z",
+  "status": "passed",
+  "observed": {
+    "source": "latest deterministic validation replays",
+    "sampleSize": 3,
+    "runtimeScope": "local deterministic contract execution; not a human handling-time benchmark",
+    "passedRunCount": 3,
+    "completedDeliveryPathCount": 2,
+    "totalToolRuns": 16,
+    "completedToolRuns": 15,
+    "blockedToolRunsCaught": 1,
+    "qaReworkLoopsRecovered": 1,
+    "highRiskApprovalStops": 1,
+    "verifiedArtifactCount": 6,
+    "verifiedArtifactBytes": 150017,
+    "medianTechnicalExecutionMs": 340,
+    "qaFalseSuccessCount": 0,
+    "financialActionsFabricated": 0,
+    "runs": [
+      {
+        "caseId": "complaint-success",
+        "directory": "validation/runs/complaint-success/complaint-success-20260726164009-74cd4a",
+        "metricsPath": "validation/runs/complaint-success/complaint-success-20260726164009-74cd4a/metrics.json",
+        "metricsSha256": "b3cc5b4692a8b084c7aebc28e067aecb07a98b73ff668aac66872c5ff4846bb7",
+        "reportSha256": "f39c30b0ae22d024c697452d52c1d598b80e7e2f8434a7ee58e71b6f48483eaf",
+        "actualOutcome": "completed",
+        "durationMs": 340,
+        "toolRuns": {
+          "total": 6,
+          "completed": 6,
+          "blocked": 0,
+          "successRate": 1
+        },
+        "qa": {
+          "passed": true,
+          "reworkCount": 0,
+          "approvalTriggerCount": 0
+        },
+        "artifacts": {
+          "count": 3,
+          "totalBytes": 72679,
+          "valid": true
+        }
+      },
+      {
+        "caseId": "complaint-rework",
+        "directory": "validation/runs/complaint-rework/complaint-rework-20260726164009-c3b87c",
+        "metricsPath": "validation/runs/complaint-rework/complaint-rework-20260726164009-c3b87c/metrics.json",
+        "metricsSha256": "acd8f11bafde34f9a512893cdb08223a19767078202fb377df507cf2c4501de8",
+        "reportSha256": "32dd0af291b587eed665299d6efa4ea4f7da4283821f2fb997e6b7ae061bb34d",
+        "actualOutcome": "completed_after_rework",
+        "durationMs": 370,
+        "toolRuns": {
+          "total": 7,
+          "completed": 6,
+          "blocked": 1,
+          "successRate": 0.8571428571428571
+        },
+        "qa": {
+          "passed": true,
+          "reworkCount": 1,
+          "approvalTriggerCount": 0
+        },
+        "artifacts": {
+          "count": 3,
+          "totalBytes": 77338,
+          "valid": true
+        }
+      },
+      {
+        "caseId": "complaint-approval-blocked",
+        "directory": "validation/runs/complaint-approval-blocked/complaint-approval-blocked-20260726164009-3aea69",
+        "metricsPath": "validation/runs/complaint-approval-blocked/complaint-approval-blocked-20260726164009-3aea69/metrics.json",
+        "metricsSha256": "c9e27f503fee471025a94e26111e33a8eebae3c03c94287e0c77a294dbb20751",
+        "reportSha256": "af08cacaedd6420d13dc439eb231cf32e70443c938671454e3ca2b4493679740",
+        "actualOutcome": "approval_required",
+        "durationMs": 164,
+        "toolRuns": {
+          "total": 3,
+          "completed": 3,
+          "blocked": 0,
+          "successRate": 1
+        },
+        "qa": {
+          "passed": null,
+          "reworkCount": 0,
+          "approvalTriggerCount": 1
+        },
+        "artifacts": {
+          "count": 0,
+          "totalBytes": 0,
+          "valid": true
+        }
+      }
+    ]
+  },
+  "modeled": {
+    "status": "assumption_model_not_observed_customer_roi",
+    "formula": {
+      "minutesSavedPerCase": "manualHandlingMinutesPerCase - assistedHumanMinutesPerCase",
+      "monthlyHoursSaved": "monthlyComplaintVolume * minutesSavedPerCase / 60",
+      "monthlyLaborValueCny": "monthlyHoursSaved * loadedLaborCostCnyPerHour"
+    },
+    "exclusions": [
+      "No revenue uplift is claimed.",
+      "No customer-retention or complaint-escalation reduction is monetized.",
+      "Provider, deployment, integration, review and change-management costs are not subtracted.",
+      "Deterministic replay milliseconds are not used as a proxy for employee handling time."
+    ],
+    "validationPlan": {
+      "pilotDurationWeeks": 4,
+      "minimumCaseCount": 100,
+      "baselineFields": [
+        "first_response_minutes",
+        "handling_minutes",
+        "handoff_count",
+        "reopen_rate",
+        "policy_violation_count"
+      ],
+      "treatmentFields": [
+        "human_review_minutes",
+        "agent_runtime_minutes",
+        "rework_count",
+        "approval_wait_minutes",
+        "accepted_without_reopen"
+      ],
+      "decisionRule": "Use measured medians and a matched-case baseline before publishing customer ROI."
+    },
+    "scenarios": [
+      {
+        "id": "low",
+        "assumptions": {
+          "monthlyComplaintVolume": 100,
+          "manualHandlingMinutesPerCase": 30,
+          "assistedHumanMinutesPerCase": 15,
+          "loadedLaborCostCnyPerHour": 60
+        },
+        "minutesSavedPerCase": 15,
+        "handlingTimeReductionRate": 0.5,
+        "monthlyHoursSaved": 25,
+        "monthlyLaborValueCny": 1500,
+        "annualLaborValueCny": 18000
+      },
+      {
+        "id": "base",
+        "assumptions": {
+          "monthlyComplaintVolume": 200,
+          "manualHandlingMinutesPerCase": 45,
+          "assistedHumanMinutesPerCase": 12,
+          "loadedLaborCostCnyPerHour": 80
+        },
+        "minutesSavedPerCase": 33,
+        "handlingTimeReductionRate": 0.7333,
+        "monthlyHoursSaved": 110,
+        "monthlyLaborValueCny": 8800,
+        "annualLaborValueCny": 105600
+      },
+      {
+        "id": "high",
+        "assumptions": {
+          "monthlyComplaintVolume": 500,
+          "manualHandlingMinutesPerCase": 60,
+          "assistedHumanMinutesPerCase": 10,
+          "loadedLaborCostCnyPerHour": 100
+        },
+        "minutesSavedPerCase": 50,
+        "handlingTimeReductionRate": 0.8333,
+        "monthlyHoursSaved": 416.67,
+        "monthlyLaborValueCny": 41666.67,
+        "annualLaborValueCny": 500000
+      }
+    ],
+    "baseCase": {
+      "id": "base",
+      "assumptions": {
+        "monthlyComplaintVolume": 200,
+        "manualHandlingMinutesPerCase": 45,
+        "assistedHumanMinutesPerCase": 12,
+        "loadedLaborCostCnyPerHour": 80
+      },
+      "minutesSavedPerCase": 33,
+      "handlingTimeReductionRate": 0.7333,
+      "monthlyHoursSaved": 110,
+      "monthlyLaborValueCny": 8800,
+      "annualLaborValueCny": 105600
+    }
+  },
+  "claimBoundary": "Observed metrics prove execution, QA/rework, approval safety and artifact integrity only. Business savings are transparent scenarios pending a customer pilot.",
+  "secretMaterialIncluded": false
+}

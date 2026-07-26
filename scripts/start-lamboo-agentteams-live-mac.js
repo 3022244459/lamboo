@@ -57,7 +57,7 @@ async function main() {
   }
 
   const loaded = loadAgentTeamsRuntimeEnvironment({ override: true });
-  if (!loaded.runtimeEnv.loaded) throw Object.assign(new Error("Run npm run competition:hiclaw:configure first"), { code: "AGENTTEAMS_RUNTIME_ENV_MISSING" });
+  if (!loaded.runtimeEnv.loaded) throw Object.assign(new Error("Run npm run validation:hiclaw:configure first"), { code: "AGENTTEAMS_RUNTIME_ENV_MISSING" });
   const port = Math.max(1, Number(process.env.PORT || 4179));
   const baseUrl = `http://127.0.0.1:${port}`;
   const trackedPid = readTrackedPid();

@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "validation-demo-readiness.v1",
+  "generatedAt": "2026-07-24T14:36:24.008Z",
+  "status": "ready_with_disclosed_blockers",
+  "coreReady": true,
+  "fullyLive": false,
+  "coreIssues": [],
+  "disclosedBlockers": [
+    "Alibaba Cloud live evidence: needs_config",
+    "Enterprise connector live evidence: needs_config"
+  ],
+  "stageRoute": [
+    {
+      "step": 1,
+      "title": "老板一句话与 CEO MissionPlan",
+      "source": "desktop_workbench"
+    },
+    {
+      "step": 2,
+      "title": "19 身份池与按需动态 Team",
+      "source": "validation/agentteams/identities/identity-catalog.json"
+    },
+    {
+      "step": 3,
+      "title": "HiClaw Team / Matrix / ToolRun 证据",
+      "source": "validation/evidence/agentteams-live.json"
+    },
+    {
+      "step": 4,
+      "title": "QA 返工与高风险审批边界",
+      "source": "validation/runs/complaint-rework/complaint-rework-20260724143141-010d09"
+    },
+    {
+      "step": 5,
+      "title": "PDF/JSON 产物哈希与量化价值",
+      "source": "validation/evidence/business-value.json"
+    }
+  ],
+  "fallback": {
+    "status": "ready",
+    "networkIndependent": true,
+    "claim": "deterministic replay only; never represented as a live provider call",
+    "successRun": "validation/runs/complaint-success/complaint-success-20260724143140-192165",
+    "reworkRun": "validation/runs/complaint-rework/complaint-rework-20260724143141-010d09",
+    "approvalRun": "validation/runs/complaint-approval-blocked/complaint-approval-blocked-20260724143141-c4d759"
+  },
+  "evidence": {
+    "liveAgentTeams": {
+      "status": "passed",
+      "file": "validation/evidence/agentteams-live.json",
+      "sha256": "33c64987b821bebc3ce209e12f061f582fe0a5aecc51e76a81b18dd751efe1f2"
+    },
+    "alibabaCloud": {
+      "status": "needs_config",
+      "file": "validation/evidence/alibaba-cloud-skills.json",
+      "sha256": "ce91503a7abbb8934dbe300a43d20335b8ed548c90f57d265ddd519526af89ef"
+    },
+    "connector": {
+      "status": "needs_config",
+      "file": "validation/evidence/enterprise-connector.json",
+      "sha256": "0ed4ad9c2dbd17dfdb70f939a4575242fe1dfea487f2586891600a0f65d5a141"
+    },
+    "businessValue": {
+      "status": "passed",
+      "file": "validation/evidence/business-value.json",
+      "sha256": "0f5ae103c6d2fde1691d7d296fa32fd72d34da695b0485a5a438f1f7e4684d47"
+    }
+  },
+  "secretMaterialIncluded": false
+}

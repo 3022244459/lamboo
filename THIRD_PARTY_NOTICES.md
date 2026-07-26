@@ -30,9 +30,9 @@ authorization, credentials, terms acceptance, quotas, and fees. A configured
 adapter is not proof that a provider is connected; runtime evidence must show a
 real provider call or an honest `needs_config`/`blocked` result.
 
-## Competition data and privacy
+## Validation data and privacy
 
-The deterministic competition cases use synthetic merchant, order, complaint,
+The deterministic validation cases use synthetic merchant, order, complaint,
 refund and service-level data. They contain no real customer credentials or
 personal data. Live-evidence exports remove tokens, authorization headers,
 cookies, connection strings and raw secret values. A real enterprise

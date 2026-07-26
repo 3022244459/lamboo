@@ -22,8 +22,9 @@ Before submitting a change, run:
 ```bash
 npm run build
 npm test
-npm run competition:secret-scan
+npm run validation:secret-scan
 ```
 
-Competition-related changes should additionally run all four commands described
-in `competition/README.md`.
+Changes to AgentTeams, provider adapters, evidence export, or release gates
+should additionally run the validation commands described in
+`validation/README.md`.

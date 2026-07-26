@@ -11922,7 +11922,7 @@ async function executeRealSkillCapability(data = {}, capability = {}, input = {}
       const action = String(input.action || "list_knowledge_bases").trim().toLowerCase();
       if (action !== "list_knowledge_bases") {
         throw createSkillAdapterError(
-          "The competition Tablestore adapter allows only list_knowledge_bases; mutation and delete actions are forbidden.",
+          "The Tablestore adapter allows only list_knowledge_bases; mutation and delete actions are forbidden.",
           "TABLESTORE_READ_ONLY_ACTION_REQUIRED",
         );
       }
