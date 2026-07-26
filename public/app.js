@@ -119,6 +119,7 @@ let startupAuthPromptDismissed = sessionStorage.getItem("startupAuthPromptDismis
 let skillConfigModal = null;
 let profileConfigModal = null;
 let customerServiceChannelModal = null;
+let customerServiceConnectionPollTimer = null;
 let customerServiceStoreModal = null;
 let customerServiceKnowledgeModal = null;
 let watchSignalsModal = null;
@@ -1968,6 +1969,7 @@ async function loadState() {
   organizationEventRevision = String(state?.organization?.runtime?.revision || "");
   await refreshControlPlaneState({ silent: true });
   ensureStateSelections();
+  await resumeCustomerServiceConnectionFromUrl();
   applyStartupPreferenceOnce();
   applyProfilePreferences();
   maybeShowStartupAuthPrompt();
@@ -11075,93 +11077,351 @@ function customerServiceChannelFields(channel = {}) {
   }));
 }
 
-function renderCustomerServiceChannelModal() {
-  if (!customerServiceChannelModal) return "";
-  const platform = customerServiceChannelModal.platform || "";
-  const channel = getCustomerServiceChannel(platform) || { platform, config: { mode: "webhook", enabled: true } };
+function customerServiceConnectionStepIndex(session = null) {
+  const step = String(session?.step || "intro");
+  if (step === "authorize") return 2;
+  if (step === "select_store") return 4;
+  if (step === "verify") return 5;
+  if (step === "complete") return 5;
+  return 1;
+}
+
+function renderCustomerServiceConnectionSteps(session = null) {
+  const active = customerServiceConnectionStepIndex(session);
+  const labels = ["开始", "平台授权", "确认授权", "选择店铺", "自动检测"];
+  return `
+    <ol class="cs-connect-steps" aria-label="连接进度">
+      ${labels.map((label, index) => {
+        const stepNumber = index + 1;
+        const stateClass = active >= stepNumber ? (active === stepNumber ? "active" : "done") : "";
+        return `<li class="${stateClass}"><span>${active > stepNumber ? "✓" : stepNumber}</span><small>${escapeHtml(label)}</small></li>`;
+      }).join("")}
+    </ol>
+  `;
+}
+
+function renderCustomerServiceConnectionCopy(label, value, name = "") {
+  if (!value) return "";
+  return `
+    <div class="cs-connect-copy">
+      <span>${escapeHtml(label)}</span>
+      <code>${escapeHtml(value)}</code>
+      <button class="btn small" type="button" data-cs-copy-value="${escapeHtml(value)}" data-cs-copy-name="${escapeHtml(name || label)}">复制</button>
+    </div>
+  `;
+}
+
+function renderCustomerServiceAdvancedConfig(channel, platform, status, statusText) {
   const config = channel.config || {};
   const fields = customerServiceChannelFields(channel);
   const isWechat = String(platform || "").trim().toLowerCase() === "wechat";
-  const nativePath = channel.nativeWebhookEndpoint || "/api/customer-service/wecom/callback";
-  const callbackStoreId = config.storeId || "你的内部店铺ID";
-  const callbackUrl = isWechat
-    ? `${window.location.origin}${nativePath}?storeId=${encodeURIComponent(callbackStoreId)}`
-    : `${window.location.origin}${channel.webhookEndpoint || `/api/customer-service/webhooks/${platform}`}`;
+  return `
+    <details class="cs-connect-advanced">
+      <summary>高级手动接入 <span>仅供技术人员使用</span></summary>
+      <form class="cs-connect-advanced-form" data-cs-channel-form="${escapeHtml(platform)}">
+        <div class="cs-channel-fields">
+          ${fields.map((field) => {
+            const value = config[field.name];
+            if (field.type === "checkbox") {
+              return `
+                <label class="cs-channel-check">
+                  <input type="checkbox" name="${escapeHtml(field.name)}" ${checkedIf(value !== false)} />
+                  <span>${escapeHtml(field.label)}</span>
+                </label>
+              `;
+            }
+            if (field.type === "select") {
+              const options = field.options || [];
+              return `
+                <label class="cs-channel-field">
+                  <span>${escapeHtml(field.label)}${field.required ? " *" : ""}</span>
+                  <select class="field" name="${escapeHtml(field.name)}">
+                    ${options.map((option) => `<option value="${escapeHtml(option)}" ${String(value || (isWechat ? "wecom_callback" : "webhook")) === option ? "selected" : ""}>${escapeHtml(field.optionLabels?.[option] || option)}</option>`).join("")}
+                  </select>
+                  ${field.help ? `<small>${escapeHtml(field.help)}</small>` : ""}
+                </label>
+              `;
+            }
+            return `
+              <label class="cs-channel-field">
+                <span>${escapeHtml(field.label)}${field.required ? " *" : ""}</span>
+                <input class="field" name="${escapeHtml(field.name)}" type="${escapeHtml(field.type || "text")}" value="${escapeHtml(customerServiceInputValue(field, value))}" placeholder="${escapeHtml(customerServiceInputPlaceholder(field, value))}" autocomplete="off" />
+              </label>
+            `;
+          }).join("")}
+        </div>
+        <div class="skill-config-status ${status.tone === "ok" ? "ok" : "warn"}">
+          ${customerServiceChannelModal?.saving ? '<span class="spinner"></span>' : ""}
+          <span>${escapeHtml(statusText)}</span>
+        </div>
+        <div class="modal-actions">
+          ${isWechat ? `<button class="btn" type="button" data-cs-wecom-sync="${escapeHtml(platform)}" ${customerServiceChannelModal?.saving ? "disabled" : ""}>主动同步消息</button>` : ""}
+          <button class="btn primary" type="submit" ${customerServiceChannelModal?.saving ? "disabled" : ""}>保存高级配置并测试</button>
+        </div>
+      </form>
+    </details>
+  `;
+}
+
+function renderCustomerServiceConnectionIntro(platform, channel, stores) {
+  const status = customerServiceChannelStatus(channel);
+  const selectedStoreId = customerServiceChannelModal?.storeId || stores[0]?.id || "";
+  return `
+    <section class="cs-connect-intro">
+      <div class="cs-connect-owner-summary">
+        <span class="cs-connect-owner-icon">${renderCustomerPlatformIcon(platform)}</span>
+        <div>
+          <strong>${status.tone === "ok" ? "渠道已连接，可重新检测或更新授权" : "一键连接官方渠道"}</strong>
+          <p>lamboo 会自动创建回调、保存凭证并检测消息通道；平台没有开放一键授权时，会给出逐步引导，不会伪造连接成功。</p>
+        </div>
+      </div>
+      <div class="cs-connect-facts">
+        <article><small>预计用时</small><strong>约 2–3 分钟</strong></article>
+        <article><small>需要人员</small><strong>店铺或企业管理员</strong></article>
+        <article><small>数据归属</small><strong>仅当前工作区可见</strong></article>
+      </div>
+      <div class="cs-connect-permissions">
+        <strong>授权后可以做什么</strong>
+        <ul>
+          <li>接收真实客户消息并进入客服工作台</li>
+          <li>在权限允许时读取订单、物流和售后上下文</li>
+          <li>发送客服回复；高风险操作仍需人工确认</li>
+        </ul>
+      </div>
+      ${stores.length ? `
+        <label class="cs-channel-field cs-connect-store-select">
+          <span>先连接哪家店铺</span>
+          <select class="field" data-cs-connect-store>
+            ${stores.map((store) => `<option value="${escapeHtml(store.id)}" ${store.id === selectedStoreId ? "selected" : ""}>${escapeHtml(store.name)} · ${escapeHtml(store.platformName || customerServicePlatformLabel(platform))}</option>`).join("")}
+          </select>
+        </label>
+      ` : `
+        <div class="cs-connect-empty-store">
+          <strong>无需提前创建店铺</strong>
+          <span>官方授权成功后会自动读取可管理店铺；如果平台暂未开放一键授权，下一步只需补充店铺名称。</span>
+        </div>
+      `}
+      <div class="modal-actions cs-connect-actions">
+        <button class="btn" type="button" data-close-cs-channel-config>取消</button>
+        <button class="btn primary" type="button" data-cs-connect-start="${escapeHtml(platform)}">
+          ${status.tone === "ok" ? "重新连接并检测" : "开始连接"}
+        </button>
+      </div>
+    </section>
+  `;
+}
+
+function renderCustomerServiceGuidedConnection(platform, session, credentials, stores) {
+  const isWechat = platform === "wechat";
+  const selectedStoreId = session.selectedStoreIds?.[0] || customerServiceChannelModal?.storeId || stores[0]?.id || "";
+  return `
+    <section class="cs-connect-stage">
+      <div class="cs-connect-stage-head">
+        <span class="badge warn">引导接入</span>
+        <h4>${isWechat ? "请企业微信管理员完成后台配置" : `请在${escapeHtml(customerServicePlatformLabel(platform))}后台添加消息回调`}</h4>
+        <p>${isWechat
+          ? "当前账号尚未配置企业微信服务商扫码授权。lamboo 已安全生成回调参数，管理员只需复制到企业微信后台。"
+          : "当前平台应用尚未开通官方 OAuth。lamboo 已生成安全回调参数，管理员完成平台配置后会自动检测真实握手。"}</p>
+      </div>
+      <form class="cs-connect-guide-form" data-cs-connect-guide-form="${escapeHtml(session.id)}">
+        ${stores.length ? `
+          <label class="cs-channel-field">
+            <span>本次连接的店铺</span>
+            <select class="field" name="storeId">
+              ${stores.map((store) => `<option value="${escapeHtml(store.id)}" ${store.id === selectedStoreId ? "selected" : ""}>${escapeHtml(store.name)}</option>`).join("")}
+            </select>
+          </label>
+        ` : `
+          <label class="cs-channel-field">
+            <span>店铺名称 *</span>
+            <input class="field" name="storeName" value="" placeholder="例如：品牌官方店" autocomplete="off" required />
+            <small>只用于当前工作区显示；平台店铺 ID 会在授权或回调确认后自动补齐。</small>
+          </label>
+        `}
+        ${isWechat ? `
+          <label class="cs-channel-field">
+            <span>企业 ID / CorpID *</span>
+            <input class="field" name="corpId" value="" placeholder="在企业微信「我的企业 / 企业信息」复制" autocomplete="off" />
+          </label>
+          <label class="cs-channel-field">
+            <span>微信客服账号 ID</span>
+            <input class="field" name="openKfid" value="" placeholder="可稍后自动识别；也可填写接入链接 /kfid/ 后的 ID" autocomplete="off" />
+          </label>
+          <label class="cs-channel-field">
+            <span>API Secret（可稍后补充）</span>
+            <input class="field" name="secret" type="password" value="" placeholder="用于主动同步消息；保存后只显示已配置" autocomplete="off" />
+          </label>
+        ` : ""}
+        <div class="cs-connect-generated">
+          <strong>复制下面参数到平台后台</strong>
+          ${renderCustomerServiceConnectionCopy("回调 URL", session.callbackUrl, "回调 URL")}
+          ${renderCustomerServiceConnectionCopy(isWechat ? "Token" : "Webhook Secret", isWechat ? credentials?.token : credentials?.secret, isWechat ? "Token" : "Webhook Secret")}
+          ${isWechat ? renderCustomerServiceConnectionCopy("EncodingAESKey", credentials?.encodingAesKey, "EncodingAESKey") : ""}
+          ${!credentials ? `
+            <p class="cs-connect-once-note">安全参数已在首次打开时展示并保存在服务端。如尚未复制，请点击“重新生成连接参数”。</p>
+            <button class="btn small" type="button" data-cs-connect-restart="${escapeHtml(platform)}">重新生成连接参数</button>
+          ` : ""}
+        </div>
+        <div class="cs-connect-guide-steps">
+          <span><b>1</b> 打开平台后台的消息回调 / API 接收消息</span>
+          <span><b>2</b> 粘贴上面的 URL 与安全参数并保存</span>
+          <span><b>3</b> 回到这里点击检测，lamboo 会验证真实平台握手</span>
+        </div>
+        <div class="modal-actions cs-connect-actions">
+          <a class="btn" href="${escapeHtml(session.provider?.docsUrl || "#")}" target="_blank" rel="noreferrer">查看官方说明</a>
+          <button class="btn primary" type="submit" ${customerServiceChannelModal?.saving ? "disabled" : ""}>
+            ${customerServiceChannelModal?.saving ? "正在检测..." : "我已完成配置，开始检测"}
+          </button>
+        </div>
+      </form>
+    </section>
+  `;
+}
+
+function renderCustomerServiceOfficialAuthorization(session) {
+  return `
+    <section class="cs-connect-stage">
+      <div class="cs-connect-stage-head">
+        <span class="badge ok">官方授权</span>
+        <h4>${escapeHtml(session.provider?.ownerAction || "使用官方平台账号授权")}</h4>
+        <p>登录和扫码都在官方平台完成。lamboo 不会看到你的平台密码，只接收授权结果和被允许的访问令牌。</p>
+      </div>
+      <div class="cs-connect-permission-card">
+        <div><small>需要</small><strong>${escapeHtml(session.provider?.administrator || "平台管理员")}</strong></div>
+        <div><small>预计</small><strong>${escapeHtml(session.provider?.estimate || "约 2 分钟")}</strong></div>
+        <ul>${(session.provider?.permissions || []).map((permission) => `<li>${escapeHtml(permission)}</li>`).join("")}</ul>
+      </div>
+      <div class="modal-actions cs-connect-actions">
+        <button class="btn" type="button" data-close-cs-channel-config>稍后再说</button>
+        <a class="btn primary" href="${escapeHtml(session.authorizationUrl)}">前往官方平台登录 / 扫码</a>
+      </div>
+    </section>
+  `;
+}
+
+function renderCustomerServiceConnectionVerification(session) {
+  const verification = session.verification || {};
+  const waiting = session.status === "waiting_platform";
+  return `
+    <section class="cs-connect-stage cs-connect-verification">
+      <div class="cs-connect-radar ${waiting ? "searching" : ""}">
+        <span>${waiting ? '<i class="spinner"></i>' : "✓"}</span>
+      </div>
+      <h4>${waiting ? "正在等待平台确认" : "正在检查连接"}</h4>
+      <p>${escapeHtml(verification.message || "lamboo 会检查本地配置、官方授权、回调握手和店铺归属。")}</p>
+      <div class="cs-connect-checks">
+        <span class="${verification.localConfigReady ? "ok" : ""}">配置完整</span>
+        <span class="${verification.platformVerified ? "ok" : ""}">平台已确认</span>
+        <span class="${session.selectedStoreIds?.length ? "ok" : ""}">店铺已绑定</span>
+      </div>
+      <div class="modal-actions cs-connect-actions">
+        <button class="btn" type="button" data-cs-connect-back>返回检查配置</button>
+        <button class="btn primary" type="button" data-cs-connect-verify="${escapeHtml(session.id)}" ${customerServiceChannelModal?.saving ? "disabled" : ""}>立即重新检测</button>
+      </div>
+    </section>
+  `;
+}
+
+function renderCustomerServiceConnectionStoreSelection(session) {
+  const selected = new Set(session.selectedStoreIds || []);
+  return `
+    <section class="cs-connect-stage">
+      <div class="cs-connect-stage-head">
+        <span class="badge ok">授权成功</span>
+        <h4>选择要交给 lamboo 管理的店铺</h4>
+        <p>只勾选当前工作区需要管理的店铺。没有被选择的店铺不会读取消息或数据。</p>
+      </div>
+      <form data-cs-connect-store-form="${escapeHtml(session.id)}">
+        <div class="cs-connect-store-grid">
+          ${(session.stores || []).map((store) => `
+            <label>
+              <input type="checkbox" name="storeIds" value="${escapeHtml(store.id)}" ${checkedIf(selected.has(store.id) || session.stores.length === 1)} />
+              ${renderCustomerPlatformIcon(session.platform)}
+              <span><strong>${escapeHtml(store.name)}</strong><small>${escapeHtml(store.externalStoreId || "平台已授权")}</small></span>
+            </label>
+          `).join("")}
+        </div>
+        <div class="modal-actions cs-connect-actions">
+          <button class="btn" type="button" data-close-cs-channel-config>稍后选择</button>
+          <button class="btn primary" type="submit">确认店铺并自动检测</button>
+        </div>
+      </form>
+    </section>
+  `;
+}
+
+function renderCustomerServiceConnectionComplete(session, channel) {
+  const selectedNames = (session.stores || [])
+    .filter((store) => (session.selectedStoreIds || []).includes(store.id))
+    .map((store) => store.name);
+  return `
+    <section class="cs-connect-stage cs-connect-complete">
+      <div class="cs-connect-success">${lineIcon(`<path d="m7 12 3 3 7-7"></path><circle cx="12" cy="12" r="9"></circle>`)}</div>
+      <span class="badge ok">连接完成</span>
+      <h4>${escapeHtml(customerServicePlatformLabel(session.platform))} 已连接</h4>
+      <p>${escapeHtml(selectedNames.length ? `已绑定：${selectedNames.join("、")}` : "官方授权、店铺归属和消息通道均已通过检测。")}</p>
+      <div class="cs-connect-checks">
+        <span class="ok">账号授权</span><span class="ok">店铺绑定</span><span class="ok">消息通道</span>
+      </div>
+      <div class="modal-actions cs-connect-actions">
+        <button class="btn" type="button" data-cs-connect-verify="${escapeHtml(session.id)}">再次检测</button>
+        <button class="btn primary" type="button" data-close-cs-channel-config>完成</button>
+      </div>
+    </section>
+  `;
+}
+
+function renderCustomerServiceChannelModal() {
+  if (!customerServiceChannelModal) return "";
+  const platform = String(customerServiceChannelModal.platform || "").trim().toLowerCase();
+  const channel = getCustomerServiceChannel(platform) || { platform, config: { mode: "webhook", enabled: true } };
+  const isWechat = platform === "wechat";
   const status = customerServiceChannelModal.status || customerServiceChannelStatus(channel);
-  const platformVerified = Boolean(channel.platformVerifiedAt || channel.callbackVerifiedAt || channel.lastHandshakeAt || channel.platformHandshakeStatus === "verified");
   const wechatConnectionCopy = isWechat ? customerServiceWechatConnectionCopy(channel) : null;
   const statusText = customerServiceChannelModal.statusText || (
     status.tone === "ok"
-      ? (isWechat
-        ? wechatConnectionCopy.text
-        : "配置可用，客服消息可以通过该渠道进入会话。")
-      : "填写必要配置后保存，系统会自动测试连接。"
+      ? (isWechat ? wechatConnectionCopy.text : "渠道配置可用；真实平台状态以最近一次授权或回调握手为准。")
+      : "优先使用一键连接；技术参数只放在下方高级手动接入。"
   );
+  const session = customerServiceChannelModal.session || null;
+  const stores = (state.customerService?.stores || []).filter((store) => store.platform === platform);
+  let content = renderCustomerServiceConnectionIntro(platform, channel, stores);
+  if (session?.status === "select_store" || session?.step === "select_store") {
+    content = renderCustomerServiceConnectionStoreSelection(session);
+  } else if (session?.status === "connected" || session?.step === "complete") {
+    content = renderCustomerServiceConnectionComplete(session, channel);
+  } else if (session?.status === "waiting_platform" || session?.step === "verify") {
+    content = renderCustomerServiceConnectionVerification(session);
+  } else if (session?.strategy === "official_oauth" && session?.authorizationUrl) {
+    content = renderCustomerServiceOfficialAuthorization(session);
+  } else if (session?.strategy === "guided_setup") {
+    content = renderCustomerServiceGuidedConnection(platform, session, customerServiceChannelModal.credentials, stores);
+  }
   return `
     <div class="modal-backdrop" data-close-cs-channel-config>
-      <article class="readme-modal cs-channel-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(customerServicePlatformLabel(platform))} 客服渠道配置">
+      <article class="readme-modal cs-channel-modal cs-connect-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(customerServicePlatformLabel(platform))} 连接向导">
         <div class="readme-modal-head">
           <div class="cs-channel-modal-title">
             ${renderCustomerPlatformIcon(platform)}
             <div>
-              <span class="badge ${status.tone === "ok" ? "ok" : "warn"}">${escapeHtml(status.label || channel.status || "needs_config")}</span>
-              <h3>${escapeHtml(customerServicePlatformLabel(platform))} 客服渠道配置</h3>
-              <p>${isWechat ? escapeHtml(wechatConnectionCopy.text) : "保存后，平台消息会通过该渠道进入客服会话。"} 回调地址：${escapeHtml(callbackUrl)}</p>
+              <span class="badge ${status.tone === "ok" ? "ok" : "warn"}">${escapeHtml(status.label || "待连接")}</span>
+              <h3>连接 ${escapeHtml(customerServicePlatformLabel(platform))}</h3>
+              <p>登录或扫码由官方平台完成；授权结果只绑定当前 lamboo 账号与工作区。</p>
             </div>
           </div>
           <button class="btn small" type="button" data-close-cs-channel-config>关闭</button>
         </div>
-        <form class="readme-modal-body cs-channel-config-body" data-cs-channel-form="${escapeHtml(platform)}">
-          <div class="cs-channel-help">
-            <strong>连接说明</strong>
-            ${isWechat ? `
-              <p>进入企业微信管理后台，打开「应用管理 / 自建应用 lamboo / 接收消息 / API 接收消息」，填写回调 URL、Token 和 EncodingAESKey，并确认接收事件里包含“微信客服消息和事件”。保存后，企微会先发起 URL 验证，本系统会自动解密并返回验证文本。</p>
-              <p>连接方式选「企业微信回调 + sync_msg 自动拉取」即可；sync_msg 不是企业微信后台里的独立选项，而是客户消息回调进来后，lamboo 用回调 token 自动调用的官方拉消息接口。CorpID 在「我的企业 / 企业信息」里复制；客服账号 ID 会优先使用企微账号列表接口返回的 open_kfid（通常以 wk 开头）。</p>
-            ` : `
-              <p>优先使用 Webhook 接收平台消息回调；完成官方授权后，可以继续补充订单、物流、退款和私信同步能力。</p>
-            `}
-          </div>
-          <div class="cs-channel-fields">
-            ${fields.map((field) => {
-              const value = config[field.name];
-              if (field.type === "checkbox") {
-                return `
-                  <label class="cs-channel-check">
-                    <input type="checkbox" name="${escapeHtml(field.name)}" ${checkedIf(value !== false)} />
-                    <span>${escapeHtml(field.label)}</span>
-                  </label>
-                `;
-              }
-              if (field.type === "select") {
-                const options = field.options || [];
-                return `
-                  <label class="cs-channel-field">
-                    <span>${escapeHtml(field.label)}${field.required ? " *" : ""}</span>
-                    <select class="field" name="${escapeHtml(field.name)}">
-                      ${options.map((option) => `<option value="${escapeHtml(option)}" ${String(value || (isWechat ? "wecom_callback" : "webhook")) === option ? "selected" : ""}>${escapeHtml(field.optionLabels?.[option] || option)}</option>`).join("")}
-                    </select>
-                    ${field.help ? `<small>${escapeHtml(field.help)}</small>` : ""}
-                  </label>
-                `;
-              }
-              return `
-                <label class="cs-channel-field">
-                  <span>${escapeHtml(field.label)}${field.required ? " *" : ""}</span>
-                  <input class="field" name="${escapeHtml(field.name)}" type="${escapeHtml(field.type || "text")}" value="${escapeHtml(customerServiceInputValue(field, value))}" placeholder="${escapeHtml(customerServiceInputPlaceholder(field, value))}" autocomplete="off" />
-                </label>
-              `;
-            }).join("")}
-          </div>
-          <div class="skill-config-status ${status.tone === "ok" ? "ok" : "warn"}">
-            ${customerServiceChannelModal.saving ? '<span class="spinner"></span>' : ""}
-            <span>${escapeHtml(statusText)}</span>
-          </div>
-          <div class="modal-actions">
-            <button class="btn" type="button" data-close-cs-channel-config>取消</button>
-            ${isWechat ? `<button class="btn" type="button" data-cs-wecom-sync="${escapeHtml(platform)}" ${customerServiceChannelModal.saving ? "disabled" : ""}>主动同步消息</button>` : ""}
-            <button class="btn primary" type="submit" ${customerServiceChannelModal.saving ? "disabled" : ""}>保存并测试</button>
-          </div>
-        </form>
+        <div class="readme-modal-body cs-channel-config-body">
+          ${renderCustomerServiceConnectionSteps(session)}
+          ${customerServiceChannelModal.statusText ? `
+            <div class="skill-config-status ${customerServiceChannelModal.status?.tone === "ok" ? "ok" : "warn"}">
+              ${customerServiceChannelModal.saving ? '<span class="spinner"></span>' : ""}
+              <span>${escapeHtml(customerServiceChannelModal.statusText)}</span>
+            </div>
+          ` : ""}
+          ${content}
+          ${renderCustomerServiceAdvancedConfig(channel, platform, status, statusText)}
+        </div>
       </article>
     </div>
   `;
@@ -11446,6 +11706,210 @@ async function saveCustomerServiceChannelConfig(form) {
   render();
 }
 
+function updateCustomerServiceConnectionFromPayload(payload = {}, fallback = {}) {
+  updateFromPayload(payload);
+  if (!payload.state && payload.customerService) {
+    state.customerService = payload.customerService;
+  }
+  customerServiceChannelModal = {
+    ...(customerServiceChannelModal || {}),
+    ...fallback,
+    platform: payload.session?.platform || fallback.platform || customerServiceChannelModal?.platform || "",
+    session: payload.session || fallback.session || customerServiceChannelModal?.session || null,
+    saving: false,
+  };
+}
+
+async function startCustomerServiceConnection(platform = "", options = {}) {
+  const storeSelect = document.querySelector("[data-cs-connect-store]");
+  const candidateStoreId = String(options.storeId || storeSelect?.value || customerServiceChannelModal?.storeId || "").trim();
+  const storedPlatformStores = (state.customerService?.stores || []).filter((store) => store.platform === platform);
+  const storeId = storedPlatformStores.some((store) => store.id === candidateStoreId) ? candidateStoreId : "";
+  customerServiceChannelModal = {
+    ...(customerServiceChannelModal || {}),
+    platform,
+    storeId,
+    saving: true,
+    status: { tone: "warn", label: "正在准备" },
+    statusText: "正在为当前账号和工作区创建安全连接事务...",
+  };
+  render();
+  try {
+    const payload = await api("/api/customer-service/connections/start", {
+      method: "POST",
+      body: JSON.stringify({ platform, storeId }),
+    });
+    updateCustomerServiceConnectionFromPayload(payload, {
+      platform,
+      storeId,
+      credentials: payload.credentials || null,
+      status: { tone: "warn", label: payload.session?.strategy === "official_oauth" ? "等待授权" : "等待配置" },
+      statusText: "",
+    });
+    customerServiceChannelModal.credentials = payload.credentials || null;
+  } catch (error) {
+    customerServiceChannelModal = {
+      ...(customerServiceChannelModal || {}),
+      platform,
+      storeId,
+      saving: false,
+      status: { tone: "warn", label: "无法开始" },
+      statusText: error.message || "连接事务创建失败，请稍后重试。",
+    };
+  }
+  render();
+}
+
+async function verifyCustomerServiceConnection(sessionId = "", configuration = null) {
+  if (!sessionId) return;
+  customerServiceChannelModal = {
+    ...(customerServiceChannelModal || {}),
+    saving: true,
+    status: { tone: "warn", label: "自动检测" },
+    statusText: "正在检查配置、官方授权、回调握手和店铺归属...",
+  };
+  render();
+  try {
+    const payload = await api(`/api/customer-service/connections/${encodeURIComponent(sessionId)}/verify`, {
+      method: "POST",
+      body: JSON.stringify(configuration ? { configuration } : {}),
+    });
+    updateCustomerServiceConnectionFromPayload(payload, {
+      status: { tone: payload.session?.status === "connected" ? "ok" : "warn", label: payload.session?.status === "connected" ? "已连接" : "等待平台" },
+      statusText: payload.result?.message || "",
+    });
+  } catch (error) {
+    if (error.state || error.customerService) updateFromPayload(error);
+    if (!error.state && error.customerService) state.customerService = error.customerService;
+    customerServiceChannelModal = {
+      ...(customerServiceChannelModal || {}),
+      platform: error.session?.platform || customerServiceChannelModal?.platform || "",
+      session: error.session || customerServiceChannelModal?.session || null,
+      saving: false,
+      status: { tone: "warn", label: "还需一步" },
+      statusText: error.result?.message || error.message || "尚未检测到平台确认，请检查后台配置。",
+    };
+  }
+  render();
+  scheduleCustomerServiceConnectionPolling();
+}
+
+async function submitCustomerServiceGuidedConnection(form) {
+  const sessionId = form.dataset.csConnectGuideForm || customerServiceChannelModal?.session?.id || "";
+  const formData = new FormData(form);
+  const configuration = {};
+  for (const [key, value] of formData.entries()) {
+    const raw = String(value || "").trim();
+    if (raw) configuration[key] = raw;
+  }
+  await verifyCustomerServiceConnection(sessionId, configuration);
+}
+
+async function submitCustomerServiceConnectionStores(form) {
+  const sessionId = form.dataset.csConnectStoreForm || "";
+  const storeIds = [...form.querySelectorAll('input[name="storeIds"]:checked')].map((input) => input.value);
+  customerServiceChannelModal = {
+    ...(customerServiceChannelModal || {}),
+    saving: true,
+    status: { tone: "warn", label: "绑定店铺" },
+    statusText: "正在绑定所选店铺并自动检测消息通道...",
+  };
+  render();
+  try {
+    const payload = await api(`/api/customer-service/connections/${encodeURIComponent(sessionId)}/stores`, {
+      method: "POST",
+      body: JSON.stringify({ storeIds }),
+    });
+    updateCustomerServiceConnectionFromPayload(payload, {
+      status: { tone: payload.session?.status === "connected" ? "ok" : "warn", label: payload.session?.status === "connected" ? "已连接" : "等待平台" },
+      statusText: payload.session?.status === "connected" ? "店铺、授权和消息通道均已通过检测。" : "店铺已绑定，正在等待真实平台确认。",
+    });
+  } catch (error) {
+    customerServiceChannelModal = {
+      ...(customerServiceChannelModal || {}),
+      saving: false,
+      status: { tone: "warn", label: "选择失败" },
+      statusText: error.message || "请选择至少一家已授权店铺。",
+    };
+  }
+  render();
+  scheduleCustomerServiceConnectionPolling();
+}
+
+async function refreshCustomerServiceConnection(sessionId = "") {
+  if (!sessionId) return;
+  try {
+    const payload = await api(`/api/customer-service/connections/${encodeURIComponent(sessionId)}`);
+    updateCustomerServiceConnectionFromPayload(payload);
+    render();
+  } catch {
+    // A transient refresh error is retried by the next automatic check.
+  }
+}
+
+function clearCustomerServiceConnectionPolling() {
+  if (customerServiceConnectionPollTimer) clearTimeout(customerServiceConnectionPollTimer);
+  customerServiceConnectionPollTimer = null;
+}
+
+function scheduleCustomerServiceConnectionPolling() {
+  clearCustomerServiceConnectionPolling();
+  const session = customerServiceChannelModal?.session;
+  if (!session || session.status !== "waiting_platform") return;
+  customerServiceConnectionPollTimer = setTimeout(() => {
+    customerServiceConnectionPollTimer = null;
+    if (customerServiceChannelModal?.session?.id === session.id) {
+      void verifyCustomerServiceConnection(session.id);
+    }
+  }, 3500);
+}
+
+async function copyCustomerServiceConnectionValue(button) {
+  const value = button.dataset.csCopyValue || "";
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+    const previous = button.textContent;
+    button.textContent = "已复制";
+    setTimeout(() => {
+      if (button.isConnected) button.textContent = previous;
+    }, 1200);
+  } catch {
+    const input = document.createElement("textarea");
+    input.value = value;
+    input.setAttribute("readonly", "");
+    input.style.position = "fixed";
+    input.style.opacity = "0";
+    document.body.append(input);
+    input.select();
+    document.execCommand("copy");
+    input.remove();
+    button.textContent = "已复制";
+  }
+}
+
+async function resumeCustomerServiceConnectionFromUrl() {
+  const url = new URL(window.location.href);
+  const sessionId = url.searchParams.get("csConnection");
+  if (!sessionId) return;
+  url.searchParams.delete("csConnection");
+  window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+  try {
+    const payload = await api(`/api/customer-service/connections/${encodeURIComponent(sessionId)}`);
+    if (payload.customerService) state.customerService = payload.customerService;
+    customerServiceChannelModal = {
+      platform: payload.session?.platform || "",
+      session: payload.session || null,
+      saving: false,
+      status: { tone: payload.session?.status === "connected" ? "ok" : "warn", label: payload.session?.status === "connected" ? "已连接" : "授权已返回" },
+      statusText: payload.session?.verification?.message || "",
+    };
+    activeTab = "customerService";
+  } catch (error) {
+    customerServiceNotice = error.message || "未能恢复平台授权结果，请重新发起连接。";
+  }
+}
+
 async function syncCustomerServiceWecomMessages(platform = "wechat") {
   customerServiceChannelModal = {
     ...(customerServiceChannelModal || {}),
@@ -11661,7 +12125,7 @@ function renderCustomerService() {
                     <small>${escapeHtml(store.platformName)} · ${escapeHtml(channelState.label)}</small>
                   </div>
                   <div class="cs-store-tools">
-                    <button type="button" class="cs-channel-button ${escapeHtml(channelState.tone)}" data-cs-channel-config="${escapeHtml(store.platform)}">
+                    <button type="button" class="cs-channel-button ${escapeHtml(channelState.tone)}" data-cs-channel-config="${escapeHtml(store.platform)}" data-cs-store-id="${escapeHtml(store.id)}">
                       ${channelState.tone === "ok" ? "管理" : "连接"}
                     </button>
                     <label class="cs-ai-mode" title="AI 回复策略">
@@ -11851,6 +12315,7 @@ function bindCustomerServiceEvents() {
       event.stopPropagation();
       customerServiceChannelModal = {
         platform: button.dataset.csChannelConfig || "",
+        storeId: button.dataset.csStoreId || "",
       };
       render();
     });
@@ -15959,6 +16424,7 @@ function bindCommonEvents() {
     skillConfigModal = null;
     profileConfigModal = null;
     integrationPendingResume = null;
+    clearCustomerServiceConnectionPolling();
     customerServiceChannelModal = null;
     customerServiceStoreModal = null;
     customerServiceKnowledgeModal = null;
@@ -16011,6 +16477,7 @@ function bindCommonEvents() {
   });
   document.querySelectorAll(".readme-modal [data-close-cs-channel-config]").forEach((button) => {
     button.addEventListener("click", () => {
+      clearCustomerServiceConnectionPolling();
       customerServiceChannelModal = null;
       render();
     });
@@ -16037,6 +16504,47 @@ function bindCommonEvents() {
     event.preventDefault();
     void saveCustomerServiceChannelConfig(event.currentTarget);
   });
+  document.querySelector("[data-cs-connect-start]")?.addEventListener("click", (event) => {
+    void startCustomerServiceConnection(event.currentTarget.dataset.csConnectStart || customerServiceChannelModal?.platform || "");
+  });
+  document.querySelector("[data-cs-connect-restart]")?.addEventListener("click", (event) => {
+    void startCustomerServiceConnection(event.currentTarget.dataset.csConnectRestart || customerServiceChannelModal?.platform || "", {
+      storeId: customerServiceChannelModal?.session?.selectedStoreIds?.[0] || customerServiceChannelModal?.storeId || "",
+    });
+  });
+  document.querySelector("[data-cs-connect-guide-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitCustomerServiceGuidedConnection(event.currentTarget);
+  });
+  document.querySelector("[data-cs-connect-store-form]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitCustomerServiceConnectionStores(event.currentTarget);
+  });
+  document.querySelectorAll("[data-cs-connect-verify]").forEach((button) => {
+    button.addEventListener("click", () => {
+      void verifyCustomerServiceConnection(button.dataset.csConnectVerify || customerServiceChannelModal?.session?.id || "");
+    });
+  });
+  document.querySelector("[data-cs-connect-back]")?.addEventListener("click", () => {
+    const currentSession = customerServiceChannelModal?.session;
+    if (!currentSession) return;
+    clearCustomerServiceConnectionPolling();
+    customerServiceChannelModal = {
+      ...(customerServiceChannelModal || {}),
+      session: {
+        ...currentSession,
+        status: currentSession.strategy === "guided_setup" ? "guided_setup" : "awaiting_authorization",
+        step: "authorize",
+      },
+      statusText: "",
+    };
+    render();
+  });
+  document.querySelectorAll("[data-cs-copy-value]").forEach((button) => {
+    button.addEventListener("click", () => {
+      void copyCustomerServiceConnectionValue(button);
+    });
+  });
   document.querySelector("[data-cs-wecom-sync]")?.addEventListener("click", (event) => {
     void syncCustomerServiceWecomMessages(event.currentTarget.dataset.csWecomSync || "wechat");
   });
@@ -16061,6 +16569,7 @@ function bindCommonEvents() {
     activeTab = "knowledge";
     render();
   });
+  scheduleCustomerServiceConnectionPolling();
   document.querySelector(".readme-modal [data-close-manifest]")?.addEventListener("click", () => {
     manifestModal = null;
     render();

@@ -2005,6 +2005,659 @@ function getCustomerServiceAdapterDefinition(platform = "") {
   return definition;
 }
 
+const customerServiceConnectionExperience = {
+  douyin: {
+    ownerAction: "使用抖音商家账号授权",
+    administrator: "店铺管理员",
+    estimate: "约 2 分钟",
+    permissions: ["读取客服消息", "读取订单与物流", "发送客服回复"],
+    docsUrl: "https://open.douyin.com/platform/resource/docs/develop/permission/get-permission-token/",
+  },
+  taobao: {
+    ownerAction: "使用淘宝 / 天猫商家账号授权",
+    administrator: "店铺主账号或有授权权限的子账号",
+    estimate: "约 2 分钟",
+    permissions: ["读取客服消息", "读取订单与物流", "发送客服回复"],
+    docsUrl: "https://developer.alibaba.com/docs/doc.htm?articleId=102635&docType=1&treeId=780",
+  },
+  jd: {
+    ownerAction: "使用京东商家账号授权",
+    administrator: "京东店铺管理员",
+    estimate: "约 3 分钟",
+    permissions: ["读取客服消息", "读取订单与售后", "发送客服回复"],
+    docsUrl: "https://jos.jd.com/",
+  },
+  wechat: {
+    ownerAction: "企业微信管理员扫码",
+    administrator: "企业微信管理员",
+    estimate: "约 3 分钟",
+    permissions: ["接收微信客服消息", "发送客服回复", "读取客服账号状态"],
+    docsUrl: "https://developer.work.weixin.qq.com/",
+  },
+  pdd: {
+    ownerAction: "使用拼多多商家账号授权",
+    administrator: "拼多多店铺管理员",
+    estimate: "约 3 分钟",
+    permissions: ["读取客服消息", "读取订单与退款", "发送客服回复"],
+    docsUrl: "https://open.pinduoduo.com/",
+  },
+  kuaishou: {
+    ownerAction: "使用快手小店账号授权",
+    administrator: "快手小店管理员",
+    estimate: "约 2 分钟",
+    permissions: ["读取客服消息", "读取订单与线索", "发送客服回复"],
+    docsUrl: "https://open.kuaishou.com/platform/openApi?menu=12",
+  },
+};
+
+function customerServiceConnectionEnvPrefix(platform = "") {
+  return `LAMBOO_CS_${String(platform || "").trim().toUpperCase()}_OAUTH_`;
+}
+
+function customerServiceConnectionProvider(platform = "", env = process.env) {
+  const definition = getCustomerServiceAdapterDefinition(platform);
+  const experience = customerServiceConnectionExperience[definition.id] || {
+    ownerAction: `连接 ${definition.displayName}`,
+    administrator: "平台管理员",
+    estimate: "约 3 分钟",
+    permissions: ["读取客服消息", "发送客服回复"],
+    docsUrl: "",
+  };
+  const prefix = customerServiceConnectionEnvPrefix(definition.id);
+  const read = (name) => String(env[`${prefix}${name}`] || "").trim();
+  const clientId = read("CLIENT_ID");
+  const clientSecret = read("CLIENT_SECRET");
+  const authorizationUrl = read("AUTHORIZE_URL");
+  const tokenUrl = read("TOKEN_URL");
+  const redirectUri = read("REDIRECT_URI");
+  const storesUrl = read("STORES_URL");
+  const oauthReady = definition.id !== "wechat"
+    && Boolean(clientId && clientSecret && authorizationUrl && tokenUrl && redirectUri);
+  return {
+    platform: definition.id,
+    strategy: oauthReady ? "official_oauth" : "guided_setup",
+    oauthReady,
+    ownerAction: experience.ownerAction,
+    administrator: experience.administrator,
+    estimate: experience.estimate,
+    permissions: experience.permissions,
+    docsUrl: experience.docsUrl,
+    clientId,
+    clientSecret,
+    authorizationUrl,
+    tokenUrl,
+    redirectUri,
+    storesUrl,
+    scope: read("SCOPE"),
+    clientIdParam: read("CLIENT_ID_PARAM") || "client_id",
+    clientSecretParam: read("CLIENT_SECRET_PARAM") || "client_secret",
+    codeParam: read("CODE_PARAM") || "code",
+    redirectUriParam: read("REDIRECT_URI_PARAM") || "redirect_uri",
+    scopeParam: read("SCOPE_PARAM") || "scope",
+    tokenAuthMode: read("TOKEN_AUTH_MODE") || "body",
+  };
+}
+
+function customerServiceConnectionBinding(data = {}, env = process.env) {
+  const accountId = workspaceAccountId(data)
+    || String(data.accountControl?.account?.accountId || "").trim();
+  const workspaceId = String(data.accountControl?.account?.workspaceId || accountId).trim();
+  if (!accountId || !workspaceId) {
+    const error = new Error("Account login is required before connecting a customer-service platform.");
+    error.statusCode = 401;
+    error.code = "ACCOUNT_LOGIN_REQUIRED";
+    throw error;
+  }
+  const secret = env.APP_AUTH_SECRET || env.DEEPSEEK_API_KEY || env.GEMINI_API_KEY || "lamboo-local-auth-secret";
+  return crypto.createHmac("sha256", secret).update(`${accountId}:${workspaceId}:customer-service-connection`).digest("hex");
+}
+
+function customerServiceConnectionState(data, session, env = process.env) {
+  const payload = Buffer.from(JSON.stringify({
+    sessionId: session.id,
+    platform: session.platform,
+    expiresAt: session.expiresAt,
+    binding: customerServiceConnectionBinding(data, env),
+  })).toString("base64url");
+  const secret = env.APP_AUTH_SECRET || env.DEEPSEEK_API_KEY || env.GEMINI_API_KEY || "lamboo-local-auth-secret";
+  const signature = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  return `${payload}.${signature}`;
+}
+
+function verifyCustomerServiceConnectionState(data, value = "", env = process.env) {
+  const [payload, signature] = String(value || "").split(".");
+  if (!payload || !signature) {
+    const error = new Error("Platform authorization state is missing or invalid.");
+    error.statusCode = 400;
+    error.code = "CUSTOMER_SERVICE_AUTH_STATE_INVALID";
+    throw error;
+  }
+  const secret = env.APP_AUTH_SECRET || env.DEEPSEEK_API_KEY || env.GEMINI_API_KEY || "lamboo-local-auth-secret";
+  const expected = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  const left = Buffer.from(signature);
+  const right = Buffer.from(expected);
+  if (left.length !== right.length || !crypto.timingSafeEqual(left, right)) {
+    const error = new Error("Platform authorization state signature is invalid.");
+    error.statusCode = 401;
+    error.code = "CUSTOMER_SERVICE_AUTH_STATE_INVALID";
+    throw error;
+  }
+  let decoded;
+  try {
+    decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+  } catch {
+    const error = new Error("Platform authorization state cannot be decoded.");
+    error.statusCode = 400;
+    error.code = "CUSTOMER_SERVICE_AUTH_STATE_INVALID";
+    throw error;
+  }
+  if (decoded.binding !== customerServiceConnectionBinding(data, env)) {
+    const error = new Error("This authorization belongs to a different account or workspace.");
+    error.statusCode = 403;
+    error.code = "CUSTOMER_SERVICE_AUTH_TENANT_MISMATCH";
+    throw error;
+  }
+  if (Date.parse(decoded.expiresAt || "") <= Date.now()) {
+    const error = new Error("This platform authorization has expired. Start the connection again.");
+    error.statusCode = 410;
+    error.code = "CUSTOMER_SERVICE_AUTH_STATE_EXPIRED";
+    throw error;
+  }
+  return decoded;
+}
+
+function customerServiceConnectionSessions(customerService = {}) {
+  customerService.connectionSessions = Array.isArray(customerService.connectionSessions)
+    ? customerService.connectionSessions.slice(0, 30)
+    : [];
+  return customerService.connectionSessions;
+}
+
+function getCustomerServiceConnectionSession(data, sessionId = "", options = {}) {
+  const customerService = ensureCustomerServiceState(data);
+  const session = customerServiceConnectionSessions(customerService)
+    .find((item) => item.id === String(sessionId || ""));
+  if (!session) {
+    const error = new Error("Customer-service connection session not found.");
+    error.statusCode = 404;
+    error.code = "CUSTOMER_SERVICE_CONNECTION_NOT_FOUND";
+    throw error;
+  }
+  if (session.binding !== customerServiceConnectionBinding(data, options.env || process.env)) {
+    const error = new Error("This connection session belongs to a different account or workspace.");
+    error.statusCode = 403;
+    error.code = "CUSTOMER_SERVICE_CONNECTION_TENANT_MISMATCH";
+    throw error;
+  }
+  if (Date.parse(session.expiresAt || "") <= Date.now() && session.status !== "connected") {
+    session.status = "expired";
+    session.step = "expired";
+  }
+  return { customerService, session };
+}
+
+function publicCustomerServiceConnectionSession(session = {}, provider = null) {
+  const safeProvider = provider || customerServiceConnectionProvider(session.platform);
+  return {
+    id: session.id,
+    platform: session.platform,
+    status: session.status,
+    step: session.step,
+    strategy: session.strategy,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    expiresAt: session.expiresAt,
+    selectedStoreIds: Array.isArray(session.selectedStoreIds) ? session.selectedStoreIds : [],
+    stores: Array.isArray(session.stores) ? session.stores : [],
+    callbackUrl: session.callbackUrl || "",
+    authorizationUrl: session.authorizationUrl || "",
+    verification: session.verification || null,
+    error: session.error || null,
+    provider: {
+      platform: safeProvider.platform,
+      strategy: session.strategy || safeProvider.strategy,
+      oauthReady: Boolean(safeProvider.oauthReady),
+      ownerAction: safeProvider.ownerAction,
+      administrator: safeProvider.administrator,
+      estimate: safeProvider.estimate,
+      permissions: safeProvider.permissions,
+      docsUrl: safeProvider.docsUrl,
+    },
+  };
+}
+
+function customerServiceConnectionAuthorizationUrl(data, session, provider, env = process.env) {
+  if (!provider.oauthReady) return "";
+  const authorizationUrl = new URL(provider.authorizationUrl);
+  authorizationUrl.searchParams.set(provider.clientIdParam, provider.clientId);
+  authorizationUrl.searchParams.set("response_type", "code");
+  authorizationUrl.searchParams.set(provider.redirectUriParam, provider.redirectUri);
+  authorizationUrl.searchParams.set("state", customerServiceConnectionState(data, session, env));
+  if (provider.scope) authorizationUrl.searchParams.set(provider.scopeParam, provider.scope);
+  return authorizationUrl.toString();
+}
+
+function customerServiceGuidedCredentials(platform = "") {
+  if (String(platform || "").trim().toLowerCase() === "wechat") {
+    return {
+      token: crypto.randomBytes(18).toString("base64url").slice(0, 24),
+      encodingAesKey: crypto.randomBytes(32).toString("base64url").slice(0, 43),
+    };
+  }
+  return {
+    secret: crypto.randomBytes(32).toString("hex"),
+  };
+}
+
+function customerServiceConnectionStores(customerService = {}, platform = "") {
+  return (customerService.stores || [])
+    .filter((store) => store.platform === platform)
+    .map((store) => ({
+      id: store.id,
+      externalStoreId: store.externalStoreId || "",
+      name: store.name,
+      platformName: store.platformName,
+      status: store.status,
+    }));
+}
+
+function customerServiceRequestOrigin(req = {}, env = process.env) {
+  const configured = String(env.LAMBOO_PUBLIC_APP_URL || env.PUBLIC_APP_URL || "").trim().replace(/\/+$/, "");
+  if (configured) return configured;
+  const forwardedProto = String(req.headers?.["x-forwarded-proto"] || "").split(",")[0].trim();
+  const protocol = forwardedProto || (req.socket?.encrypted ? "https" : "http");
+  const forwardedHost = String(req.headers?.["x-forwarded-host"] || "").split(",")[0].trim();
+  const host = forwardedHost || String(req.headers?.host || "").trim();
+  return host ? `${protocol}://${host}` : "";
+}
+
+function createCustomerServiceConnectionSession(data, input = {}, options = {}) {
+  let customerService = ensureCustomerServiceState(data);
+  const platform = String(input.platform || "").trim().toLowerCase();
+  const definition = getCustomerServiceAdapterDefinition(platform);
+  const provider = customerServiceConnectionProvider(definition.id, options.env || process.env);
+  const requestedStoreId = String(input.storeId || "").trim();
+  const requestedStore = requestedStoreId
+    ? customerService.stores.find((store) => store.id === requestedStoreId && store.platform === definition.id)
+    : customerService.stores.find((store) => store.platform === definition.id);
+  if (requestedStoreId && !requestedStore) {
+    const error = new Error("The selected store does not belong to this platform or workspace.");
+    error.statusCode = 404;
+    error.code = "CUSTOMER_SERVICE_CONNECTION_STORE_NOT_FOUND";
+    throw error;
+  }
+  const createdAt = now();
+  const session = {
+    id: id("cs_connect"),
+    platform: definition.id,
+    binding: customerServiceConnectionBinding(data, options.env || process.env),
+    strategy: provider.strategy,
+    status: provider.oauthReady ? "awaiting_authorization" : "guided_setup",
+    step: "authorize",
+    selectedStoreIds: requestedStore ? [requestedStore.id] : [],
+    stores: customerServiceConnectionStores(customerService, definition.id),
+    callbackUrl: "",
+    authorizationUrl: "",
+    verification: null,
+    error: null,
+    createdAt,
+    updatedAt: createdAt,
+    expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+  };
+  let credentials = null;
+  if (provider.oauthReady) {
+    session.authorizationUrl = customerServiceConnectionAuthorizationUrl(data, session, provider, options.env || process.env);
+  } else {
+    credentials = customerServiceGuidedCredentials(definition.id);
+    const storeId = requestedStore?.id || requestedStore?.externalStoreId || "";
+    const mode = definition.id === "wechat" ? "wecom_callback" : "webhook";
+    const configPatch = {
+      mode,
+      enabled: true,
+      storeId,
+      accountLabel: requestedStore?.name || "",
+      ...credentials,
+    };
+    updateCustomerServiceChannelConfig(data, definition.id, configPatch);
+    customerService = ensureCustomerServiceState(data);
+    const callbackPath = definition.id === "wechat"
+      ? definition.nativeWebhookPath
+      : definition.webhookPath;
+    const query = definition.id === "wechat" && storeId
+      ? `?storeId=${encodeURIComponent(storeId)}`
+      : "";
+    session.callbackUrl = `${String(options.origin || "").replace(/\/$/, "")}${callbackPath}${query}`;
+    session.credentialsRevealedAt = createdAt;
+  }
+  const sessions = customerServiceConnectionSessions(customerService);
+  sessions.unshift(session);
+  customerService.connectionSessions = sessions.slice(0, 30);
+  return {
+    session: publicCustomerServiceConnectionSession(session, provider),
+    credentials,
+    customerService,
+  };
+}
+
+function updateCustomerServiceConnectionGuidedConfig(data, sessionId = "", input = {}, options = {}) {
+  let { customerService, session } = getCustomerServiceConnectionSession(data, sessionId, options);
+  const allowedFields = ["storeId", "externalStoreId", "accountLabel", "corpId", "openKfid", "appId", "appKey", "clientId", "officialApiBaseUrl", "secret"];
+  const patch = {};
+  for (const key of allowedFields) {
+    if (Object.prototype.hasOwnProperty.call(input || {}, key)) patch[key] = input[key];
+  }
+  const requestedStoreName = String(input?.storeName || "").trim();
+  let selectedStore = String(patch.storeId || "").trim()
+    ? customerService.stores.find((store) => store.id === String(patch.storeId).trim() && store.platform === session.platform)
+    : null;
+  if (patch.storeId && !selectedStore) {
+    const error = new Error("The selected store does not belong to this platform or workspace.");
+    error.statusCode = 404;
+    error.code = "CUSTOMER_SERVICE_CONNECTION_STORE_NOT_FOUND";
+    throw error;
+  }
+  if (!selectedStore && requestedStoreName) {
+    selectedStore = addCustomerServiceStore(data, {
+      platform: session.platform,
+      name: requestedStoreName,
+      externalStoreId: "",
+      aiOn: false,
+    }).store;
+    customerService = ensureCustomerServiceState(data);
+    session = customerServiceConnectionSessions(customerService).find((item) => item.id === sessionId);
+    if (!session) {
+      const error = new Error("Customer-service connection session not found after creating the store.");
+      error.statusCode = 404;
+      error.code = "CUSTOMER_SERVICE_CONNECTION_NOT_FOUND";
+      throw error;
+    }
+    patch.storeId = selectedStore.id;
+  }
+  if (selectedStore) {
+    patch.accountLabel = patch.accountLabel || selectedStore.name;
+    session.selectedStoreIds = [selectedStore.id];
+  }
+  const result = updateCustomerServiceChannelConfig(data, session.platform, patch);
+  const nextCustomerService = ensureCustomerServiceState(data);
+  const nextSession = customerServiceConnectionSessions(nextCustomerService).find((item) => item.id === session.id);
+  nextSession.stores = customerServiceConnectionStores(nextCustomerService, nextSession.platform);
+  nextSession.updatedAt = now();
+  return { result, session: publicCustomerServiceConnectionSession(nextSession), customerService: nextCustomerService };
+}
+
+function verifyCustomerServiceConnectionSession(data, sessionId = "", input = {}, options = {}) {
+  let { customerService, session } = getCustomerServiceConnectionSession(data, sessionId, options);
+  if (input.configuration && typeof input.configuration === "object") {
+    updateCustomerServiceConnectionGuidedConfig(data, session.id, input.configuration, options);
+  }
+  const result = testCustomerServiceChannelConfig(data, session.platform);
+  customerService = ensureCustomerServiceState(data);
+  session = customerServiceConnectionSessions(customerService).find((item) => item.id === sessionId);
+  if (!session) {
+    const error = new Error("Customer-service connection session not found after configuration update.");
+    error.statusCode = 404;
+    error.code = "CUSTOMER_SERVICE_CONNECTION_NOT_FOUND";
+    throw error;
+  }
+  const channel = buildCustomerServiceChannels(customerService, customerService.stores)
+    .find((item) => item.platform === session.platform);
+  const platformVerified = Boolean(
+    channel?.platformVerifiedAt
+      || channel?.callbackVerifiedAt
+      || channel?.lastHandshakeAt
+      || channel?.platformHandshakeStatus === "verified"
+  );
+  session.verification = {
+    checkedAt: now(),
+    localConfigReady: result.status !== "blocked",
+    platformVerified,
+    code: result.code,
+    message: result.message,
+    missing: result.missing || [],
+    invalid: result.invalid || [],
+  };
+  session.stores = customerServiceConnectionStores(customerService, session.platform);
+  if (result.status === "blocked") {
+    session.status = "needs_action";
+    session.step = "authorize";
+  } else if (!platformVerified) {
+    session.status = "waiting_platform";
+    session.step = "verify";
+  } else if (!session.selectedStoreIds.length && session.stores.length > 1) {
+    session.status = "select_store";
+    session.step = "select_store";
+  } else {
+    session.status = "connected";
+    session.step = "complete";
+  }
+  session.updatedAt = now();
+  return {
+    session: publicCustomerServiceConnectionSession(session),
+    result,
+    customerService,
+  };
+}
+
+function selectCustomerServiceConnectionStores(data, sessionId = "", input = {}, options = {}) {
+  let { customerService, session } = getCustomerServiceConnectionSession(data, sessionId, options);
+  const requested = Array.isArray(input.storeIds) ? input.storeIds.map(String).filter(Boolean) : [];
+  const allowed = new Map((session.stores || []).map((store) => [String(store.id), store]));
+  const invalid = requested.filter((storeId) => !allowed.has(storeId));
+  if (!requested.length || invalid.length) {
+    const error = new Error("Select at least one store returned by the authorized platform.");
+    error.statusCode = 400;
+    error.code = "CUSTOMER_SERVICE_CONNECTION_STORE_SELECTION_INVALID";
+    error.invalid = invalid;
+    throw error;
+  }
+  const selected = allowed.get(requested[0]);
+  updateCustomerServiceChannelConfig(data, session.platform, {
+    storeId: selected.id,
+    externalStoreId: selected.externalStoreId || "",
+    accountLabel: selected.name || "",
+  });
+  customerService = ensureCustomerServiceState(data);
+  session = customerServiceConnectionSessions(customerService).find((item) => item.id === sessionId);
+  if (!session) {
+    const error = new Error("Customer-service connection session not found after store selection.");
+    error.statusCode = 404;
+    error.code = "CUSTOMER_SERVICE_CONNECTION_NOT_FOUND";
+    throw error;
+  }
+  session.selectedStoreIds = requested;
+  const channel = buildCustomerServiceChannels(customerService, customerService.stores)
+    .find((item) => item.platform === session.platform);
+  const platformVerified = Boolean(channel?.platformVerifiedAt || channel?.callbackVerifiedAt || channel?.lastHandshakeAt);
+  session.status = platformVerified ? "connected" : "waiting_platform";
+  session.step = platformVerified ? "complete" : "verify";
+  session.updatedAt = now();
+  return { session: publicCustomerServiceConnectionSession(session), customerService };
+}
+
+async function exchangeCustomerServiceOAuthCode(provider, code = "") {
+  const body = new URLSearchParams({
+    grant_type: "authorization_code",
+    [provider.codeParam]: code,
+    [provider.redirectUriParam]: provider.redirectUri,
+    [provider.clientIdParam]: provider.clientId,
+  });
+  const headers = { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" };
+  if (provider.tokenAuthMode === "basic") {
+    headers.Authorization = `Basic ${Buffer.from(`${provider.clientId}:${provider.clientSecret}`).toString("base64")}`;
+  } else {
+    body.set(provider.clientSecretParam, provider.clientSecret);
+  }
+  const response = await fetch(provider.tokenUrl, { method: "POST", headers, body: body.toString() });
+  const text = await response.text();
+  let payload = {};
+  try {
+    payload = text ? JSON.parse(text) : {};
+  } catch {
+    payload = {};
+  }
+  const accessToken = String(payload.access_token || payload.accessToken || payload.data?.access_token || payload.data?.accessToken || "").trim();
+  if (!response.ok || !accessToken) {
+    const error = new Error("The official platform did not return a usable access token.");
+    error.statusCode = 502;
+    error.code = "CUSTOMER_SERVICE_OAUTH_TOKEN_EXCHANGE_FAILED";
+    throw error;
+  }
+  return {
+    accessToken,
+    refreshToken: String(payload.refresh_token || payload.refreshToken || payload.data?.refresh_token || "").trim(),
+    expiresIn: Number(payload.expires_in || payload.expiresIn || payload.data?.expires_in || 0),
+  };
+}
+
+async function discoverCustomerServiceOAuthStores(provider, accessToken, fallbackStores = []) {
+  if (!provider.storesUrl) return fallbackStores;
+  const response = await fetch(provider.storesUrl, {
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
+  });
+  const text = await response.text();
+  let payload = {};
+  try {
+    payload = text ? JSON.parse(text) : {};
+  } catch {
+    payload = {};
+  }
+  if (!response.ok) {
+    const error = new Error("Official authorization succeeded, but the store list could not be loaded.");
+    error.statusCode = 502;
+    error.code = "CUSTOMER_SERVICE_STORE_DISCOVERY_FAILED";
+    throw error;
+  }
+  const items = Array.isArray(payload) ? payload
+    : Array.isArray(payload.stores) ? payload.stores
+      : Array.isArray(payload.data?.stores) ? payload.data.stores
+        : Array.isArray(payload.data) ? payload.data
+          : [];
+  return items.map((item) => ({
+    id: String(item.id || item.storeId || item.shopId || item.shop_id || ""),
+    externalStoreId: String(item.externalStoreId || item.storeId || item.shopId || item.shop_id || item.id || ""),
+    name: String(item.name || item.storeName || item.shopName || item.shop_name || "已授权店铺"),
+    platformName: customerServiceConnectionExperience[provider.platform]?.ownerAction || provider.platform,
+    status: "authorized",
+  })).filter((item) => item.id);
+}
+
+async function completeCustomerServiceOAuthCallback(data, platform = "", query = {}, options = {}) {
+  const provider = customerServiceConnectionProvider(platform, options.env || process.env);
+  if (!provider.oauthReady) {
+    const error = new Error("Official OAuth is not configured for this platform. Use guided connection instead.");
+    error.statusCode = 409;
+    error.code = "CUSTOMER_SERVICE_OAUTH_NOT_CONFIGURED";
+    throw error;
+  }
+  const state = verifyCustomerServiceConnectionState(data, query.state, options.env || process.env);
+  if (state.platform !== provider.platform) {
+    const error = new Error("The returned platform does not match the connection request.");
+    error.statusCode = 400;
+    error.code = "CUSTOMER_SERVICE_AUTH_PLATFORM_MISMATCH";
+    throw error;
+  }
+  let { customerService, session } = getCustomerServiceConnectionSession(data, state.sessionId, options);
+  if (session.authorizationConsumedAt) {
+    const error = new Error("This official authorization response has already been used. Start a new connection to authorize again.");
+    error.statusCode = 409;
+    error.code = "CUSTOMER_SERVICE_AUTH_STATE_ALREADY_USED";
+    throw error;
+  }
+  session.authorizationConsumedAt = now();
+  const code = String(query[provider.codeParam] || query.code || "").trim();
+  if (!code) {
+    session.status = "blocked";
+    session.step = "authorize";
+    session.error = {
+      code: String(query.error || "CUSTOMER_SERVICE_OAUTH_CODE_MISSING"),
+      message: String(query.error_description || "The platform did not return an authorization code."),
+    };
+    session.updatedAt = now();
+    return { session: publicCustomerServiceConnectionSession(session, provider), customerService };
+  }
+  const tokens = await exchangeCustomerServiceOAuthCode(provider, code);
+  const fallbackStores = customerServiceConnectionStores(customerService, provider.platform);
+  const discoveredStores = await discoverCustomerServiceOAuthStores(provider, tokens.accessToken, fallbackStores);
+  const normalizedStores = [];
+  for (const remoteStore of discoveredStores) {
+    customerService = ensureCustomerServiceState(data);
+    const existing = customerService.stores.find((store) => (
+      store.platform === provider.platform
+        && (store.id === remoteStore.id || store.externalStoreId === remoteStore.externalStoreId)
+    ));
+    if (existing) {
+      existing.externalStoreId = remoteStore.externalStoreId || existing.externalStoreId;
+      existing.name = remoteStore.name || existing.name;
+      existing.updatedAt = now();
+      normalizedStores.push({
+        id: existing.id,
+        externalStoreId: existing.externalStoreId,
+        name: existing.name,
+        platformName: existing.platformName,
+        status: "authorized",
+      });
+      continue;
+    }
+    const created = addCustomerServiceStore(data, {
+      platform: provider.platform,
+      name: remoteStore.name,
+      externalStoreId: remoteStore.externalStoreId || remoteStore.id,
+      aiOn: false,
+    }).store;
+    normalizedStores.push({
+      id: created.id,
+      externalStoreId: created.externalStoreId,
+      name: created.name,
+      platformName: created.platformName,
+      status: "authorized",
+    });
+  }
+  customerService = ensureCustomerServiceState(data);
+  session = customerServiceConnectionSessions(customerService).find((item) => item.id === state.sessionId);
+  session.stores = normalizedStores;
+  const firstStoreId = session.selectedStoreIds[0] || session.stores[0]?.id || "";
+  updateCustomerServiceChannelConfig(data, provider.platform, {
+    mode: "official_api",
+    enabled: true,
+    storeId: firstStoreId,
+    ...(provider.platform === "taobao" || provider.platform === "jd" ? { appKey: provider.clientId } : {}),
+    ...(provider.platform === "pdd" ? { clientId: provider.clientId } : {}),
+    accessToken: tokens.accessToken,
+    refreshToken: tokens.refreshToken,
+  });
+  customerService = ensureCustomerServiceState(data);
+  session = customerServiceConnectionSessions(customerService).find((item) => item.id === state.sessionId);
+  if (!firstStoreId) {
+    session.status = "needs_action";
+    session.step = "select_store";
+    session.error = {
+      code: "CUSTOMER_SERVICE_AUTHORIZED_STORE_LIST_EMPTY",
+      message: "官方授权已完成，但平台没有返回可管理的店铺。请确认当前账号拥有店铺管理权限。",
+    };
+    session.updatedAt = now();
+    return { session: publicCustomerServiceConnectionSession(session, provider), customerService };
+  }
+  markCustomerServiceChannelPlatformVerified(data, provider.platform, {
+    source: "official_oauth",
+    method: "GET",
+    storeId: firstStoreId,
+  });
+  customerService = ensureCustomerServiceState(data);
+  session = customerServiceConnectionSessions(customerService).find((item) => item.id === state.sessionId);
+  session.status = session.stores.length > 1 ? "select_store" : "connected";
+  session.step = session.stores.length > 1 ? "select_store" : "complete";
+  session.selectedStoreIds = session.stores.length === 1 ? [session.stores[0].id] : session.selectedStoreIds;
+  session.verification = {
+    checkedAt: now(),
+    localConfigReady: true,
+    platformVerified: true,
+    code: "CUSTOMER_SERVICE_OFFICIAL_AUTHORIZED",
+    message: "官方账号授权已完成。",
+  };
+  session.updatedAt = now();
+  return { session: publicCustomerServiceConnectionSession(session, provider), customerService };
+}
+
 const customerServiceSecretFieldKeys = new Set(["clientSecret", "accessToken", "refreshToken", "token", "secret", "encodingAesKey"]);
 const customerServiceCorruptedStringValues = new Set([
   "[object Object]",
@@ -2156,7 +2809,12 @@ function validateCustomerServiceChannelConfig(platform, config = {}) {
 }
 
 function sanitizeCustomerServiceForClient(customerService = {}) {
-  return redactSecrets(normalizeCustomerServiceState(customerService || {}));
+  const normalized = normalizeCustomerServiceState(customerService || {});
+  const safe = redactSecrets(normalized);
+  safe.connectionSessions = (normalized.connectionSessions || []).map((session) => (
+    publicCustomerServiceConnectionSession(session)
+  ));
+  return safe;
 }
 
 function buildCustomerServiceChannels(customerService = {}, stores = []) {
@@ -2873,6 +3531,9 @@ function normalizeCustomerServiceState(customerService = {}) {
     automationRules: Array.isArray(customerService.automationRules) ? customerService.automationRules : [],
     webhookEvents: Array.isArray(customerService.webhookEvents) ? customerService.webhookEvents.slice(0, 200) : [],
     retryQueue: Array.isArray(customerService.retryQueue) ? customerService.retryQueue.slice(0, 200) : [],
+    connectionSessions: Array.isArray(customerService.connectionSessions)
+      ? customerService.connectionSessions.slice(0, 30)
+      : [],
   };
   const channels = buildCustomerServiceChannels(customerService, stores);
   for (const channel of channels) {
@@ -4220,7 +4881,7 @@ async function appendCustomerServiceInboundDecisionMessage(data, input = {}) {
 }
 
 async function ingestCustomerServiceInboundMessage(data, input = {}) {
-  const customerService = ensureCustomerServiceState(data);
+  let customerService = ensureCustomerServiceState(data);
   const eventType = String(input.eventType || input.type || "message.received");
   if (eventType !== "message.received") {
     const error = new Error(`Unsupported customer service inbound event: ${eventType}`);
@@ -4253,6 +4914,7 @@ async function ingestCustomerServiceInboundMessage(data, input = {}) {
     platformInbound: true,
     source: String(input.source || `${store.platform}_inbound`),
   });
+  customerService = result.customerService || ensureCustomerServiceState(data);
   const channels = buildCustomerServiceChannels(customerService, customerService.stores);
   const eventAt = now();
   customerService.channels = channels.map((channel) => (
@@ -4271,6 +4933,7 @@ async function ingestCustomerServiceInboundMessage(data, input = {}) {
       }
       : channel
   ));
+  result.customerService = customerService;
   return result;
 }
 
@@ -31947,6 +32610,11 @@ function buildClientState(data) {
   const normalizedData = normalizeRuntimeData(data);
   const redactedData = redactSecrets(normalizedData);
   const clientState = { ...redactedData, summary: summarize(normalizedData), evalCases: getEvaluationCases(normalizedData) };
+  if (clientState.customerService) {
+    clientState.customerService.connectionSessions = (normalizedData.customerService?.connectionSessions || []).map((session) => (
+      publicCustomerServiceConnectionSession(session)
+    ));
+  }
   clientState.profile = sanitizeProfileForClient(normalizedData.profile || {});
   clientState.deploymentTargets = buildDeploymentTargetOptions(normalizedData.profile || {});
   clientState.industryPacks = getIndustryPacks();
@@ -33891,6 +34559,173 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { ...result, state: buildClientState(data) });
     } catch (error) {
       return sendError(res, error.statusCode || 500, error.message, { code: error.code });
+    }
+  }
+
+  if (method === "POST" && pathname === "/api/customer-service/connections/start") {
+    try {
+      const body = await parseJson(req);
+      const result = createCustomerServiceConnectionSession(data, body || {}, {
+        origin: customerServiceRequestOrigin(req),
+      });
+      const event = recordCustomerServiceEvent(data, "channel_connection_started", {
+        sessionId: result.session.id,
+        platform: result.session.platform,
+        strategy: result.session.strategy,
+        storeIds: result.session.selectedStoreIds,
+      });
+      saveData(data);
+      await persistCustomerServiceProduction(data, "channel_connection_started");
+      broadcastCustomerServiceEvent(data, event);
+      return sendJson(res, 201, {
+        session: result.session,
+        credentials: result.credentials,
+        customerService: sanitizeCustomerServiceForClient(result.customerService),
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Customer service connection could not be started", {
+        code: error.code || "CUSTOMER_SERVICE_CONNECTION_START_FAILED",
+      });
+    }
+  }
+
+  const customerServiceConnectionCallbackMatch = pathname.match(/^\/api\/customer-service\/connections\/oauth\/callback\/([^/]+)$/);
+  if (method === "GET" && customerServiceConnectionCallbackMatch) {
+    try {
+      const platform = decodeURIComponent(customerServiceConnectionCallbackMatch[1]);
+      const result = await completeCustomerServiceOAuthCallback(
+        data,
+        platform,
+        Object.fromEntries(url.searchParams.entries()),
+      );
+      const event = recordCustomerServiceEvent(data, "channel_official_authorized", {
+        sessionId: result.session.id,
+        platform: result.session.platform,
+        status: result.session.status,
+      });
+      saveData(data);
+      await persistCustomerServiceProduction(data, "channel_official_authorized");
+      broadcastCustomerServiceEvent(data, event);
+      res.writeHead(302, {
+        Location: `/?csConnection=${encodeURIComponent(result.session.id)}`,
+        "Cache-Control": "no-store",
+      });
+      res.end();
+      return;
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Official platform authorization failed", {
+        code: error.code || "CUSTOMER_SERVICE_OAUTH_CALLBACK_FAILED",
+      });
+    }
+  }
+
+  const customerServiceConnectionMatch = pathname.match(/^\/api\/customer-service\/connections\/([^/]+)$/);
+  if (method === "GET" && customerServiceConnectionMatch) {
+    try {
+      const { customerService, session } = getCustomerServiceConnectionSession(
+        data,
+        decodeURIComponent(customerServiceConnectionMatch[1]),
+      );
+      return sendJson(res, 200, {
+        session: publicCustomerServiceConnectionSession(session),
+        customerService: sanitizeCustomerServiceForClient(customerService),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Customer service connection was not found", {
+        code: error.code || "CUSTOMER_SERVICE_CONNECTION_NOT_FOUND",
+      });
+    }
+  }
+
+  const customerServiceConnectionConfigMatch = pathname.match(/^\/api\/customer-service\/connections\/([^/]+)\/configuration$/);
+  if (method === "PATCH" && customerServiceConnectionConfigMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = updateCustomerServiceConnectionGuidedConfig(
+        data,
+        decodeURIComponent(customerServiceConnectionConfigMatch[1]),
+        body || {},
+      );
+      saveData(data);
+      await persistCustomerServiceProduction(data, "channel_connection_guided_config_updated");
+      return sendJson(res, 200, {
+        session: result.session,
+        customerService: sanitizeCustomerServiceForClient(result.customerService),
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Customer service connection details could not be saved", {
+        code: error.code || "CUSTOMER_SERVICE_CONNECTION_CONFIG_FAILED",
+        missing: error.missing || [],
+        invalid: error.invalid || [],
+        details: error.details || {},
+      });
+    }
+  }
+
+  const customerServiceConnectionVerifyMatch = pathname.match(/^\/api\/customer-service\/connections\/([^/]+)\/verify$/);
+  if (method === "POST" && customerServiceConnectionVerifyMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = verifyCustomerServiceConnectionSession(
+        data,
+        decodeURIComponent(customerServiceConnectionVerifyMatch[1]),
+        body || {},
+      );
+      const event = recordCustomerServiceEvent(data, "channel_connection_checked", {
+        sessionId: result.session.id,
+        platform: result.session.platform,
+        status: result.session.status,
+        verificationCode: result.result.code,
+      });
+      saveData(data);
+      await persistCustomerServiceProduction(data, "channel_connection_checked");
+      broadcastCustomerServiceEvent(data, event);
+      return sendJson(res, result.result.status === "blocked" ? 409 : 200, {
+        session: result.session,
+        result: result.result,
+        customerService: sanitizeCustomerServiceForClient(result.customerService),
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Customer service connection check failed", {
+        code: error.code || "CUSTOMER_SERVICE_CONNECTION_VERIFY_FAILED",
+        missing: error.missing || [],
+        invalid: error.invalid || [],
+        details: error.details || {},
+      });
+    }
+  }
+
+  const customerServiceConnectionStoresMatch = pathname.match(/^\/api\/customer-service\/connections\/([^/]+)\/stores$/);
+  if (method === "POST" && customerServiceConnectionStoresMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = selectCustomerServiceConnectionStores(
+        data,
+        decodeURIComponent(customerServiceConnectionStoresMatch[1]),
+        body || {},
+      );
+      const event = recordCustomerServiceEvent(data, "channel_connection_stores_selected", {
+        sessionId: result.session.id,
+        platform: result.session.platform,
+        storeIds: result.session.selectedStoreIds,
+        status: result.session.status,
+      });
+      saveData(data);
+      await persistCustomerServiceProduction(data, "channel_connection_stores_selected");
+      broadcastCustomerServiceEvent(data, event);
+      return sendJson(res, 200, {
+        session: result.session,
+        customerService: sanitizeCustomerServiceForClient(result.customerService),
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Customer service stores could not be selected", {
+        code: error.code || "CUSTOMER_SERVICE_CONNECTION_STORE_SELECTION_FAILED",
+        invalid: error.invalid || [],
+      });
     }
   }
 

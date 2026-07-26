@@ -48,6 +48,7 @@
     "check:customer-service-inbound": "node scripts/customer-service-inbound-regression-check.js",
     "check:customer-service-adapter": "node scripts/customer-service-adapter-regression-check.js",
     "check:customer-service-wecom": "node scripts/customer-service-wecom-callback-regression-check.js",
+    "check:customer-service-connection": "node scripts/customer-service-connection-regression-check.js",
     "check:customer-service-production": "node scripts/customer-service-production-core-regression-check.js",
     "check:customer-service-persistence": "node scripts/customer-service-persistence-regression-check.js",
     "check:industry-packs": "node scripts/industry-packs-regression-check.js",
