@@ -6,6 +6,7 @@ const { buildSkillCapabilitiesForClient } = require("../server");
 
 const root = path.resolve(__dirname, "..");
 const appSource = fs.readFileSync(path.join(root, "public", "app.js"), "utf8");
+const cssSource = fs.readFileSync(path.join(root, "public", "styles.css"), "utf8");
 const serverSource = fs.readFileSync(path.join(root, "server.js"), "utf8");
 const mojibakePattern = /�|杩炴帴|鐢ㄤ簬|涓鸿繖|鏈湴|閰嶇疆|绠＄悊|鏀粯|鍙栨秷|淇濆瓨/;
 
@@ -91,8 +92,98 @@ assert.match(
 );
 assert.match(
   appSource,
-  /推荐装载 \$\{escapeHtml\(recommendation\.name\)\}/,
+  /推荐装载 \$\{escapeHtml\(recommendationPlugin\.name\)\}/,
   "empty capability slots must support task-linked recommendations",
+);
+assert.match(
+  appSource,
+  /data-integration-dock-search[\s\S]*?我想让 lamboo 能/,
+  "the plugin library must expose an owner-language capability search",
+);
+assert.match(
+  appSource,
+  /data-integration-dock-search aria-label="用老板语言搜索能力"/,
+  "capability search should expose an owner-readable accessible name",
+);
+assert.match(
+  appSource,
+  /businessPurpose: "发送企业微信群消息、审批提醒、任务结果和经营日报"/,
+  "owner-facing plugin cards must describe business value instead of provider jargon",
+);
+assert.match(
+  cssSource,
+  /\.plugin-dock-list \.plugin-module \.plugin-copy small[\s\S]*?display: -webkit-box !important/,
+  "the plugin library must visibly render each capability's business purpose",
+);
+for (const categoryLabel of [
+  "推荐给你",
+  "邮箱与日历",
+  "文件与知识",
+  "店铺与订单",
+  "企业消息",
+  "部署与通知",
+  "更多高级能力",
+]) {
+  assert.match(
+    appSource,
+    new RegExp(categoryLabel),
+    `the plugin library must expose the ${categoryLabel} owner category`,
+  );
+}
+assert.match(
+  appSource,
+  /getIntegrationRecommendationPlan[\s\S]*?recentMissions[\s\S]*?getIndustryPackConnectors/,
+  "slot recommendations must combine current mission, recent missions, and the bound industry system",
+);
+assert.match(
+  appSource,
+  /recommendationBySlot[\s\S]*?emptySlots\.slice\(0,\s*recommendationPlan\.length\)/,
+  "each recommendation must be assigned to one empty slot instead of repeating across every slot",
+);
+assert.doesNotMatch(
+  appSource.match(/function renderIntegrations\([\s\S]*?function getLegacyIntegrationSocketSlots/)?.[0] || "",
+  /recommendations\[index\s*%/,
+  "recommendations must not repeat through modulo assignment",
+);
+assert.match(
+  appSource,
+  /data-load-integration-task-capabilities[\s\S]*?一键装载所需能力/,
+  "task-linked recommendations must support one-click loading",
+);
+assert.match(
+  appSource,
+  /if \(!firstPending && demand\.mission\?\.id\)[\s\S]*?resumeMissionAfterIntegrationConfiguration/,
+  "one-click loading must immediately resume a blocked mission when every required capability is already authorized",
+);
+assert.match(
+  appSource,
+  /integrationPlacementConflict[\s\S]*?交换位置[\s\S]*?替换能力/,
+  "occupied capability slots must ask the owner to swap or replace",
+);
+assert.match(
+  appSource,
+  /current\[socketId\]\s*=\s*\[pluginId\]/,
+  "a normal capability slot must contain one plugin instead of silently stacking plugins",
+);
+assert.match(
+  appSource,
+  /integration-config-backdrop[\s\S]*?integration-config-drawer/,
+  "integration authorization must use a right-side drawer presentation",
+);
+assert.match(
+  appSource,
+  /会读取或修改什么/,
+  "business-first integration details must disclose read and write scope",
+);
+assert.match(
+  appSource,
+  /remainingPluginIds[\s\S]*?openNextIntegrationAuthorization/,
+  "one-click loading must guide remaining authorizations before resuming the original mission",
+);
+assert.match(
+  appSource,
+  /integration-load-signal/,
+  "successful drag loading must expose a connection signal animation",
 );
 assert.match(
   fs.readFileSync(path.join(root, "public", "styles.css"), "utf8"),
@@ -113,6 +204,11 @@ assert.doesNotMatch(
   serverSource.match(/function skillOwnerSummaryForClient[\s\S]*?const CLIENT_HIDDEN_SYSTEM_SKILL_IDS/)?.[0] || "",
   mojibakePattern,
   "server-generated integration summaries must not contain mojibake",
+);
+assert.doesNotMatch(
+  appSource.match(/function renderIntegrations\([\s\S]*?function getLegacyIntegrationSocketSlots/)?.[0] || "",
+  mojibakePattern,
+  "the owner-visible integration workbench must not contain mojibake",
 );
 
 const data = {
