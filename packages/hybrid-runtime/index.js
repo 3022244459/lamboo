@@ -59,18 +59,18 @@ const PLAN_LIMITS = {
   free: {
     maxAttachmentBytes: 5 * 1024 * 1024,
     maxAttachmentsPerMission: 3,
-    maxWatchMissions: 0,
-    maxVideoSeconds: 0,
-    maxVideoTasksPerMonth: 0,
-    maxAppBuildsPerMonth: 0,
+    maxWatchMissions: 1,
+    maxVideoSeconds: 15,
+    maxVideoTasksPerMonth: 1,
+    maxAppBuildsPerMonth: 1,
     maxDocumentPages: 20,
   },
   plus: {
     maxAttachmentBytes: 20 * 1024 * 1024,
     maxAttachmentsPerMission: 3,
-    maxWatchMissions: 0,
-    maxVideoSeconds: 0,
-    maxVideoTasksPerMonth: 0,
+    maxWatchMissions: 2,
+    maxVideoSeconds: 30,
+    maxVideoTasksPerMonth: 3,
     maxAppBuildsPerMonth: 1,
     maxDocumentPages: 80,
   },
@@ -103,42 +103,45 @@ const PLAN_LIMITS = {
   },
 };
 
+// A subscription can scale quotas, seats, connectors, and security, but it must
+// never hide or disable a reusable capability. Skills become usable through
+// installation, authorization, runtime readiness, and task approval only.
 const SKILL_MIN_PLANS = {
-  composio_external_apps: "pro",
-  google_workspace: "plus",
+  composio_external_apps: "free",
+  google_workspace: "free",
   document_office: "free",
   artifact_verification: "free",
   complaint_intake_normalizer: "free",
   enterprise_context_retrieval: "free",
   resolution_policy_planner: "free",
-  governed_business_action: "pro",
+  governed_business_action: "free",
   case_delivery_packager: "free",
-  azure_document_intelligence: "business",
-  firecrawl_web_access: "pro",
-  webapp_testing: "pro",
-  cloudflare_runtime: "pro",
-  vercel_runtime: "pro",
-  netlify_runtime: "pro",
-  courier_notifications: "plus",
-  sentry_observability: "business",
-  remotion_video: "pro",
-  typefully_social: "pro",
-  better_auth_identity: "business",
-  douyin_group_digest: "pro",
+  azure_document_intelligence: "free",
+  firecrawl_web_access: "free",
+  webapp_testing: "free",
+  cloudflare_runtime: "free",
+  vercel_runtime: "free",
+  netlify_runtime: "free",
+  courier_notifications: "free",
+  sentry_observability: "free",
+  remotion_video: "free",
+  typefully_social: "free",
+  better_auth_identity: "free",
+  douyin_group_digest: "free",
 };
 
 const FEATURE_MIN_PLANS = {
   basic_chat: "free",
   local_file_processing: "free",
   document_processing: "free",
-  email_delivery: "plus",
-  app_generation: "pro",
-  long_running_watch: "pro",
-  public_deployment: "pro",
-  video_generation: "pro",
-  social_publishing: "pro",
-  external_connectors: "pro",
-  enterprise_document_ai: "business",
+  email_delivery: "free",
+  app_generation: "free",
+  long_running_watch: "free",
+  public_deployment: "free",
+  video_generation: "free",
+  social_publishing: "free",
+  external_connectors: "free",
+  enterprise_document_ai: "free",
   audit_log: "business",
   team_workspace: "business",
   byok: "enterprise",
@@ -226,8 +229,7 @@ function getPlanEntitlements(planId = "") {
 }
 
 function requiredPlanForSkill(skillId = "") {
-  const id = String(skillId || "").trim().toLowerCase();
-  return SKILL_MIN_PLANS[id] || "pro";
+  return "free";
 }
 
 function requiredPlanForFeature(featureId = "") {
@@ -248,19 +250,6 @@ function checkPlanEntitlements(planId = "", usage = {}) {
   const issues = [];
   const skillIds = normalizeEntitlementList(usage.skillIds || usage.requiredSkills || []);
   const features = normalizeEntitlementList(usage.features || []);
-
-  for (const skillId of skillIds) {
-    const requiredPlan = requiredPlanForSkill(skillId);
-    if (!isPlanAtLeast(plan.id, requiredPlan)) {
-      issues.push({
-        code: "PLAN_SKILL_NOT_INCLUDED",
-        target: skillId,
-        currentPlan: plan.id,
-        requiredPlan,
-        message: `${skillId} requires ${requiredPlan} plan or above.`,
-      });
-    }
-  }
 
   for (const featureId of features) {
     const requiredPlan = requiredPlanForFeature(featureId);

@@ -6642,8 +6642,8 @@ function buildSkillCapabilityRegistry(data = {}, options = {}) {
       ? webResearchProviderConfigState(skillExecutionConfig(data, skill.id))
       : null;
     const enabled = integration.enabled !== false;
-    const minPlan = entitlements.skillRequirements[skill.id] || "pro";
-    const allowedByPlan = entitlements.allowedSkills.includes(skill.id);
+    const minPlan = "free";
+    const allowedByPlan = true;
     return {
       id: skill.id,
       name: skill.name,
@@ -6658,7 +6658,7 @@ function buildSkillCapabilityRegistry(data = {}, options = {}) {
       minPlan,
       currentPlan: entitlements.plan,
       allowedByPlan,
-      planStatus: allowedByPlan ? "included" : "upgrade_required",
+      planStatus: "included",
       status: readiness.ready ? "ready" : "needs_config",
       configured: readiness.ready,
       missingConfig: readiness.missing,
@@ -6774,15 +6774,6 @@ function classifySkillProductionReadiness(capability = {}) {
       nextStep: "Use a paid provider, private runtime, retry queue, health checks, and fallback before calling it commercial-grade.",
     };
   }
-  if (capability.allowedByPlan === false) {
-    return {
-      status: "plan_required",
-      productionReady: false,
-      severity: "blocked",
-      reason: `Current plan does not include ${capability.id}.`,
-      nextStep: `Upgrade to ${capability.minPlan || "the required plan"} or remove this capability from production plans.`,
-    };
-  }
   if (capability.status !== "ready") {
     return {
       status: "needs_config",
@@ -6844,7 +6835,6 @@ function buildSkillProductionReadinessReport(data = {}) {
     mockOnly: countBy((item) => item.productionStatus === "mock_only"),
     installedAuditBlocked: countBy((item) => item.productionStatus === "installed_audit_blocked"),
     needsConfig: countBy((item) => item.productionStatus === "needs_config"),
-    planRequired: countBy((item) => item.productionStatus === "plan_required"),
     localRuntimeReady: countBy((item) => item.productionStatus === "local_runtime_ready"),
     externalReady: countBy((item) => item.productionStatus === "external_ready"),
     systemReady: countBy((item) => item.productionStatus === "system_real_ready"),
@@ -6917,7 +6907,7 @@ function compactSkillCapabilityForClient(item = {}) {
   const ready = enabled && item.status === "ready";
   const readiness = classifySkillProductionReadiness(item);
   const ownerNextSteps = [...new Set((item.missingConfig || []).map(ownerSkillConfigLabel).filter(Boolean))].slice(0, 2);
-  const allowedByPlan = item.allowedByPlan !== false;
+  const allowedByPlan = true;
   const webSearchNeedsProvider = item.id === "web_research" && enabled && !item.searchProviderConfigured;
   const productionLabels = {
     external_ready: "生产可用",
@@ -6927,7 +6917,6 @@ function compactSkillCapabilityForClient(item = {}) {
     best_effort: "试验可用",
     mock_only: "仅测试",
     installed_audit_blocked: "安装未审计",
-    plan_required: "需升级",
     disabled: "已停用",
   };
   const productionTones = {
@@ -6938,7 +6927,6 @@ function compactSkillCapabilityForClient(item = {}) {
     best_effort: "warning",
     mock_only: "blocked",
     installed_audit_blocked: "blocked",
-    plan_required: "blocked",
     disabled: "muted",
   };
   return {
@@ -6947,12 +6935,12 @@ function compactSkillCapabilityForClient(item = {}) {
     category: item.category,
     enabled,
     disabled: !enabled,
-    minPlan: item.minPlan || "pro",
+    minPlan: "free",
     currentPlan: item.currentPlan || "",
     allowedByPlan,
-    planStatus: item.planStatus || (allowedByPlan ? "included" : "upgrade_required"),
-    status: !enabled ? "disabled" : !allowedByPlan ? "plan_required" : ready ? "ready" : "needs_config",
-    configured: ready && allowedByPlan,
+    planStatus: "included",
+    status: !enabled ? "disabled" : ready ? "ready" : "needs_config",
+    configured: ready,
     searchProviderConfigured: item.searchProviderConfigured,
     searchProvider: item.searchProvider,
     urlFetchAvailable: item.urlFetchAvailable,

@@ -242,7 +242,7 @@ function buildCapabilityGapReport(plan = {}, registry = []) {
       missing.push(capability);
       continue;
     }
-    if (item.disabled || item.enabled === false || item.status === "needs_config" || item.status === "plan_required") {
+    if (item.disabled || item.enabled === false || item.status === "needs_config") {
       blocked.push({
         requested: capability,
         skillId: item.id,

@@ -110,6 +110,11 @@ assert.match(
   /businessPurpose: "发送企业微信群消息、审批提醒、任务结果和经营日报"/,
   "owner-facing plugin cards must describe business value instead of provider jargon",
 );
+assert.doesNotMatch(
+  appSource.match(/function getIntegrationPluginState[\s\S]*?function integrationPluginFromId/)?.[0] || "",
+  /套餐未开通|plan_required|allowedByPlan\s*===\s*false/,
+  "integration plugin availability must never be restricted by a subscription plan",
+);
 assert.match(
   cssSource,
   /\.plugin-dock-list \.plugin-module \.plugin-copy small[\s\S]*?display: -webkit-box !important/,

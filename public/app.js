@@ -12201,9 +12201,6 @@ function getIntegrationPluginState(plugin = {}, slotted = false) {
       label: plugin.ready ? "系统底座 · 已启用" : "系统底座 · 待配置",
     };
   }
-  if (plugin.allowedByPlan === false || plugin.status === "plan_required") {
-    return { tone: "blocked", label: "套餐未开通" };
-  }
   if (plugin.enabled === false) {
     return { tone: "muted", label: `${slotted ? "已装载" : "未装载"} · 已停用` };
   }
@@ -12635,7 +12632,7 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       ready,
       enabled,
       status: skillState.status || "needs_config",
-      allowedByPlan: skillState.allowedByPlan !== false,
+      allowedByPlan: true,
       capabilities: skillState.capabilities || [id],
       permissions: skillState.permissions || [],
       productionStatus: skillState.productionStatus || "",
@@ -13248,9 +13245,6 @@ function ownerSkillSummary(item = {}) {
 function ownerSkillNextStep(item = {}) {
   const serverNextStep = cleanDisplayText(item.ownerNextStep || "").trim();
   if (serverNextStep && !containsMojibakeText(serverNextStep)) return serverNextStep;
-  if (item.status === "plan_required" || item.allowedByPlan === false) {
-    return `升级到 ${item.minPlan || "Pro"} 套餐后可使用此能力。`;
-  }
   if (item.status === "ready") return "CEO 可以直接调用此能力。";
   const missing = skillNextStepOwnerLabels(item);
   return missing ? `下一步：${missing}` : "下一步：完成授权";
