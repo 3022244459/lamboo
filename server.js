@@ -730,6 +730,571 @@ function workspaceAccountId(data = {}) {
   return String(data?.[WORKSPACE_ACCOUNT_SYMBOL] || "").trim();
 }
 
+const INTEGRATION_CONNECTION_ALLOWED_FIELDS = new Set([
+  "accountLabel",
+  "endpoint",
+  "searchEndpoint",
+  "indexName",
+  "accountId",
+  "projectId",
+  "orgId",
+  "tenantId",
+  "delegatedUser",
+  "webhookUrl",
+  "defaultRecipient",
+  "provider",
+  "apiKey",
+  "accessToken",
+  "refreshToken",
+  "clientId",
+  "clientSecret",
+  "searchKey",
+  "serviceAccountJson",
+]);
+
+const INTEGRATION_CONNECTION_DEFINITIONS = {
+  composio_external_apps: {
+    administrator: "企业应用管理员",
+    estimate: "约 2 分钟",
+    permissions: ["连接你确认的外部应用", "代表当前工作区执行已授权动作"],
+    required: [["apiKey"]],
+  },
+  google_workspace: {
+    administrator: "Google Workspace 管理员或账号本人",
+    estimate: "约 1 分钟",
+    permissions: ["读取你选择的 Gmail、Drive、日历与文档", "仅在任务明确要求时发送邮件或修改文件"],
+    required: [["accessToken"], ["serviceAccountJson"], ["clientId", "clientSecret", "refreshToken"]],
+  },
+  azure_document_intelligence: {
+    administrator: "Azure 资源管理员",
+    estimate: "约 2 分钟",
+    permissions: ["调用文档解析资源", "读取你明确提交的文档内容"],
+    required: [["endpoint", "apiKey"]],
+  },
+  firecrawl_web_access: {
+    administrator: "Firecrawl 账号管理员",
+    estimate: "约 1 分钟",
+    permissions: ["抓取任务指定的公开网页", "记录网页采集用量与结果"],
+    required: [["apiKey"]],
+  },
+  web_research: {
+    administrator: "搜索服务账号管理员",
+    estimate: "约 1 分钟",
+    permissions: ["检索公开网页", "保存来源、引用与检索审计"],
+    required: [["provider", "apiKey"]],
+  },
+  cloudflare_runtime: {
+    administrator: "Cloudflare 账号管理员",
+    estimate: "约 2 分钟",
+    permissions: ["读取账号与项目列表", "仅在老板批准的部署任务中创建或更新资源"],
+    required: [["apiKey", "accountId"]],
+  },
+  vercel_runtime: {
+    administrator: "Vercel 账号或 Team 管理员",
+    estimate: "约 1 分钟",
+    permissions: ["读取账号或 Team 信息", "仅在老板批准的部署任务中创建部署"],
+    required: [["accessToken"]],
+  },
+  netlify_runtime: {
+    administrator: "Netlify 账号管理员",
+    estimate: "约 1 分钟",
+    permissions: ["读取账号与站点信息", "仅在老板批准的部署任务中创建部署"],
+    required: [["accessToken"]],
+  },
+  courier_notifications: {
+    administrator: "通知渠道管理员",
+    estimate: "约 2 分钟",
+    permissions: ["向老板指定的收件人或群聊发送通知", "记录发送结果与失败原因"],
+    required: [["apiKey"], ["webhookUrl"]],
+  },
+  sentry_observability: {
+    administrator: "Sentry 组织管理员",
+    estimate: "约 2 分钟",
+    permissions: ["读取指定组织的错误与 Issue", "把确认的问题回流为 QA 任务"],
+    required: [["apiKey", "orgId"]],
+  },
+  typefully_social: {
+    administrator: "Typefully 账号管理员",
+    estimate: "约 1 分钟",
+    permissions: ["读取内容队列", "仅在老板确认后安排或发布内容"],
+    required: [["apiKey"]],
+  },
+  better_auth_identity: {
+    administrator: "企业空间管理员",
+    estimate: "约 2 分钟",
+    permissions: ["管理当前企业空间的登录与角色", "保护会话、设备与权限边界"],
+    required: [["clientSecret"]],
+  },
+};
+
+function integrationConnectionDefinition(skillId = "", capability = {}, env = process.env, origin = "") {
+  const normalizedId = normalizeSkillId(skillId);
+  const base = INTEGRATION_CONNECTION_DEFINITIONS[normalizedId] || {
+    administrator: "服务商账号管理员",
+    estimate: "约 2 分钟",
+    permissions: ["读取当前工作区明确授权的资源", "仅在老板确认的任务中执行外部动作"],
+    required: [["apiKey"], ["accessToken"]],
+  };
+  const oauthProvider = integrationOAuthProvider(normalizedId, env, origin);
+  return {
+    skillId: normalizedId,
+    name: capability.name || normalizedId,
+    provider: capability.provider || "",
+    builtIn: Boolean(capability.builtIn || capability.requiresConfig === false),
+    strategy: oauthProvider.oauthReady ? "official_oauth" : "guided_setup",
+    oauthReady: oauthProvider.oauthReady,
+    ownerAction: oauthProvider.oauthReady
+      ? "使用官方账号登录并确认授权"
+      : "打开官方平台创建当前企业专属凭证，再由 lamboo 自动检测",
+    administrator: base.administrator,
+    estimate: base.estimate,
+    permissions: base.permissions,
+    required: base.required,
+    docsUrl: oauthProvider.docsUrl || "",
+    setupUrl: oauthProvider.setupUrl || "",
+  };
+}
+
+function integrationConnectionBinding(data = {}, env = process.env) {
+  const accountId = workspaceAccountId(data)
+    || String(data.accountControl?.account?.accountId || "").trim();
+  const workspaceId = String(data.accountControl?.account?.workspaceId || accountId).trim();
+  if (!accountId || !workspaceId) {
+    const error = new Error("Account login is required before connecting an integration.");
+    error.statusCode = 401;
+    error.code = "ACCOUNT_LOGIN_REQUIRED";
+    throw error;
+  }
+  const secret = env.APP_AUTH_SECRET || env.DEEPSEEK_API_KEY || env.GEMINI_API_KEY || "lamboo-local-auth-secret";
+  return crypto.createHmac("sha256", secret)
+    .update(`${accountId}:${workspaceId}:integration-connection`)
+    .digest("hex");
+}
+
+function integrationConnectionSessions(data = {}) {
+  data.integrationConnectionSessions = Array.isArray(data.integrationConnectionSessions)
+    ? data.integrationConnectionSessions.slice(0, 50)
+    : [];
+  return data.integrationConnectionSessions;
+}
+
+function getIntegrationConnectionSession(data = {}, sessionId = "", options = {}) {
+  const session = integrationConnectionSessions(data)
+    .find((item) => item.id === String(sessionId || ""));
+  if (!session) {
+    const error = new Error("Integration connection session not found.");
+    error.statusCode = 404;
+    error.code = "INTEGRATION_CONNECTION_NOT_FOUND";
+    throw error;
+  }
+  if (session.binding !== integrationConnectionBinding(data, options.env || process.env)) {
+    const error = new Error("This integration connection belongs to a different account or workspace.");
+    error.statusCode = 403;
+    error.code = "INTEGRATION_CONNECTION_TENANT_MISMATCH";
+    throw error;
+  }
+  if (Date.parse(session.expiresAt || "") <= Date.now() && session.status !== "connected") {
+    session.status = "expired";
+    session.step = "expired";
+  }
+  return session;
+}
+
+function publicIntegrationConnectionSession(session = {}, definition = {}) {
+  return {
+    id: session.id,
+    skillId: session.skillId,
+    status: session.status,
+    step: session.step,
+    strategy: session.strategy,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    expiresAt: session.expiresAt,
+    authorizationUrl: session.authorizationUrl || "",
+    resources: Array.isArray(session.resources) ? session.resources : [],
+    selectedResourceIds: Array.isArray(session.selectedResourceIds) ? session.selectedResourceIds : [],
+    verification: session.verification || null,
+    error: session.error || null,
+    provider: {
+      skillId: session.skillId,
+      name: definition.name || session.skillId,
+      provider: definition.provider || "",
+      strategy: session.strategy || definition.strategy,
+      oauthReady: Boolean(definition.oauthReady),
+      ownerAction: definition.ownerAction || "",
+      administrator: definition.administrator || "",
+      estimate: definition.estimate || "",
+      permissions: definition.permissions || [],
+      docsUrl: definition.docsUrl || "",
+      setupUrl: definition.setupUrl || "",
+    },
+  };
+}
+
+function integrationConnectionState(data, session, env = process.env) {
+  const payload = Buffer.from(JSON.stringify({
+    sessionId: session.id,
+    skillId: session.skillId,
+    expiresAt: session.expiresAt,
+    nonce: session.oauthNonce,
+    binding: integrationConnectionBinding(data, env),
+  })).toString("base64url");
+  const secret = env.APP_AUTH_SECRET || env.DEEPSEEK_API_KEY || env.GEMINI_API_KEY || "lamboo-local-auth-secret";
+  const signature = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  return `${payload}.${signature}`;
+}
+
+function verifyIntegrationConnectionState(data, value = "", env = process.env) {
+  const [payload, signature] = String(value || "").split(".");
+  if (!payload || !signature) {
+    const error = new Error("Integration authorization state is missing or invalid.");
+    error.statusCode = 400;
+    error.code = "INTEGRATION_AUTH_STATE_INVALID";
+    throw error;
+  }
+  const secret = env.APP_AUTH_SECRET || env.DEEPSEEK_API_KEY || env.GEMINI_API_KEY || "lamboo-local-auth-secret";
+  const expected = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  const left = Buffer.from(signature);
+  const right = Buffer.from(expected);
+  if (left.length !== right.length || !crypto.timingSafeEqual(left, right)) {
+    const error = new Error("Integration authorization state signature is invalid.");
+    error.statusCode = 401;
+    error.code = "INTEGRATION_AUTH_STATE_INVALID";
+    throw error;
+  }
+  let decoded;
+  try {
+    decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+  } catch {
+    const error = new Error("Integration authorization state cannot be decoded.");
+    error.statusCode = 400;
+    error.code = "INTEGRATION_AUTH_STATE_INVALID";
+    throw error;
+  }
+  if (decoded.binding !== integrationConnectionBinding(data, env)) {
+    const error = new Error("This authorization belongs to a different account or workspace.");
+    error.statusCode = 403;
+    error.code = "INTEGRATION_AUTH_TENANT_MISMATCH";
+    throw error;
+  }
+  if (Date.parse(decoded.expiresAt || "") <= Date.now()) {
+    const error = new Error("This integration authorization has expired.");
+    error.statusCode = 410;
+    error.code = "INTEGRATION_AUTH_STATE_EXPIRED";
+    throw error;
+  }
+  return decoded;
+}
+
+function integrationOAuthProvider(skillId = "", env = process.env, origin = "") {
+  const normalizedId = normalizeSkillId(skillId);
+  if (normalizedId !== "google_workspace") return { oauthReady: false };
+  const clientId = String(env.LAMBOO_GOOGLE_OAUTH_CLIENT_ID || env.GOOGLE_CLIENT_ID || "").trim();
+  const clientSecret = String(env.LAMBOO_GOOGLE_OAUTH_CLIENT_SECRET || env.GOOGLE_CLIENT_SECRET || "").trim();
+  const redirectUri = String(
+    env.LAMBOO_GOOGLE_OAUTH_REDIRECT_URI
+      || `${String(origin || env.LAMBOO_PUBLIC_APP_URL || env.PUBLIC_APP_URL || "").replace(/\/+$/, "")}/api/integrations/connections/oauth/callback/google_workspace`,
+  ).trim();
+  const authorizationUrl = String(env.LAMBOO_GOOGLE_OAUTH_AUTHORIZE_URL || "https://accounts.google.com/o/oauth2/v2/auth").trim();
+  const tokenUrl = String(env.LAMBOO_GOOGLE_OAUTH_TOKEN_URL || "https://oauth2.googleapis.com/token").trim();
+  const resourceUrl = String(env.LAMBOO_GOOGLE_OAUTH_RESOURCE_URL || "https://openidconnect.googleapis.com/v1/userinfo").trim();
+  const scope = String(
+    env.LAMBOO_GOOGLE_OAUTH_SCOPE
+      || "openid email profile https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/calendar",
+  ).trim();
+  return {
+    oauthReady: Boolean(clientId && clientSecret && redirectUri && authorizationUrl && tokenUrl),
+    clientId,
+    clientSecret,
+    redirectUri,
+    authorizationUrl,
+    tokenUrl,
+    resourceUrl,
+    scope,
+    docsUrl: "https://developers.google.com/workspace/guides/auth-overview",
+    setupUrl: "https://accounts.google.com/",
+  };
+}
+
+function integrationAuthorizationUrl(data, session, provider, env = process.env) {
+  if (!provider.oauthReady) return "";
+  const authorizationUrl = new URL(provider.authorizationUrl);
+  authorizationUrl.searchParams.set("client_id", provider.clientId);
+  authorizationUrl.searchParams.set("redirect_uri", provider.redirectUri);
+  authorizationUrl.searchParams.set("response_type", "code");
+  authorizationUrl.searchParams.set("scope", provider.scope);
+  authorizationUrl.searchParams.set("access_type", "offline");
+  authorizationUrl.searchParams.set("prompt", "consent");
+  authorizationUrl.searchParams.set("state", integrationConnectionState(data, session, env));
+  return authorizationUrl.toString();
+}
+
+function integrationConnectionResource(session = {}, input = {}) {
+  const label = String(
+    input.accountLabel
+      || input.delegatedUser
+      || input.projectId
+      || input.orgId
+      || input.accountId
+      || session.skillId,
+  ).trim();
+  return {
+    id: id("integration_resource"),
+    externalId: String(input.delegatedUser || input.projectId || input.orgId || input.accountId || "").trim(),
+    name: label || "已授权账号",
+    type: String(input.resourceType || "account"),
+  };
+}
+
+function createIntegrationConnectionSession(data = {}, input = {}, options = {}) {
+  const skillId = normalizeSkillId(input.skillId || input.id);
+  const capability = getSkillCapabilityById(data, skillId, { includeUnreadyInstalled: true });
+  if (!capability) {
+    const error = new Error("Skill capability not found.");
+    error.statusCode = 404;
+    error.code = "SKILL_NOT_FOUND";
+    throw error;
+  }
+  const origin = String(options.origin || "").replace(/\/+$/, "");
+  const definition = integrationConnectionDefinition(skillId, capability, options.env || process.env, origin);
+  const provider = integrationOAuthProvider(skillId, options.env || process.env, origin);
+  const createdAt = now();
+  const builtIn = ["document_office", "webapp_testing", "remotion_video", "artifact_verification"].includes(skillId);
+  const session = {
+    id: id("integration_connect"),
+    skillId,
+    binding: integrationConnectionBinding(data, options.env || process.env),
+    strategy: builtIn ? "built_in" : definition.strategy,
+    status: builtIn ? "connected" : definition.oauthReady ? "awaiting_authorization" : "guided_setup",
+    step: builtIn ? "complete" : "authorize",
+    oauthNonce: crypto.randomBytes(18).toString("base64url"),
+    oauthStateConsumedAt: "",
+    authorizationUrl: "",
+    resources: [],
+    selectedResourceIds: [],
+    verification: builtIn
+      ? { connectionVerified: true, externalProviderContacted: false, message: "系统内置能力已就绪，无需第三方授权。" }
+      : null,
+    error: null,
+    createdAt,
+    updatedAt: createdAt,
+    expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+  };
+  if (definition.oauthReady) {
+    session.authorizationUrl = integrationAuthorizationUrl(data, session, provider, options.env || process.env);
+  }
+  const sessions = integrationConnectionSessions(data);
+  sessions.unshift(session);
+  data.integrationConnectionSessions = sessions.slice(0, 50);
+  return {
+    session: publicIntegrationConnectionSession(session, definition),
+    capability,
+  };
+}
+
+function validateIntegrationConnectionConfiguration(definition = {}, input = {}) {
+  const configuration = {};
+  for (const field of INTEGRATION_CONNECTION_ALLOWED_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(input || {}, field)) continue;
+    const value = String(input[field] ?? "").trim();
+    if (value && value !== "<configured>") configuration[field] = value;
+  }
+  const current = input.current && typeof input.current === "object" ? input.current : {};
+  const present = (field) => Boolean(configuration[field] || (current[field] && current[field] !== "<configured>"));
+  const requiredSets = definition.required || [];
+  const validRequiredSet = requiredSets.some((fields) => fields.every(present));
+  if (!validRequiredSet && requiredSets.length) {
+    const bestMissing = requiredSets
+      .map((fields) => fields.filter((field) => !present(field)))
+      .sort((left, right) => left.length - right.length)[0] || [];
+    const error = new Error("Connection authorization is incomplete.");
+    error.statusCode = 400;
+    error.code = "INTEGRATION_CONNECTION_CONFIG_REQUIRED";
+    error.missing = bestMissing;
+    throw error;
+  }
+  return configuration;
+}
+
+function updateIntegrationConnectionConfiguration(data = {}, sessionId = "", input = {}, options = {}) {
+  const session = getIntegrationConnectionSession(data, sessionId, options);
+  if (session.strategy === "official_oauth") {
+    const error = new Error("This integration must be connected through official OAuth.");
+    error.statusCode = 409;
+    error.code = "INTEGRATION_OFFICIAL_OAUTH_REQUIRED";
+    throw error;
+  }
+  const capability = getSkillCapabilityById(data, session.skillId, { includeUnreadyInstalled: true });
+  const definition = integrationConnectionDefinition(session.skillId, capability, options.env || process.env, options.origin || "");
+  const current = normalizeProfile(data.profile || {}).integrations?.[session.skillId] || {};
+  const configuration = validateIntegrationConnectionConfiguration(definition, { ...input, current });
+  updateSkillIntegrationConfig(data, session.skillId, { enabled: true, mode: "real", ...configuration });
+  const resource = integrationConnectionResource(session, configuration);
+  session.resources = [resource];
+  session.selectedResourceIds = [];
+  session.status = "select_resource";
+  session.step = "select_resource";
+  session.error = null;
+  session.updatedAt = now();
+  return {
+    session: publicIntegrationConnectionSession(session, definition),
+    capability: getSkillCapabilityById(data, session.skillId),
+  };
+}
+
+function selectIntegrationConnectionResources(data = {}, sessionId = "", input = {}, options = {}) {
+  const session = getIntegrationConnectionSession(data, sessionId, options);
+  const requested = [...new Set((Array.isArray(input.resourceIds) ? input.resourceIds : [])
+    .map((value) => String(value || "").trim())
+    .filter(Boolean))];
+  const available = new Set((session.resources || []).map((resource) => resource.id));
+  if (!requested.length || requested.some((resourceId) => !available.has(resourceId))) {
+    const error = new Error("Select at least one resource authorized for this workspace.");
+    error.statusCode = 400;
+    error.code = "INTEGRATION_RESOURCE_SELECTION_INVALID";
+    throw error;
+  }
+  session.selectedResourceIds = requested;
+  session.status = "verifying";
+  session.step = "verify";
+  session.updatedAt = now();
+  const capability = getSkillCapabilityById(data, session.skillId, { includeUnreadyInstalled: true });
+  const definition = integrationConnectionDefinition(session.skillId, capability, options.env || process.env, options.origin || "");
+  return { session: publicIntegrationConnectionSession(session, definition) };
+}
+
+async function verifyIntegrationConnectionSession(data = {}, sessionId = "", input = {}, options = {}) {
+  const session = getIntegrationConnectionSession(data, sessionId, options);
+  if (!session.selectedResourceIds?.length && session.resources?.length) {
+    const error = new Error("Choose the account or resource for this workspace before verification.");
+    error.statusCode = 409;
+    error.code = "INTEGRATION_RESOURCE_SELECTION_REQUIRED";
+    throw error;
+  }
+  const result = await testSkillCapability(data, session.skillId, {
+    mode: "real",
+    timeoutMs: Number(input.timeoutMs || 12000),
+  });
+  const output = result.toolRun?.output || {};
+  const ok = result.toolRun?.status === "completed";
+  session.status = ok ? "connected" : "needs_config";
+  session.step = ok ? "complete" : "authorize";
+  session.verification = {
+    status: result.toolRun?.status || "blocked",
+    toolRunId: result.toolRun?.id || "",
+    connectionVerified: Boolean(output.connectionVerified),
+    externalProviderContacted: Boolean(output.externalProviderContacted),
+    configurationPresent: ok,
+    message: ok
+      ? output.connectionVerified
+        ? "官方服务已返回有效响应，连接完成。"
+        : "授权配置已保存并通过结构检查；首次真实任务会继续验证服务商响应。"
+      : result.toolRun?.error || output.message || "连接检测未通过。",
+    checkedAt: now(),
+  };
+  session.error = ok ? null : { code: output.code || "INTEGRATION_CONNECTION_CHECK_FAILED", message: session.verification.message };
+  session.updatedAt = now();
+  const capability = getSkillCapabilityById(data, session.skillId, { includeUnreadyInstalled: true });
+  const definition = integrationConnectionDefinition(session.skillId, capability, options.env || process.env, options.origin || "");
+  return {
+    session: publicIntegrationConnectionSession(session, definition),
+    result: session.verification,
+    toolRun: result.toolRun,
+    capability,
+  };
+}
+
+async function completeIntegrationOAuthCallback(data = {}, skillId = "", query = {}, options = {}) {
+  const decoded = verifyIntegrationConnectionState(data, query.state, options.env || process.env);
+  if (normalizeSkillId(skillId) !== normalizeSkillId(decoded.skillId)) {
+    const error = new Error("OAuth provider does not match this integration connection.");
+    error.statusCode = 400;
+    error.code = "INTEGRATION_AUTH_PROVIDER_MISMATCH";
+    throw error;
+  }
+  const session = getIntegrationConnectionSession(data, decoded.sessionId, options);
+  if (session.oauthNonce !== decoded.nonce) {
+    const error = new Error("OAuth state does not match the current connection transaction.");
+    error.statusCode = 401;
+    error.code = "INTEGRATION_AUTH_STATE_INVALID";
+    throw error;
+  }
+  if (session.oauthStateConsumedAt) {
+    const error = new Error("This OAuth authorization state was already used.");
+    error.statusCode = 409;
+    error.code = "INTEGRATION_AUTH_STATE_ALREADY_USED";
+    throw error;
+  }
+  const provider = integrationOAuthProvider(session.skillId, options.env || process.env, options.origin || "");
+  if (!provider.oauthReady) {
+    const error = new Error("Official OAuth is not configured for this integration.");
+    error.statusCode = 409;
+    error.code = "INTEGRATION_OAUTH_PROVIDER_NOT_READY";
+    throw error;
+  }
+  const code = String(query.code || "").trim();
+  if (!code) {
+    const error = new Error("OAuth authorization code is missing.");
+    error.statusCode = 400;
+    error.code = "INTEGRATION_OAUTH_CODE_REQUIRED";
+    throw error;
+  }
+  session.oauthStateConsumedAt = now();
+  const tokenResponse = await fetch(provider.tokenUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id: provider.clientId,
+      client_secret: provider.clientSecret,
+      redirect_uri: provider.redirectUri,
+    }),
+  });
+  const tokenPayload = await tokenResponse.json().catch(() => ({}));
+  if (!tokenResponse.ok || !tokenPayload.access_token) {
+    const error = new Error(tokenPayload.error_description || tokenPayload.error || "Official OAuth token exchange failed.");
+    error.statusCode = 502;
+    error.code = "INTEGRATION_OAUTH_TOKEN_EXCHANGE_FAILED";
+    throw error;
+  }
+  let resourceProfile = {};
+  if (provider.resourceUrl) {
+    const resourceResponse = await fetch(provider.resourceUrl, {
+      headers: { Authorization: `Bearer ${tokenPayload.access_token}` },
+    });
+    if (resourceResponse.ok) resourceProfile = await resourceResponse.json().catch(() => ({}));
+  }
+  updateSkillIntegrationConfig(data, session.skillId, {
+    enabled: true,
+    mode: "real",
+    accessToken: tokenPayload.access_token,
+    refreshToken: tokenPayload.refresh_token || "",
+    accountLabel: resourceProfile.email || resourceProfile.name || "Google Workspace",
+    delegatedUser: resourceProfile.email || "",
+  });
+  session.resources = [{
+    id: id("integration_resource"),
+    externalId: String(resourceProfile.sub || resourceProfile.id || resourceProfile.email || "").trim(),
+    name: String(resourceProfile.email || resourceProfile.name || "Google Workspace 账号").trim(),
+    type: "workspace_account",
+  }];
+  session.selectedResourceIds = [];
+  session.status = "select_resource";
+  session.step = "select_resource";
+  session.verification = {
+    status: "authorized",
+    connectionVerified: true,
+    externalProviderContacted: true,
+    message: "官方账号授权成功，请选择要交给当前工作区使用的账号。",
+    checkedAt: now(),
+  };
+  session.updatedAt = now();
+  const capability = getSkillCapabilityById(data, session.skillId, { includeUnreadyInstalled: true });
+  const definition = integrationConnectionDefinition(session.skillId, capability, options.env || process.env, options.origin || "");
+  return { session: publicIntegrationConnectionSession(session, definition) };
+}
+
 function normalizeDataForPersistence(nextData, previousData = null) {
   const persistedData = readPersistedDataForSecretPreservation(previousData);
   rememberCustomerServiceSecrets(persistedData);
@@ -760,7 +1325,7 @@ function writeRuntimeData(normalizedData, reason = "saveData", options = {}) {
   const protectedData = protectSecrets(normalizedData, { baseDir: DATA_DIR, scope: "runtime-data" });
   const accountId = String(options.accountId || "").trim();
   const protectedWorkspace = accountId && options.workspaceData && typeof options.workspaceData === "object"
-    ? protectSecrets(options.workspaceData, { baseDir: DATA_DIR, scope: "runtime-data" })
+    ? protectSecrets(options.workspaceData, { baseDir: DATA_DIR, scope: `runtime-data:account:${accountId}` })
     : null;
   let outboxIntent = null;
   let rootControlOutboxIntent = null;
@@ -30927,6 +31492,9 @@ function normalizeRuntimeData(data) {
     attachments: (data.attachments || []).map(normalizeAttachment),
     documentSources: (data.documentSources || []).map(normalizeDocumentSource),
     customerService: normalizeCustomerServiceState(data.customerService || {}),
+    integrationConnectionSessions: Array.isArray(data.integrationConnectionSessions)
+      ? data.integrationConnectionSessions.slice(0, 50)
+      : [],
     profile: normalizeProfile(data.profile || {}),
   };
   if (!normalized.customerService?.emptyWorkspace) {
@@ -32615,6 +33183,11 @@ function buildClientState(data) {
       publicCustomerServiceConnectionSession(session)
     ));
   }
+  clientState.integrationConnectionSessions = (normalizedData.integrationConnectionSessions || []).map((session) => {
+    const capability = getSkillCapabilityById(normalizedData, session.skillId, { includeUnreadyInstalled: true }) || {};
+    const definition = integrationConnectionDefinition(session.skillId, capability);
+    return publicIntegrationConnectionSession(session, definition);
+  });
   clientState.profile = sanitizeProfileForClient(normalizedData.profile || {});
   clientState.deploymentTargets = buildDeploymentTargetOptions(normalizedData.profile || {});
   clientState.industryPacks = getIndustryPacks();
@@ -34559,6 +35132,148 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { ...result, state: buildClientState(data) });
     } catch (error) {
       return sendError(res, error.statusCode || 500, error.message, { code: error.code });
+    }
+  }
+
+  if (method === "POST" && pathname === "/api/integrations/connections/start") {
+    try {
+      const body = await parseJson(req);
+      const result = createIntegrationConnectionSession(data, {
+        skillId: body?.skillId,
+      }, {
+        origin: customerServiceRequestOrigin(req),
+      });
+      saveData(data);
+      return sendJson(res, 201, {
+        session: result.session,
+        capability: compactSkillCapabilityForClient(result.capability),
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Integration connection could not be started", {
+        code: error.code || "INTEGRATION_CONNECTION_START_FAILED",
+      });
+    }
+  }
+
+  const integrationConnectionCallbackMatch = pathname.match(/^\/api\/integrations\/connections\/oauth\/callback\/([^/]+)$/);
+  if (method === "GET" && integrationConnectionCallbackMatch) {
+    try {
+      const skillId = decodeURIComponent(integrationConnectionCallbackMatch[1]);
+      const result = await completeIntegrationOAuthCallback(
+        data,
+        skillId,
+        Object.fromEntries(url.searchParams.entries()),
+        { origin: customerServiceRequestOrigin(req) },
+      );
+      saveData(data);
+      res.writeHead(302, {
+        Location: `/?integrationConnection=${encodeURIComponent(result.session.id)}`,
+        "Cache-Control": "no-store",
+      });
+      res.end();
+      return;
+    } catch (error) {
+      saveData(data);
+      return sendError(res, error.statusCode || 500, error.message || "Official integration authorization failed", {
+        code: error.code || "INTEGRATION_OAUTH_CALLBACK_FAILED",
+      });
+    }
+  }
+
+  const integrationConnectionMatch = pathname.match(/^\/api\/integrations\/connections\/([^/]+)$/);
+  if (method === "GET" && integrationConnectionMatch) {
+    try {
+      const session = getIntegrationConnectionSession(
+        data,
+        decodeURIComponent(integrationConnectionMatch[1]),
+      );
+      const capability = getSkillCapabilityById(data, session.skillId, { includeUnreadyInstalled: true }) || {};
+      const definition = integrationConnectionDefinition(
+        session.skillId,
+        capability,
+        process.env,
+        customerServiceRequestOrigin(req),
+      );
+      return sendJson(res, 200, {
+        session: publicIntegrationConnectionSession(session, definition),
+        capability: compactSkillCapabilityForClient(capability),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Integration connection was not found", {
+        code: error.code || "INTEGRATION_CONNECTION_NOT_FOUND",
+      });
+    }
+  }
+
+  const integrationConnectionConfigMatch = pathname.match(/^\/api\/integrations\/connections\/([^/]+)\/configuration$/);
+  if (method === "PATCH" && integrationConnectionConfigMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = updateIntegrationConnectionConfiguration(
+        data,
+        decodeURIComponent(integrationConnectionConfigMatch[1]),
+        body || {},
+        { origin: customerServiceRequestOrigin(req) },
+      );
+      saveData(data);
+      return sendJson(res, 200, {
+        session: result.session,
+        capability: compactSkillCapabilityForClient(result.capability),
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Integration connection details could not be saved", {
+        code: error.code || "INTEGRATION_CONNECTION_CONFIG_FAILED",
+        missing: error.missing || [],
+      });
+    }
+  }
+
+  const integrationConnectionResourcesMatch = pathname.match(/^\/api\/integrations\/connections\/([^/]+)\/resources$/);
+  if (method === "POST" && integrationConnectionResourcesMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = selectIntegrationConnectionResources(
+        data,
+        decodeURIComponent(integrationConnectionResourcesMatch[1]),
+        body || {},
+        { origin: customerServiceRequestOrigin(req) },
+      );
+      saveData(data);
+      return sendJson(res, 200, {
+        session: result.session,
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Integration resources could not be selected", {
+        code: error.code || "INTEGRATION_RESOURCE_SELECTION_FAILED",
+      });
+    }
+  }
+
+  const integrationConnectionVerifyMatch = pathname.match(/^\/api\/integrations\/connections\/([^/]+)\/verify$/);
+  if (method === "POST" && integrationConnectionVerifyMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = await verifyIntegrationConnectionSession(
+        data,
+        decodeURIComponent(integrationConnectionVerifyMatch[1]),
+        body || {},
+        { origin: customerServiceRequestOrigin(req) },
+      );
+      saveData(data);
+      return sendJson(res, result.session.status === "connected" ? 200 : 409, {
+        session: result.session,
+        result: result.result,
+        toolRun: result.toolRun,
+        capability: compactSkillCapabilityForClient(result.capability),
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Integration connection check failed", {
+        code: error.code || "INTEGRATION_CONNECTION_VERIFY_FAILED",
+      });
     }
   }
 

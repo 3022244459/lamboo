@@ -21684,6 +21684,80 @@ body,
   padding: 2px 15px 15px;
 }
 
+.integration-connect-modal .readme-modal-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.integration-connect-steps {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.integration-tenant-safety,
+.integration-verification-note {
+  display: grid;
+  gap: 5px;
+  padding: 13px 15px;
+  border: 1px solid #bbf7d0;
+  border-radius: 16px;
+  background: #f0fdf4;
+  color: #166534;
+}
+
+.integration-tenant-safety strong {
+  font-size: 12px;
+}
+
+.integration-tenant-safety span,
+.integration-verification-note {
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.integration-connect-guide-form {
+  display: grid;
+  gap: 14px;
+}
+
+.integration-connect-fields,
+.integration-connect-advanced-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px;
+}
+
+.integration-connect-advanced-fields {
+  padding: 2px 15px 15px;
+}
+
+.integration-connect-help {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.integration-resource-avatar {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 12px;
+  background: #e8efff;
+  color: #2563eb;
+  font-size: 13px;
+  font-weight: 850;
+}
+
+.integration-resource-grid label {
+  grid-template-columns: auto auto minmax(0, 1fr);
+}
+
+.integration-verification-note {
+  max-width: 620px;
+  text-align: left;
+}
+
 .cs-store-modal,
 .cs-knowledge-modal {
   width: min(760px, calc(100vw - 40px));
@@ -28391,6 +28465,11 @@ body .integration-placement-options small {
   }
 
   body .integration-placement-options {
+    grid-template-columns: 1fr;
+  }
+
+  body .integration-connect-fields,
+  body .integration-connect-advanced-fields {
     grid-template-columns: 1fr;
   }
 }

@@ -1615,6 +1615,28 @@ const skillConfigDefinitions = {
       { name: "projectId", label: "项目或 Worker 名称", placeholder: "例如 ai-delivery-workbench" },
     ],
   },
+  vercel_runtime: {
+    title: "连接 Vercel 发布账号",
+    summary: "用于把网页和小应用部署成可分享的公网地址；部署前仍会由 CEO 向老板确认。",
+    docsUrl: "https://vercel.com/docs/rest-api",
+    setupUrl: "https://vercel.com/account/tokens",
+    fields: [
+      { name: "accessToken", label: "Vercel 授权令牌", type: "password", required: true, placeholder: "在 Vercel Account Tokens 中创建" },
+      { name: "accountId", label: "Team ID", placeholder: "个人账号可留空" },
+      { name: "accountLabel", label: "账号备注", placeholder: "例如：公司 Vercel Team" },
+    ],
+  },
+  netlify_runtime: {
+    title: "连接 Netlify 发布账号",
+    summary: "用于把网页和小应用部署成可分享的公网地址；部署前仍会由 CEO 向老板确认。",
+    docsUrl: "https://docs.netlify.com/api-and-cli-guides/api-guides/get-started-with-api/",
+    setupUrl: "https://app.netlify.com/user/applications#personal-access-tokens",
+    fields: [
+      { name: "accessToken", label: "Netlify 授权令牌", type: "password", required: true, placeholder: "在 Netlify Personal Access Tokens 中创建" },
+      { name: "projectId", label: "Site ID", placeholder: "首次创建站点时可留空" },
+      { name: "accountLabel", label: "账号备注", placeholder: "例如：公司 Netlify 账号" },
+    ],
+  },
   courier_notifications: {
     title: "连接 Courier 多渠道通知",
     summary: "用于邮件、短信、Push、飞书、企业微信或钉钉机器人等通知发送。",
@@ -1970,6 +1992,7 @@ async function loadState() {
   await refreshControlPlaneState({ silent: true });
   ensureStateSelections();
   await resumeCustomerServiceConnectionFromUrl();
+  await resumeIntegrationConnectionFromUrl();
   applyStartupPreferenceOnce();
   applyProfilePreferences();
   maybeShowStartupAuthPrompt();
@@ -2411,8 +2434,297 @@ function renderVideoModal() {
   `;
 }
 
+function integrationConnectionStepIndex(session = null) {
+  if (!session) return 1;
+  const step = String(session.step || "");
+  if (step === "select_resource") return 3;
+  if (step === "verify" || session.status === "verifying" || session.status === "needs_config") return 4;
+  if (step === "complete" || session.status === "connected") return 4;
+  return 2;
+}
+
+function renderIntegrationConnectionSteps(session = null) {
+  const active = integrationConnectionStepIndex(session);
+  const labels = ["连接平台", "确认权限", "选择账号", "自动检测"];
+  return `
+    <ol class="cs-connect-steps integration-connect-steps" aria-label="插件连接进度">
+      ${labels.map((label, index) => {
+        const stepNumber = index + 1;
+        const stateClass = active >= stepNumber ? (active === stepNumber ? "active" : "done") : "";
+        return `<li class="${stateClass}"><span>${active > stepNumber ? "✓" : stepNumber}</span><small>${escapeHtml(label)}</small></li>`;
+      }).join("")}
+    </ol>
+  `;
+}
+
+function integrationConnectionPrimaryFieldNames(skillId = "", fields = []) {
+  const explicit = {
+    google_workspace: ["clientId", "clientSecret", "refreshToken", "delegatedUser"],
+    courier_notifications: ["apiKey", "webhookUrl", "provider", "defaultRecipient"],
+    cloudflare_runtime: ["apiKey", "accountId", "projectId"],
+    vercel_runtime: ["accessToken", "accountId", "accountLabel"],
+    netlify_runtime: ["accessToken", "projectId", "accountLabel"],
+  };
+  if (explicit[skillId]) return explicit[skillId];
+  const required = fields.filter((field) => field.required).map((field) => field.name);
+  const credentials = fields
+    .filter((field) => ["password"].includes(field.type) || ["apiKey", "accessToken"].includes(field.name))
+    .map((field) => field.name);
+  return [...new Set([...required, ...credentials])].slice(0, 4);
+}
+
+function renderIntegrationConnectionField(field = {}, config = {}) {
+  const inputType = field.type || "text";
+  const value = skillConfigValue(config, field);
+  const placeholder = skillConfigPlaceholder(config, field);
+  const control = Array.isArray(field.options)
+    ? `<select class="field skill-config-input" name="${escapeHtml(field.name)}">
+        <option value="">请选择</option>
+        ${field.options.map((option) => {
+          const optionValue = String(option.value || "");
+          return `<option value="${escapeHtml(optionValue)}" ${optionValue === value ? "selected" : ""}>${escapeHtml(option.label || optionValue)}</option>`;
+        }).join("")}
+      </select>`
+    : field.textarea
+      ? `<textarea class="field skill-config-input" name="${escapeHtml(field.name)}" rows="4" placeholder="${escapeHtml(placeholder)}">${escapeHtml(value)}</textarea>`
+      : `<input class="field skill-config-input" name="${escapeHtml(field.name)}" type="${escapeHtml(inputType)}" value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}" autocomplete="off">`;
+  return `
+    <label class="skill-config-field">
+      <span>${escapeHtml(field.label || field.name)}${field.required ? " *" : ""}</span>
+      ${control}
+    </label>
+  `;
+}
+
+function renderIntegrationConnectionIntro(item = {}, definition = {}, plugin = {}) {
+  const permissions = [
+    integrationPluginDataAccessText(plugin || item),
+    "只绑定当前 lamboo 账号与工作区，其他客户无法读取或调用",
+    "涉及发送、部署或写入时，仍遵循任务审批与审计策略",
+  ].filter(Boolean);
+  return `
+    <section class="cs-connect-intro">
+      <div class="cs-connect-owner-summary">
+        <span class="cs-connect-owner-icon">${plugin.icon || renderSkillCapabilityIcon({ category: plugin.category || item.category })}</span>
+        <div>
+          <strong>${item.status === "ready" ? "重新连接或检查授权" : "一键连接这项能力"}</strong>
+          <p>lamboo 会优先使用官方登录或扫码。服务商未开放 OAuth 时，会带你完成一次专属凭证连接，不会把技术表单直接丢给老板。</p>
+        </div>
+      </div>
+      <div class="cs-connect-facts">
+        <article><small>预计用时</small><strong>约 1–2 分钟</strong></article>
+        <article><small>需要人员</small><strong>企业或服务账号管理员</strong></article>
+        <article><small>数据归属</small><strong>仅当前工作区可用</strong></article>
+      </div>
+      <div class="cs-connect-permissions">
+        <strong>连接后会获得什么权限</strong>
+        <ul>${permissions.map((permission) => `<li>${escapeHtml(permission)}</li>`).join("")}</ul>
+      </div>
+      <div class="integration-tenant-safety">
+        <strong>账号隔离保护</strong>
+        <span>本次连接事务、OAuth state、凭证引用和资源选择都由服务端绑定当前登录账号；前端无法指定或切换客户归属。</span>
+      </div>
+      <div class="modal-actions cs-connect-actions">
+        <button class="btn" type="button" data-close-skill-config>取消</button>
+        <button class="btn primary" type="button" data-integration-connect-start="${escapeHtml(item.id || plugin.configId || plugin.skillId || "")}">
+          ${item.status === "ready" ? "重新连接并检测" : "开始安全连接"}
+        </button>
+      </div>
+    </section>
+  `;
+}
+
+function renderIntegrationOfficialAuthorization(session = {}) {
+  return `
+    <section class="cs-connect-stage">
+      <div class="cs-connect-stage-head">
+        <span class="badge ok">官方授权</span>
+        <h4>${escapeHtml(session.provider?.ownerAction || "使用官方账号登录并确认授权")}</h4>
+        <p>登录、扫码和密码输入都在官方平台完成。lamboo 只接收官方返回的授权结果，不会看到你的平台登录密码。</p>
+      </div>
+      <div class="cs-connect-permission-card">
+        <div><small>需要</small><strong>${escapeHtml(session.provider?.administrator || "平台管理员")}</strong></div>
+        <div><small>预计</small><strong>${escapeHtml(session.provider?.estimate || "约 1 分钟")}</strong></div>
+        <ul>${(session.provider?.permissions || []).map((permission) => `<li>${escapeHtml(permission)}</li>`).join("")}</ul>
+      </div>
+      <div class="modal-actions cs-connect-actions">
+        <button class="btn" type="button" data-close-skill-config>稍后再说</button>
+        <a class="btn primary" href="${escapeHtml(session.authorizationUrl || "#")}">前往官方平台登录 / 扫码</a>
+      </div>
+    </section>
+  `;
+}
+
+function renderIntegrationGuidedConnection(skillId = "", definition = {}, config = {}, session = {}) {
+  const fields = definition.fields || [];
+  const primaryNames = new Set(integrationConnectionPrimaryFieldNames(skillId, fields));
+  const primaryFields = fields.filter((field) => primaryNames.has(field.name));
+  const advancedFields = fields.filter((field) => !primaryNames.has(field.name));
+  return `
+    <section class="cs-connect-stage">
+      <div class="cs-connect-stage-head">
+        <span class="badge warn">引导连接</span>
+        <h4>请在官方平台创建当前企业专属授权</h4>
+        <p>这个服务商暂未向 lamboo 开放统一登录。打开官方平台创建一次凭证，粘贴后由 lamboo 自动保存、隔离并检测。</p>
+      </div>
+      <div class="cs-connect-permission-card">
+        <div><small>需要</small><strong>${escapeHtml(session.provider?.administrator || "服务账号管理员")}</strong></div>
+        <div><small>预计</small><strong>${escapeHtml(session.provider?.estimate || "约 2 分钟")}</strong></div>
+        <ul>${(session.provider?.permissions || []).map((permission) => `<li>${escapeHtml(permission)}</li>`).join("")}</ul>
+      </div>
+      <form class="integration-connect-guide-form" data-integration-connect-config="${escapeHtml(session.id)}" data-skill-id="${escapeHtml(skillId)}">
+        <div class="integration-connect-fields">
+          ${primaryFields.map((field) => renderIntegrationConnectionField(field, config)).join("")}
+        </div>
+        ${advancedFields.length ? `
+          <details class="cs-connect-advanced" data-detail-id="integration:${escapeHtml(skillId)}:advanced">
+            <summary>高级手动接入 <span>备用账号、服务地址和可选参数</span></summary>
+            <div class="skill-config-fields integration-connect-advanced-fields">
+              ${advancedFields.map((field) => renderIntegrationConnectionField(field, config)).join("")}
+            </div>
+          </details>
+        ` : ""}
+        <div class="integration-connect-help">
+          ${definition.setupUrl ? `<a class="btn" href="${escapeHtml(definition.setupUrl)}" target="_blank" rel="noreferrer">打开官方平台</a>` : ""}
+          ${definition.docsUrl ? `<a class="btn" href="${escapeHtml(definition.docsUrl)}" target="_blank" rel="noreferrer">查看官方说明</a>` : ""}
+        </div>
+        <div class="modal-actions cs-connect-actions">
+          <button class="btn" type="button" data-close-skill-config>取消</button>
+          <button class="btn primary" type="submit" ${skillConfigModal?.saving ? "disabled" : ""}>
+            ${skillConfigModal?.saving ? "正在安全保存..." : "确认授权并读取账号"}
+          </button>
+        </div>
+      </form>
+    </section>
+  `;
+}
+
+function renderIntegrationResourceSelection(session = {}) {
+  const selected = new Set(session.selectedResourceIds || []);
+  return `
+    <section class="cs-connect-stage">
+      <div class="cs-connect-stage-head">
+        <span class="badge ok">授权已确认</span>
+        <h4>选择交给当前工作区使用的账号或资源</h4>
+        <p>这里只显示本次授权返回的资源。未选择的账号不会被 lamboo 读取或调用，也不会分享给其他老板。</p>
+      </div>
+      <form data-integration-connect-resources="${escapeHtml(session.id)}">
+        <div class="cs-connect-store-grid integration-resource-grid">
+          ${(session.resources || []).map((resource) => `
+            <label>
+              <input type="checkbox" name="resourceIds" value="${escapeHtml(resource.id)}" ${checkedIf(selected.has(resource.id) || session.resources.length === 1)} />
+              <span class="integration-resource-avatar">${escapeHtml(String(resource.name || "A").slice(0, 1).toUpperCase())}</span>
+              <span><strong>${escapeHtml(resource.name || "已授权账号")}</strong><small>${escapeHtml(resource.externalId || "当前授权资源")}</small></span>
+            </label>
+          `).join("")}
+        </div>
+        <div class="modal-actions cs-connect-actions">
+          <button class="btn" type="button" data-close-skill-config>稍后选择</button>
+          <button class="btn primary" type="submit">确认资源并自动检测</button>
+        </div>
+      </form>
+    </section>
+  `;
+}
+
+function renderIntegrationConnectionVerification(session = {}) {
+  const verification = session.verification || {};
+  const checking = skillConfigModal?.saving || session.status === "verifying";
+  return `
+    <section class="cs-connect-stage cs-connect-verification">
+      <div class="cs-connect-radar ${checking ? "searching" : ""}">
+        <span>${checking ? '<i class="spinner"></i>' : "!"}</span>
+      </div>
+      <h4>${checking ? "正在自动检测连接" : "连接还需要处理"}</h4>
+      <p>${escapeHtml(verification.message || skillConfigModal?.statusText || "lamboo 正在检查授权配置、账号归属和能力状态。")}</p>
+      <div class="cs-connect-checks">
+        <span class="${verification.configurationPresent ? "ok" : ""}">配置完整</span>
+        <span class="${session.selectedResourceIds?.length ? "ok" : ""}">资源已绑定</span>
+        <span class="${verification.connectionVerified ? "ok" : ""}">服务商已响应</span>
+      </div>
+      <div class="modal-actions cs-connect-actions">
+        <button class="btn" type="button" data-integration-connect-restart="${escapeHtml(session.skillId || "")}">重新连接</button>
+        <button class="btn primary" type="button" data-integration-connect-verify="${escapeHtml(session.id)}" ${checking ? "disabled" : ""}>再次检测</button>
+      </div>
+    </section>
+  `;
+}
+
+function renderIntegrationConnectionComplete(session = {}, item = {}) {
+  const selectedNames = (session.resources || [])
+    .filter((resource) => (session.selectedResourceIds || []).includes(resource.id))
+    .map((resource) => resource.name);
+  return `
+    <section class="cs-connect-stage cs-connect-complete">
+      <div class="cs-connect-success">${lineIcon(`<path d="m7 12 3 3 7-7"></path><circle cx="12" cy="12" r="9"></circle>`)}</div>
+      <span class="badge ok">连接完成</span>
+      <h4>${escapeHtml(item.name || session.provider?.name || "插件")} 已供当前工作区使用</h4>
+      <p>${escapeHtml(selectedNames.length ? `已绑定：${selectedNames.join("、")}` : session.verification?.message || "授权与资源归属已完成检测。")}</p>
+      <div class="cs-connect-checks">
+        <span class="ok">当前账号授权</span><span class="ok">当前工作区绑定</span><span class="ok">配置已隔离</span>
+      </div>
+      ${session.verification?.connectionVerified === false ? `
+        <div class="integration-verification-note">当前已完成配置检查；服务商是否真实可用会在首次任务调用时继续验证，不会提前宣称外部动作成功。</div>
+      ` : ""}
+      <div class="modal-actions cs-connect-actions">
+        <button class="btn" type="button" data-integration-connect-verify="${escapeHtml(session.id)}">再次检测</button>
+        <button class="btn primary" type="button" data-close-skill-config>完成</button>
+      </div>
+    </section>
+  `;
+}
+
+function renderIntegrationConnectionModal() {
+  const skillId = skillConfigModal?.skillId || "";
+  const item = findClientSkill(skillId) || {};
+  const plugin = integrationPluginFromId(skillId) || {};
+  const definition = getSkillConfigDefinition(skillId);
+  const config = getProfile().integrations?.[skillId] || {};
+  const session = skillConfigModal?.session || null;
+  let content = renderIntegrationConnectionIntro(item, definition, plugin);
+  if (session?.status === "select_resource" || session?.step === "select_resource") {
+    content = renderIntegrationResourceSelection(session);
+  } else if (session?.status === "connected" || session?.step === "complete") {
+    content = renderIntegrationConnectionComplete(session, item);
+  } else if (session?.status === "verifying" || session?.status === "needs_config" || session?.step === "verify") {
+    content = renderIntegrationConnectionVerification(session);
+  } else if (session?.strategy === "official_oauth" && session.authorizationUrl) {
+    content = renderIntegrationOfficialAuthorization(session);
+  } else if (session?.strategy === "guided_setup") {
+    content = renderIntegrationGuidedConnection(skillId, definition, config, session);
+  }
+  const statusTone = skillConfigModal?.statusTone === "ok" ? "ok" : "warn";
+  return `
+    <div class="modal-backdrop integration-config-backdrop" data-close-skill-config>
+      <article class="readme-modal skill-config-modal integration-config-drawer integration-connect-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(definition.title)}">
+        <div class="readme-modal-head">
+          <div>
+            <span class="badge ${item.status === "ready" || session?.status === "connected" ? "ok" : "warn"}">${escapeHtml(session?.status === "connected" ? "已连接" : item.ownerStatusLabel || "待连接")}</span>
+            <h3>${escapeHtml(definition.title)}</h3>
+            <p>官方授权结果只绑定当前 lamboo 账号与工作区。</p>
+          </div>
+          <button class="btn small" type="button" data-close-skill-config>关闭</button>
+        </div>
+        <div class="readme-modal-body cs-channel-config-body integration-connect-body">
+          ${renderIntegrationConnectionSteps(session)}
+          ${skillConfigModal?.statusText ? `
+            <div class="skill-config-status ${statusTone}">
+              ${skillConfigModal?.saving ? '<span class="spinner"></span>' : ""}
+              <span>${escapeHtml(skillConfigModal.statusText)}</span>
+            </div>
+          ` : ""}
+          ${content}
+        </div>
+      </article>
+    </div>
+  `;
+}
+
 function renderSkillConfigModal() {
   if (!skillConfigModal) return "";
+  if (skillConfigModal.origin === "integration" && !integrationPluginFromId(skillConfigModal.skillId || "")?.systemFoundation) {
+    return renderIntegrationConnectionModal();
+  }
   const skillId = skillConfigModal.skillId || "";
   const billingReady = Boolean(state.billingGateway?.mainlandPayments?.enabled || state.billingGateway?.provider?.provider);
   const item = findClientSkill(skillId) || (skillId === "billing_payments"
@@ -5180,6 +5492,233 @@ function buildSkillConfigPatchFromForm(form, skillId) {
     patch[field.name] = raw;
   }
   return patch;
+}
+
+function updateIntegrationConnectionFromPayload(payload = {}, fallback = {}) {
+  updateFromPayload(payload);
+  skillConfigModal = {
+    ...(skillConfigModal || {}),
+    ...fallback,
+    skillId: payload.session?.skillId || fallback.skillId || skillConfigModal?.skillId || "",
+    origin: "integration",
+    session: payload.session || fallback.session || skillConfigModal?.session || null,
+    saving: false,
+  };
+}
+
+async function startIntegrationConnection(skillId = "") {
+  const normalizedId = String(skillId || skillConfigModal?.skillId || "").trim();
+  if (!normalizedId || busy) return;
+  busy = true;
+  skillConfigModal = {
+    ...(skillConfigModal || {}),
+    skillId: normalizedId,
+    origin: "integration",
+    saving: true,
+    statusText: "正在为当前账号与工作区创建独立连接事务...",
+    statusTone: "warn",
+  };
+  render();
+  try {
+    const payload = await api("/api/integrations/connections/start", {
+      method: "POST",
+      body: JSON.stringify({ skillId: normalizedId }),
+    });
+    updateIntegrationConnectionFromPayload(payload, {
+      skillId: normalizedId,
+      statusText: payload.session?.strategy === "official_oauth"
+        ? "安全连接事务已创建，请前往官方平台登录或扫码。"
+        : payload.session?.status === "connected"
+          ? "系统内置能力已就绪。"
+          : "请确认权限，并按引导完成当前企业专属授权。",
+      statusTone: payload.session?.status === "connected" ? "ok" : "warn",
+    });
+  } catch (error) {
+    skillConfigModal = {
+      ...(skillConfigModal || {}),
+      skillId: normalizedId,
+      origin: "integration",
+      saving: false,
+      statusText: error.message || "无法创建连接事务，请确认已经登录当前企业账号。",
+      statusTone: "warn",
+    };
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+async function submitIntegrationConnectionConfiguration(form) {
+  const sessionId = form.dataset.integrationConnectConfig || skillConfigModal?.session?.id || "";
+  const skillId = form.dataset.skillId || skillConfigModal?.skillId || "";
+  if (!sessionId || busy) return;
+  const configuration = {};
+  for (const [key, value] of new FormData(form).entries()) {
+    const raw = String(value || "").trim();
+    if (raw) configuration[key] = raw;
+  }
+  busy = true;
+  skillConfigModal = {
+    ...(skillConfigModal || {}),
+    skillId,
+    origin: "integration",
+    saving: true,
+    statusText: "正在加密保存到当前工作区，并读取可选择的账号资源...",
+    statusTone: "warn",
+  };
+  render();
+  try {
+    const payload = await api(`/api/integrations/connections/${encodeURIComponent(sessionId)}/configuration`, {
+      method: "PATCH",
+      body: JSON.stringify(configuration),
+    });
+    updateIntegrationConnectionFromPayload(payload, {
+      skillId,
+      statusText: "授权信息已安全保存。请选择要交给当前工作区使用的账号或资源。",
+      statusTone: "ok",
+    });
+  } catch (error) {
+    const missing = Array.isArray(error.missing) ? error.missing.filter(Boolean) : [];
+    skillConfigModal = {
+      ...(skillConfigModal || {}),
+      skillId,
+      origin: "integration",
+      saving: false,
+      statusText: missing.length
+        ? `还缺少：${missing.join("、")}。已保存的密钥无需重复填写。`
+        : error.message || "授权信息未通过检查，请核对后重试。",
+      statusTone: "warn",
+    };
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+async function selectIntegrationConnectionResources(form) {
+  const sessionId = form.dataset.integrationConnectResources || skillConfigModal?.session?.id || "";
+  const resourceIds = [...form.querySelectorAll('input[name="resourceIds"]:checked')]
+    .map((input) => input.value)
+    .filter(Boolean);
+  if (!sessionId || busy) return;
+  busy = true;
+  skillConfigModal = {
+    ...(skillConfigModal || {}),
+    saving: true,
+    statusText: "正在绑定当前工作区并开始自动检测...",
+    statusTone: "warn",
+  };
+  render();
+  try {
+    const payload = await api(`/api/integrations/connections/${encodeURIComponent(sessionId)}/resources`, {
+      method: "POST",
+      body: JSON.stringify({ resourceIds }),
+    });
+    updateIntegrationConnectionFromPayload(payload, {
+      statusText: "账号资源已绑定，正在检查连接状态...",
+      statusTone: "warn",
+    });
+    busy = false;
+    render();
+    await verifyIntegrationConnection(sessionId);
+    return;
+  } catch (error) {
+    skillConfigModal = {
+      ...(skillConfigModal || {}),
+      saving: false,
+      statusText: error.message || "请选择至少一个属于当前授权的账号或资源。",
+      statusTone: "warn",
+    };
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+async function finishIntegrationConnectionResume(skillId = "") {
+  if (!integrationPendingResume?.missionId) return false;
+  const resumeState = { ...integrationPendingResume };
+  skillConfigModal = null;
+  integrationPendingResume = null;
+  if (openNextIntegrationAuthorization(resumeState)) {
+    render();
+    return true;
+  }
+  integrationWorkbenchNotice = {
+    tone: "working",
+    title: "所需连接已完成",
+    message: "正在返回原任务，并从能力阻塞处继续执行。",
+  };
+  render();
+  await resumeMissionAfterIntegrationConfiguration(resumeState.missionId, skillId || resumeState.pluginId);
+  return true;
+}
+
+async function verifyIntegrationConnection(sessionId = "") {
+  const targetId = sessionId || skillConfigModal?.session?.id || "";
+  if (!targetId || busy) return;
+  busy = true;
+  skillConfigModal = {
+    ...(skillConfigModal || {}),
+    saving: true,
+    statusText: "正在检测授权、账号归属和能力状态...",
+    statusTone: "warn",
+  };
+  render();
+  try {
+    const payload = await api(`/api/integrations/connections/${encodeURIComponent(targetId)}/verify`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    updateIntegrationConnectionFromPayload(payload, {
+      statusText: payload.result?.message || "连接检测已完成。",
+      statusTone: payload.session?.status === "connected" ? "ok" : "warn",
+    });
+    if (payload.session?.status === "connected") {
+      busy = false;
+      render();
+      if (await finishIntegrationConnectionResume(payload.session.skillId)) return;
+    }
+  } catch (error) {
+    if (error.state) updateFromPayload(error);
+    skillConfigModal = {
+      ...(skillConfigModal || {}),
+      session: error.session || skillConfigModal?.session || null,
+      saving: false,
+      statusText: error.result?.message || error.message || "连接检测未通过，请检查授权。",
+      statusTone: "warn",
+    };
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+async function refreshIntegrationConnection(sessionId = "") {
+  if (!sessionId) return;
+  const payload = await api(`/api/integrations/connections/${encodeURIComponent(sessionId)}`);
+  updateIntegrationConnectionFromPayload(payload, {
+    statusText: payload.session?.verification?.message || "官方授权已返回，请继续选择账号资源。",
+    statusTone: payload.session?.status === "connected" ? "ok" : "warn",
+  });
+}
+
+async function resumeIntegrationConnectionFromUrl() {
+  const url = new URL(window.location.href);
+  const sessionId = url.searchParams.get("integrationConnection");
+  if (!sessionId) return;
+  url.searchParams.delete("integrationConnection");
+  window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+  try {
+    await refreshIntegrationConnection(sessionId);
+    activeTab = "integrations";
+  } catch (error) {
+    integrationWorkbenchNotice = {
+      tone: "blocked",
+      title: "未能恢复官方授权",
+      message: error.message || "请重新发起连接，并确认仍登录原来的 lamboo 企业账号。",
+    };
+  }
 }
 
 async function saveSkillConfig(form) {
@@ -12749,6 +13288,33 @@ function openIntegrationPluginConfiguration(plugin = {}, mission = null) {
     };
   }
   if (plugin.profileSection) {
+    if (["douyin", "douyin_messages"].includes(plugin.id)) {
+      customerServiceChannelModal = {
+        platform: "douyin",
+        storeId: (state.customerService?.stores || []).find((store) => store.platform === "douyin")?.id || "",
+        statusText: "优先使用官方平台授权；如果当前平台应用尚未开通 OAuth，会提供逐步接入和自动检测。",
+      };
+      return true;
+    }
+    const profileSkillMap = {
+      email: "google_workspace",
+      notifications: "courier_notifications",
+      datasources: "composio_external_apps",
+      documents: "document_office",
+    };
+    const mappedSkillId = profileSkillMap[plugin.profileSection];
+    if (mappedSkillId) {
+      const definition = getSkillConfigDefinition(mappedSkillId);
+      skillConfigModal = {
+        skillId: mappedSkillId,
+        origin: "integration",
+        statusText: definition.builtIn
+          ? "这是系统内置能力，无需填写第三方授权。"
+          : "将通过安全连接向导绑定当前账号与工作区。",
+        statusTone: definition.builtIn ? "ok" : "warn",
+      };
+      return true;
+    }
     profileConfigModal = { section: plugin.profileSection, origin: "integration" };
     return true;
   }
@@ -16500,6 +17066,29 @@ function bindCommonEvents() {
     event.preventDefault();
     void saveSkillConfig(event.currentTarget);
   });
+  document.querySelectorAll("[data-integration-connect-start]").forEach((button) => {
+    button.addEventListener("click", () => {
+      void startIntegrationConnection(button.dataset.integrationConnectStart || skillConfigModal?.skillId || "");
+    });
+  });
+  document.querySelectorAll("[data-integration-connect-restart]").forEach((button) => {
+    button.addEventListener("click", () => {
+      void startIntegrationConnection(button.dataset.integrationConnectRestart || skillConfigModal?.skillId || "");
+    });
+  });
+  document.querySelector("[data-integration-connect-config]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitIntegrationConnectionConfiguration(event.currentTarget);
+  });
+  document.querySelector("[data-integration-connect-resources]")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void selectIntegrationConnectionResources(event.currentTarget);
+  });
+  document.querySelectorAll("[data-integration-connect-verify]").forEach((button) => {
+    button.addEventListener("click", () => {
+      void verifyIntegrationConnection(button.dataset.integrationConnectVerify || skillConfigModal?.session?.id || "");
+    });
+  });
   document.querySelector("[data-cs-channel-form]")?.addEventListener("submit", (event) => {
     event.preventDefault();
     void saveCustomerServiceChannelConfig(event.currentTarget);
@@ -18020,6 +18609,7 @@ function bindSkillMarketplaceEvents() {
       const definition = getSkillConfigDefinition(skillId);
       skillConfigModal = {
         skillId,
+        origin: "integration",
         statusText: definition.statusText || (definition.builtIn
           ? "这是系统内置能力，无需填写第三方授权。"
           : "填写授权信息后保存，系统会自动检查是否可用。"),
