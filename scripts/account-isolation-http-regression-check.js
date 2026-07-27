@@ -168,6 +168,94 @@ async function main() {
     auditEvents: [],
   };
   rootData.accountWorkspaces = {};
+  rootData.profile = {};
+  rootData.missions = [{
+    id: "legacy_root_mission",
+    title: "LEGACY_ROOT_MARKER",
+    status: "completed",
+  }];
+  rootData.knowledgeDocuments = [{
+    id: "legacy_root_private_doc",
+    title: "LEGACY_ROOT_KNOWLEDGE",
+    content: "This record belongs only to the pre-account root workspace.",
+  }];
+  rootData.customerService = {
+    emptyWorkspace: false,
+    stores: [{ id: "legacy_root_store", name: "LEGACY_ROOT_STORE" }],
+    conversations: [],
+    messages: [],
+    channels: [],
+    storeCredentials: [],
+    customers: [],
+    knowledgeArticles: [],
+    knowledgeChunks: [],
+    knowledgeCategories: [],
+    orders: [],
+    logistics: [],
+    tickets: [],
+  };
+  rootData.accountWorkspaces.acct_contaminated = {
+    ...accountWorkspace({
+      account: {
+        accountId: "acct_contaminated",
+        email: "contaminated@isolation.test",
+        displayName: "Contaminated",
+        workspaceName: "Contaminated Workspace",
+      },
+      subscription: { plan: "free", status: "active" },
+      usage: { monthlyTokensUsed: 0, events: [] },
+    }, "UNIQUE_CUSTOMER_MISSION"),
+    knowledgeDocuments: [
+      deepClone(rootData.knowledgeDocuments[0]),
+      {
+        id: "doc_course_python",
+        title: "Python 瀹炴垬鐝绋嬭锟?",
+        content: "浣犱滑鐨勬紨绀烘暟鎹?",
+      },
+      {
+        id: "customer_authored_doc",
+        title: "客户自己创建的知识",
+        content: "这条真实客户数据必须保留。",
+      },
+    ],
+  };
+  rootData.accountWorkspaces.acct_contaminated.customerService.stores = [
+    deepClone(rootData.customerService.stores[0]),
+    {
+      id: "douyin_orchid",
+      platform: "douyin",
+      name: "旧系统演示店铺",
+      status: "needs_auth",
+    },
+    {
+      id: "taobao_lanbo",
+      platform: "taobao",
+      name: "已由客户真实授权的旧 ID 店铺",
+      status: "connected",
+    },
+  ];
+  rootData.accountWorkspaces.acct_contaminated.customerService.channels = [{
+    id: "taobao",
+    platform: "taobao",
+    platformVerifiedAt: "2026-07-27T00:00:00.000Z",
+    config: {
+      storeId: "taobao_lanbo",
+      accessToken: "real-customer-token",
+    },
+  }];
+  const inheritedRepair = runtime.repairInheritedWorkspaceData(rootData);
+  assert.equal(inheritedRepair.changed, true);
+  assert.deepEqual(
+    rootData.accountWorkspaces.acct_contaminated.knowledgeDocuments.map((document) => document.id),
+    ["customer_authored_doc"],
+  );
+  assert.deepEqual(
+    rootData.accountWorkspaces.acct_contaminated.customerService.stores.map((store) => store.id),
+    ["taobao_lanbo"],
+  );
+  assert.equal(rootData.accountWorkspaces.acct_contaminated.missions.length, 1);
+  assert.equal(runtime.userVisibleValueHasMojibake(rootData.accountWorkspaces.acct_contaminated), false);
+  delete rootData.accountWorkspaces.acct_contaminated;
 
   loginAccount(rootData, {
     accountId: accountA,
@@ -179,8 +267,24 @@ async function main() {
     plan: "free",
   }, { env: runtimeEnv });
   const controlA = deepClone(rootData.accountControl);
-  runtime.upsertEmailLoginUser(rootData, "owner-a@isolation.test", null, { accountControl: controlA });
+  const userA = runtime.upsertEmailLoginUser(
+    rootData,
+    "owner-a@isolation.test",
+    null,
+    { accountControl: controlA },
+  ).user;
+  const workspaceAResult = runtime.ensureAccountWorkspaceData(rootData, accountA, controlA, userA);
+  assert.equal(workspaceAResult.created, true);
+  assert.equal(workspaceAResult.data.knowledgeDocuments.length, 0);
+  assert.equal(workspaceAResult.data.missions.length, 0);
+  assert.equal(workspaceAResult.data.customerService.stores.length, 0);
+  assert.doesNotMatch(JSON.stringify(workspaceAResult.data), /LEGACY_ROOT_/);
   rootData.accountWorkspaces[accountA] = accountWorkspace(controlA, "A_ONLY_MARKER");
+  rootData.accountWorkspaces[accountA].knowledgeDocuments = [{
+    id: "knowledge_a_only",
+    title: "A_ONLY_KNOWLEDGE",
+    content: "Private to account A.",
+  }];
 
   loginAccount(rootData, {
     accountId: accountB,
@@ -192,8 +296,24 @@ async function main() {
     plan: "free",
   }, { env: runtimeEnv });
   const controlB = deepClone(rootData.accountControl);
-  runtime.upsertEmailLoginUser(rootData, "owner-b@isolation.test", null, { accountControl: controlB });
+  const userB = runtime.upsertEmailLoginUser(
+    rootData,
+    "owner-b@isolation.test",
+    null,
+    { accountControl: controlB },
+  ).user;
+  const workspaceBResult = runtime.ensureAccountWorkspaceData(rootData, accountB, controlB, userB);
+  assert.equal(workspaceBResult.created, true);
+  assert.equal(workspaceBResult.data.knowledgeDocuments.length, 0);
+  assert.equal(workspaceBResult.data.missions.length, 0);
+  assert.equal(workspaceBResult.data.customerService.stores.length, 0);
+  assert.doesNotMatch(JSON.stringify(workspaceBResult.data), /LEGACY_ROOT_|A_ONLY_/);
   rootData.accountWorkspaces[accountB] = accountWorkspace(controlB, "B_ONLY_MARKER");
+  rootData.accountWorkspaces[accountB].knowledgeDocuments = [{
+    id: "knowledge_b_only",
+    title: "B_ONLY_KNOWLEDGE",
+    content: "Private to account B.",
+  }];
   runtime.saveData(rootData);
 
   const output = [];
@@ -224,10 +344,14 @@ async function main() {
     assert.equal(stateA.response.status, 200);
     assert.equal(stateB.response.status, 200);
     assert.match(stateA.text, /A_ONLY_MARKER/);
+    assert.match(stateA.text, /A_ONLY_KNOWLEDGE/);
     assert.doesNotMatch(stateA.text, /B_ONLY_MARKER/);
+    assert.doesNotMatch(stateA.text, /B_ONLY_KNOWLEDGE|LEGACY_ROOT_/);
     assert.match(stateB.text, /B_ONLY_MARKER/);
+    assert.match(stateB.text, /B_ONLY_KNOWLEDGE/);
     assert.doesNotMatch(stateB.text, /A_ONLY_MARKER/);
-    assert.doesNotMatch(stateGuest.text, /A_ONLY_MARKER|B_ONLY_MARKER/);
+    assert.doesNotMatch(stateB.text, /A_ONLY_KNOWLEDGE|LEGACY_ROOT_/);
+    assert.doesNotMatch(stateGuest.text, /A_ONLY_MARKER|B_ONLY_MARKER|A_ONLY_KNOWLEDGE|B_ONLY_KNOWLEDGE|LEGACY_ROOT_/);
 
     const ambiguousCookie = [
       `lamboo_session=${encodeURIComponent(tokenA)}`,
@@ -281,6 +405,9 @@ async function main() {
       checks: {
         accountAResolvedOnlyToA: true,
         accountBResolvedOnlyToB: true,
+        freshAccountsStartedBlank: true,
+        knowledgeStayedAccountScoped: true,
+        legacyRootWasNotInherited: true,
         guestSawNoCustomerData: true,
         ambiguousCookiesRejected: true,
         publicOperatorLoginBlocked: true,

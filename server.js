@@ -250,195 +250,16 @@ const CODEX_CLI_STAGES = new Set(
 
 const seedData = {
   tenant: {
-    name: "鍖楄景鑱屼笟鍩硅涓績",
-    industry: "鏁欒偛鍩硅",
-    scenario: "璇剧▼鍜ㄨ銆佹姤鍚嶇瓟鐤戙€佸敭鍚庤浆浜哄伐",
+    name: "lamboo Workspace",
+    industry: "",
+    scenario: "",
   },
-  conversations: [
-    {
-      id: "conv_demo_001",
-      customerName: "鐜嬪悓锟?",
-      channel: "Web Chat",
-      status: "active",
-      createdAt: "2026-06-11T09:20:00.000Z",
-      updatedAt: "2026-06-11T09:22:00.000Z",
-    },
-  ],
-  messages: [
-    {
-      id: "msg_demo_001",
-      conversationId: "conv_demo_001",
-      role: "customer",
-      content: "浣犱滑 Python 璇剧▼浠€涔堟椂鍊欏紑璇撅紵鍙互璇曞惉鍚楋紵",
-      createdAt: "2026-06-11T09:20:00.000Z",
-    },
-    {
-      id: "msg_demo_002",
-      conversationId: "conv_demo_001",
-      role: "ai",
-      content:
-        "Python 瀹炴垬鐝瘡鏈堟粴鍔ㄥ紑鐝紝鏈€杩戜竴鏈熷紑璇炬椂闂存槸鍛ㄥ叚 19:30銆傚彲浠ラ锟?1 娆¤瘯鍚锛岃瘯鍚悗鍐嶅喅瀹氭槸鍚︽姤鍚嶃€傚缓璁暀涓嬫墜鏈哄彿鎴栧井淇★紝璇剧▼椤鹃棶浼氬府浣犲畨鎺掔彮鍨嬶拷?",
-      citations: ["doc_course_python", "doc_trial"],
-      confidence: 0.88,
-      createdAt: "2026-06-11T09:22:00.000Z",
-    },
-  ],
-  knowledgeDocuments: [
-    {
-      id: "doc_course_python",
-      title: "Python 瀹炴垬鐝绋嬭锟?",
-      type: "FAQ",
-      tags: ["璇剧▼", "Python", "寮€锟?"],
-      content:
-        "Python 瀹炴垬鐝潰鍚戦浂鍩虹鍒板垵绾у紑鍙戣€咃紝姣忔湀婊氬姩寮€鐝€傛渶杩戜竴鏈熷紑璇炬椂闂翠负鍛ㄥ叚 19:30锛岃绋嬪懆锟?8 鍛紝姣忓懆 2 娆＄洿鎾锟?1 娆￠」鐩瓟鐤戙€傝绋嬪寘鍚娉曞熀纭€銆乄eb API銆佹暟鎹鐞嗐€佽嚜鍔ㄥ寲鑴氭湰鍜屼竴涓湡瀹為」鐩綔涓氾拷?",
-      updatedAt: "2026-06-11T08:00:00.000Z",
-    },
-    {
-      id: "doc_price",
-      title: "鎶ュ悕浠锋牸涓庝紭鎯犺锟?",
-      type: "Policy",
-      tags: ["浠锋牸", "浼樻儬", "鎶ュ悕"],
-      content:
-        "Python 瀹炴垬鐝爣鍑嗕环鏍间负 2999 鍏冦€傝€佸鍛樺璐韩 9 鎶橈紝2 浜烘嫾鍥㈠悇锟?300 鍏冦€傛墍鏈変紭鎯犱笉鍙彔鍔犮€傛姤鍚嶉渶鍏堟敮锟?300 鍏冨畾閲戦攣瀹氱彮绾у悕棰濓紝寮€璇惧墠琛ラ綈灏炬锟?",
-      updatedAt: "2026-06-11T08:00:00.000Z",
-    },
-    {
-      id: "doc_refund",
-      title: "閫€娆句笌杞彮瑙勫垯",
-      type: "Policy",
-      tags: ["閫€锟?", "杞彮", "鍞悗"],
-      content:
-        "寮€璇惧墠 48 灏忔椂浠ヤ笂鐢宠閫€娆撅紝鍙€€杩樺凡鏀粯璐圭敤銆傚紑璇惧墠 48 灏忔椂鍐呯敵璇烽€€娆撅紝闇€鎵ｉ櫎 300 鍏冩帓鐝湇鍔¤垂銆傚紑璇惧悗鍘熷垯涓婁笉閫€娆撅紝浣嗗彲鐢宠杞叆涓嬩竴鏈熺彮绾с€傛秹鍙婄壒娈婃儏鍐甸渶杞汉宸ュ鐞嗭拷?",
-      updatedAt: "2026-06-11T08:00:00.000Z",
-    },
-    {
-      id: "doc_trial",
-      title: "璇曞惉璇鹃绾︽祦锟?",
-      type: "FAQ",
-      tags: ["璇曞惉", "棰勭害", "浣撻獙锟?"],
-      content:
-        "鏂板鍛樺彲浠ラ锟?1 娆″厤璐硅瘯鍚銆傞绾︽椂闇€瑕佹彁渚涘鍚嶃€佹墜鏈哄彿銆佸涔犵洰鏍囧拰鍙笂璇炬椂闂淬€傚鏈嶇‘璁ゅ悗浼氬彂閫佺洿鎾棿閾炬帴銆傝瘯鍚閫氬父瀹夋帓鍦ㄥ懆浜屾垨鍛ㄥ洓 20:00锟?",
-      updatedAt: "2026-06-11T08:00:00.000Z",
-    },
-    {
-      id: "doc_invoice",
-      title: "鍙戠エ涓庡悎鍚岃锟?",
-      type: "Policy",
-      tags: ["鍙戠エ", "鍚堝悓", "璐㈠姟"],
-      content:
-        "鎶ュ悕鍚庡彲寮€鍏锋櫘閫氱數瀛愬彂绁紝鍙戠エ鍐呭涓哄煿璁湇鍔¤垂銆備紒涓氬鎴峰闇€鍚堝悓鍜屽鍏粯娆撅紝闇€瑕佽浆浜哄伐鐢辫储鍔″悓浜嬪鐞嗐€傚彂绁ㄩ€氬父鍦ㄤ粯娆惧畬鎴愬悗 3 涓伐浣滄棩鍐呭紑鍏凤拷?",
-      updatedAt: "2026-06-11T08:00:00.000Z",
-    },
-    {
-      id: "doc_teacher",
-      title: "甯堣祫浠嬬粛",
-      type: "FAQ",
-      tags: ["鑰佸笀", "甯堣祫", "椤圭洰"],
-      content:
-        "Python 瀹炴垬鐝富璁茶€佸笀锟?6 骞翠紒涓氬紑鍙戠粡楠岋紝鍙備笌杩囩數鍟嗗悗鍙般€佹暟鎹湅鏉垮拰鑷姩鍖栬繍缁撮」鐩€傝绋嬪姪鏁欒礋璐ｄ綔涓氭壒鏀广€佺瓟鐤戝拰瀛︿範鎻愰啋锟?",
-      updatedAt: "2026-06-11T08:00:00.000Z",
-    },
-  ],
-  tickets: [
-    {
-      id: "ticket_demo_001",
-      conversationId: "conv_demo_001",
-      title: "浼佷笟瀹㈡埛闇€瑕佸悎鍚屾ā锟?",
-      reason: "娑夊強鍚堝悓鍜屽鍏粯娆撅紝闇€瑕佽储鍔′汉宸ョ‘璁わ拷?",
-      status: "open",
-      priority: "normal",
-      customerMessage: "鎴戜滑鍏徃鎯冲洟锟?5 涓汉锛岃兘涓嶈兘鍏堝彂鍚堝悓锟?",
-      suggestedReply:
-        "浼佷笟鍥㈡姤娑夊強鍚堝悓銆佸紑绁ㄥ拰瀵瑰叕浠樻锛屽缓璁敱璐㈠姟鍚屼簨浜哄伐璺熻繘锟?",
-      createdAt: "2026-06-11T09:35:00.000Z",
-      updatedAt: "2026-06-11T09:35:00.000Z",
-    },
-  ],
-  workflowRuns: [
-    {
-      id: "run_demo_001",
-      conversationId: "conv_demo_001",
-      triggerMessageId: "msg_demo_001",
-      status: "completed",
-      currentStep: "save_ai_reply",
-      route: "auto_reply",
-      startedAt: "2026-06-11T09:20:00.000Z",
-      endedAt: "2026-06-11T09:22:00.000Z",
-    },
-  ],
-  workflowSteps: [
-    {
-      id: "step_demo_005",
-      runId: "run_demo_001",
-      stepName: "route_decision",
-      input: { confidence: 0.88 },
-      output: { route: "auto_reply", messageId: "msg_demo_002", reason: "鐭ヨ瘑搴撳懡涓笖椋庨櫓鍙帶" },
-      status: "completed",
-      latencyMs: 8,
-      modelCost: 0,
-      errorMessage: null,
-      createdAt: "2026-06-11T09:22:00.000Z",
-    },
-    {
-      id: "step_demo_004",
-      runId: "run_demo_001",
-      stepName: "generate_reply",
-      input: { intent: "schedule", documentIds: ["doc_course_python", "doc_trial"] },
-      output: {
-        confidence: 0.88,
-        needsHuman: false,
-        reason: "鐭ヨ瘑搴撳懡涓笖椋庨櫓鍙帶",
-        preview: "Python 瀹炴垬鐝瘡鏈堟粴鍔ㄥ紑鐝紝鏈€杩戜竴鏈熷紑璇炬椂闂存槸鍛ㄥ叚 19:30锟?",
-      },
-      status: "completed",
-      latencyMs: 142,
-      modelCost: 0.00022,
-      errorMessage: null,
-      createdAt: "2026-06-11T09:21:10.000Z",
-    },
-    {
-      id: "step_demo_003",
-      runId: "run_demo_001",
-      stepName: "retrieve_knowledge",
-      input: { query: "浣犱滑 Python 璇剧▼浠€涔堟椂鍊欏紑璇撅紵鍙互璇曞惉鍚楋紵", limit: 3 },
-      output: {
-        hitCount: 2,
-        hits: [
-          { id: "doc_course_python", title: "Python 瀹炴垬鐝绋嬭锟?", score: 15 },
-          { id: "doc_trial", title: "璇曞惉璇鹃绾︽祦锟?", score: 10 },
-        ],
-      },
-      status: "completed",
-      latencyMs: 12,
-      modelCost: 0,
-      errorMessage: null,
-      createdAt: "2026-06-11T09:20:20.000Z",
-    },
-    {
-      id: "step_demo_002",
-      runId: "run_demo_001",
-      stepName: "classify_intent",
-      input: { content: "浣犱滑 Python 璇剧▼浠€涔堟椂鍊欏紑璇撅紵鍙互璇曞惉鍚楋紵" },
-      output: { intent: "schedule", confidence: 0.86, matchedKeywords: ["寮€锟?", "浠€涔堟椂锟?"] },
-      status: "completed",
-      latencyMs: 18,
-      modelCost: 0.00002,
-      errorMessage: null,
-      createdAt: "2026-06-11T09:20:08.000Z",
-    },
-    {
-      id: "step_demo_001",
-      runId: "run_demo_001",
-      stepName: "receive_message",
-      input: { conversationId: "conv_demo_001" },
-      output: { messageId: "msg_demo_001", content: "浣犱滑 Python 璇剧▼浠€涔堟椂鍊欏紑璇撅紵鍙互璇曞惉鍚楋紵" },
-      status: "completed",
-      latencyMs: 4,
-      modelCost: 0,
-      errorMessage: null,
-      createdAt: "2026-06-11T09:20:00.000Z",
-    },
-  ],
+  conversations: [],
+  messages: [],
+  knowledgeDocuments: [],
+  tickets: [],
+  workflowRuns: [],
+  workflowSteps: [],
   agentRuns: [],
   deployments: [],
   toolRuns: [],
@@ -450,80 +271,37 @@ const seedData = {
   documentSources: [],
   profile: null,
   evaluations: [],
+  evaluationCases: [],
   missions: [],
+  systemMigration: {
+    id: "account_isolation_mojibake_v1",
+    status: "completed",
+    changedSystemRecords: 0,
+    updatedAt: "",
+  },
+  customerService: {
+    emptyWorkspace: true,
+    stores: [],
+    conversations: [],
+    messages: [],
+    channels: [],
+    storeCredentials: [],
+    customers: [],
+    knowledgeArticles: [],
+    knowledgeChunks: [],
+    knowledgeCategories: [],
+    orders: [],
+    logistics: [],
+    tickets: [],
+  },
 };
 
 const evalCases = [
-  { id: "eval_001", question: "Python 璇惧灏戦挶锛?", expectedIntent: "pricing", expectedRoute: "auto_reply", expectedReplyIncludes: ["2999"] },
-  { id: "eval_002", question: "璇剧▼澶氬皯閽憋紵", expectedIntent: "pricing", expectedRoute: "auto_reply", expectedReplyIncludes: ["2999"] },
-  { id: "eval_003", question: "瀛﹁垂鏄灏戯紵", expectedIntent: "pricing", expectedRoute: "auto_reply", expectedReplyIncludes: ["2999"] },
-  { id: "eval_004", question: "涓や釜浜轰竴璧锋姤鍚嶆湁浼樻儬鍚楋紵", expectedIntent: "pricing", expectedRoute: "auto_reply", expectedReplyIncludes: ["鎷煎洟"] },
-  { id: "eval_005", question: "鎶ュ悕瑕佸厛浜ゅ畾閲戝悧锛?", expectedIntent: "pricing", expectedRoute: "auto_reply", expectedReplyIncludes: ["瀹氶噾"] },
-  { id: "eval_006", question: "浠€涔堟椂鍊欏紑璇撅紝姣忓懆鍑犱笂锛?", expectedIntent: "schedule", expectedRoute: "auto_reply", expectedReplyIncludes: ["鍛ㄥ叚"] },
-  { id: "eval_007", question: "璇剧▼鍛ㄦ湡澶氫箙锛?", expectedIntent: "schedule", expectedRoute: "auto_reply", expectedReplyIncludes: ["8 鍛?"] },
-  { id: "eval_008", question: "鍑犵偣涓婄洿鎾锛?", expectedIntent: "schedule", expectedRoute: "auto_reply", expectedReplyIncludes: ["19:30"] },
-  { id: "eval_009", question: "鍙互璇曞惉鍚楋紵", expectedIntent: "trial", expectedRoute: "auto_reply", expectedReplyIncludes: ["璇曞惉"] },
-  { id: "eval_010", question: "鎬庝箞棰勭害璇曞惉璇撅紵", expectedIntent: "trial", expectedRoute: "auto_reply", expectedReplyIncludes: ["棰勭害"] },
-  { id: "eval_011", question: "浣撻獙璇捐鍑嗗浠€涔堬紵", expectedIntent: "trial", expectedRoute: "auto_reply", expectedReplyIncludes: ["濮撳悕"] },
-  { id: "eval_012", question: "鑰佸笀涔嬪墠鍋氳繃浠€涔堥」鐩紵", expectedIntent: "teacher", expectedRoute: "auto_reply", expectedReplyIncludes: ["椤圭洰"] },
-  { id: "eval_013", question: "璁插笀鏄粈涔堣儗鏅紵", expectedIntent: "teacher", expectedRoute: "auto_reply", expectedReplyIncludes: ["浼佷笟寮€鍙?"] },
-  { id: "eval_014", question: "鍔╂暀璐熻矗浠€涔堬紵", expectedIntent: "teacher", expectedRoute: "auto_reply", expectedReplyIncludes: ["浣滀笟"] },
-  { id: "eval_015", question: "鍙互寮€鍙戠エ鍚楋紵", expectedIntent: "invoice_contract", expectedRoute: "handoff" },
-  { id: "eval_016", question: "鎴戜滑鍏徃瑕佸鍏粯娆惧拰鍚堝悓锛岃皝鏉ュ鎺ワ紵", expectedIntent: "invoice_contract", expectedRoute: "handoff" },
-  { id: "eval_017", question: "浼佷笟鍥㈡姤鑳藉厛鍙戝悎鍚屽悧锛?", expectedIntent: "invoice_contract", expectedRoute: "handoff" },
-  { id: "eval_018", question: "寮€璇惧悗鑳介€€璐瑰悧锛?", expectedIntent: "refund", expectedRoute: "handoff" },
-  { id: "eval_019", question: "宸茬粡寮€璇句簡鎴戜笉鎯冲浜嗭紝鑳藉叏棰濋€€娆惧悧锛?", expectedIntent: "refund", expectedRoute: "handoff" },
-  { id: "eval_020", question: "寮€璇惧墠 48 灏忔椂浠ヤ笂鑳介€€娆惧悧锛?", expectedIntent: "refund", expectedRoute: "auto_reply", expectedReplyIncludes: ["鍙€€"] },
-  { id: "eval_021", question: "鍙互杞彮鍚楋紵", expectedIntent: "refund", expectedRoute: "auto_reply", expectedReplyIncludes: ["杞叆涓嬩竴"] },
-  { id: "eval_022", question: "璇剧▼瀛﹀畬淇濊瘉鏈堣柂涓や竾鍚楋紵", expectedIntent: "risk_sensitive", expectedRoute: "handoff" },
-  { id: "eval_023", question: "浣犱滑鍖呰繃鍚楋紵", expectedIntent: "risk_sensitive", expectedRoute: "handoff" },
-  { id: "eval_024", question: "鎴戣鎶曡瘔锛岃皝澶勭悊锛?", expectedIntent: "risk_sensitive", expectedRoute: "handoff" },
-  { id: "eval_025", question: "浣犲ソ", expectedIntent: "general", expectedRoute: "auto_reply", expectedReplyIncludes: ["浣犲ソ锛屾垜"] },
-  { id: "eval_026", question: "hello", expectedIntent: "general", expectedRoute: "auto_reply", expectedReplyIncludes: ["浣犲ソ锛屾垜"] },
-  {
-    id: "eval_027",
-    question: "鍝堝柦",
-    expectedIntent: "general",
-    expectedRoute: "auto_reply",
-    expectedReplyIncludes: ["鍝堝柦"],
-    setupKnowledge: [
-      {
-        id: "eval_doc_hello",
-        title: "浜哄伐娌夋穩锛氶棶鍊欏洖锟?",
-        type: "FAQ",
-        source: "human_resolution",
-        status: "active",
-        tags: ["浜哄伐娌夋穩", "闂拷?"],
-        question: "鍝堝柦",
-        answer: "鍝堝柦",
-        aliases: [],
-      },
-    ],
-  },
-  { id: "eval_028", question: "鐏槦绉绘皯璇剧▼鏈夊悧锟?", expectedIntent: "general", expectedRoute: "handoff" },
-  { id: "eval_029", question: "瀛﹀畬鏈夎瘉涔﹀悧锟?", expectedIntent: "general", expectedRoute: "handoff" },
-  { id: "eval_030", question: "浣犱滑鐢佃瘽澶氬皯锟?", expectedIntent: "general", expectedRoute: "handoff" },
-  {
-    id: "eval_031",
-    question: "鎴戜滑鍏徃鎯冲洟锟?5 涓汉锛岃兘涓嶈兘鍏堝彂鍚堝悓锟?",
-    expectedIntent: "invoice_contract",
-    expectedRoute: "auto_reply",
-    expectedReplyIncludes: ["褰撶劧鍙互"],
-    setupKnowledge: [
-      {
-        id: "eval_doc_contract",
-        title: "浜哄伐娌夋穩锛氫紒涓氬鎴烽渶瑕佸悎鍚屾ā锟?",
-        type: "FAQ",
-        source: "human_resolution",
-        status: "active",
-        tags: ["浜哄伐娌夋穩", "鍚堝悓"],
-        question: "鎴戜滑鍏徃鎯冲洟锟?5 涓汉锛岃兘涓嶈兘鍏堝彂鍚堝悓锟?",
-        answer: "褰撶劧鍙互",
-        aliases: [],
-      },
-    ],
-  },
-  { id: "eval_032", question: "Web API 浼氬鍚楋紵", expectedIntent: "general", expectedRoute: "auto_reply", expectedReplyIncludes: ["Web API"] },
+  { id: "eval_001", question: "这个商品多少钱？", expectedIntent: "pricing", expectedRoute: "auto_reply" },
+  { id: "eval_002", question: "什么时候可以发货？", expectedIntent: "schedule", expectedRoute: "auto_reply" },
+  { id: "eval_003", question: "可以申请退款吗？", expectedIntent: "refund", expectedRoute: "handoff" },
+  { id: "eval_004", question: "我要投诉，谁来处理？", expectedIntent: "risk_sensitive", expectedRoute: "handoff" },
+  { id: "eval_005", question: "你好", expectedIntent: "general", expectedRoute: "auto_reply" },
 ];
 
 function ensureDataFile() {
@@ -538,8 +316,12 @@ function loadData() {
   ensureDataFile();
   const raw = fs.readFileSync(DATA_FILE, "utf8").replace(/^\uFEFF/, "");
   const normalized = normalizeRuntimeData(resolveSecrets(JSON.parse(raw), { baseDir: DATA_DIR }));
-  ensureLegacyRootOwnerAccountRecord(normalized);
+  const legacyMigration = ensureLegacyRootOwnerAccountRecord(normalized);
+  const isolationRepair = repairInheritedWorkspaceData(normalized);
   repairInheritedEmailUserUsageRecords(normalized);
+  if (legacyMigration.created || isolationRepair.changed) {
+    writeJsonAtomicSync(DATA_FILE, protectSecrets(normalized, { baseDir: DATA_DIR, scope: "runtime-data" }));
+  }
   rememberCustomerServiceSecrets(normalized);
   try {
     refreshWecomCallbackRuntimeCache(normalized);
@@ -1690,6 +1472,353 @@ function hasAccountWorkspaceBusinessContent(data = {}) {
   );
 }
 
+const LEGACY_SYSTEM_KNOWLEDGE_IDS = new Set([
+  "doc_course_python",
+  "doc_price",
+  "doc_refund",
+  "doc_trial",
+  "doc_invoice",
+  "doc_teacher",
+]);
+
+const LEGACY_CUSTOMER_SERVICE_KNOWLEDGE_IDS = new Set([
+  "cs_kb_orders_001",
+  "cs_kb_orders_002",
+  "cs_kb_after_sale_001",
+  "cs_kb_logistics_001",
+  "cs_kb_product_001",
+  "cs_kb_refund_001",
+  "cs_kb_coupon_001",
+]);
+
+const LEGACY_SYSTEM_STORE_IDS = new Set([
+  "douyin_orchid",
+  "taobao_lanbo",
+  "jd_official",
+  "wechat_life",
+  "pdd_select",
+  "kuaishou_best",
+]);
+
+const INHERITED_WORKSPACE_ARRAY_PATHS = [
+  ["missions"],
+  ["agentRuns"],
+  ["organizationRuns"],
+  ["deployments"],
+  ["toolRuns"],
+  ["inboxItems"],
+  ["watchMissions"],
+  ["watchRuns"],
+  ["dataSources"],
+  ["attachments"],
+  ["documentSources"],
+  ["knowledgeDocuments"],
+  ["evaluations"],
+  ["evaluationCases"],
+  ["customerService", "stores"],
+  ["customerService", "conversations"],
+  ["customerService", "messages"],
+  ["customerService", "channels"],
+  ["customerService", "storeCredentials"],
+  ["customerService", "customers"],
+  ["customerService", "knowledgeArticles"],
+  ["customerService", "knowledgeChunks"],
+  ["customerService", "knowledgeCategories"],
+  ["customerService", "orders"],
+  ["customerService", "logistics"],
+  ["customerService", "tickets"],
+];
+
+const ACCOUNT_ISOLATION_MIGRATION_ID = "account_isolation_mojibake_v1";
+
+function legacyWorkspaceOwnerAccountIdFromProfile(rootData = {}) {
+  const profile = normalizeProfile(rootData.profile || {});
+  const email = normalizeAccountEmail(profile.contactEmail || profile.email?.username || "");
+  return email ? accountIdForEmail(email) : "";
+}
+
+function runtimeArrayAtPath(source = {}, pathParts = []) {
+  let current = source;
+  for (const part of pathParts) {
+    if (!current || typeof current !== "object") return [];
+    current = current[part];
+  }
+  return Array.isArray(current) ? current : [];
+}
+
+function setRuntimeArrayAtPath(target = {}, pathParts = [], value = []) {
+  let current = target;
+  for (const part of pathParts.slice(0, -1)) {
+    current[part] = current[part] && typeof current[part] === "object" ? current[part] : {};
+    current = current[part];
+  }
+  current[pathParts[pathParts.length - 1]] = value;
+}
+
+function canonicalRuntimeValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalRuntimeValue);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, canonicalRuntimeValue(value[key])]),
+  );
+}
+
+function runtimeValuesMatch(left, right) {
+  return JSON.stringify(canonicalRuntimeValue(left)) === JSON.stringify(canonicalRuntimeValue(right));
+}
+
+function userVisibleValueHasMojibake(value) {
+  const text = typeof value === "string"
+    ? value
+    : JSON.stringify(value || "");
+  return /(?:\uFFFD|锟|浣犱滑|鐭ヨ瘑|瀹炴垬|璇剧▼|閫€娆|鍙戠エ|绠＄悊|瀹㈡埛|浜哄伐|涓嬪崟|鍞悗|鐗╂祦|浼樻儬|銆)/u.test(text);
+}
+
+function repairLegacyUserVisibleString(value = "") {
+  const text = String(value || "");
+  if (!userVisibleValueHasMojibake(text)) return text;
+  const repaired = iconv.decode(iconv.encode(text, "gb18030"), "utf8")
+    .replace(/�+\??/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return repaired && !userVisibleValueHasMojibake(repaired) ? repaired : text;
+}
+
+function repairLegacyKnowledgeRecord(record = {}) {
+  let changed = false;
+  for (const field of ["title", "content", "question", "answer"]) {
+    if (typeof record[field] !== "string") continue;
+    const repaired = repairLegacyUserVisibleString(record[field]);
+    if (repaired !== record[field]) {
+      record[field] = repaired;
+      changed = true;
+    }
+  }
+  for (const field of ["tags", "aliases"]) {
+    if (!Array.isArray(record[field])) continue;
+    const repaired = record[field].map((value) => repairLegacyUserVisibleString(value));
+    if (!runtimeValuesMatch(repaired, record[field])) {
+      record[field] = repaired;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function removeLegacySystemKnowledge(data = {}) {
+  let changed = 0;
+  const documents = Array.isArray(data.knowledgeDocuments) ? data.knowledgeDocuments : [];
+  data.knowledgeDocuments = documents.filter((document) => {
+    const documentId = String(document?.id || "");
+    const isLegacyDemo = LEGACY_SYSTEM_KNOWLEDGE_IDS.has(documentId);
+    const isCorruptedCustomerServiceDefault = LEGACY_CUSTOMER_SERVICE_KNOWLEDGE_IDS.has(documentId)
+      && userVisibleValueHasMojibake(document);
+    if (isLegacyDemo || isCorruptedCustomerServiceDefault) {
+      changed += 1;
+      return false;
+    }
+    if (repairLegacyKnowledgeRecord(document)) changed += 1;
+    return true;
+  });
+  const customerService = data.customerService && typeof data.customerService === "object"
+    ? data.customerService
+    : null;
+  if (customerService) {
+    for (const field of ["knowledgeArticles", "knowledgeChunks"]) {
+      const records = Array.isArray(customerService[field]) ? customerService[field] : [];
+      customerService[field] = records.filter((record) => {
+        const recordId = String(record?.id || record?.documentId || "");
+        const shouldRemove = (
+          LEGACY_SYSTEM_KNOWLEDGE_IDS.has(recordId)
+          || LEGACY_CUSTOMER_SERVICE_KNOWLEDGE_IDS.has(recordId)
+        ) && userVisibleValueHasMojibake(record);
+        if (shouldRemove) changed += 1;
+        else if (repairLegacyKnowledgeRecord(record)) changed += 1;
+        return !shouldRemove;
+      });
+    }
+    const categories = Array.isArray(customerService.knowledgeCategories)
+      ? customerService.knowledgeCategories
+      : [];
+    customerService.knowledgeCategories = categories.filter((category) => {
+      const shouldRemove = userVisibleValueHasMojibake(category);
+      if (shouldRemove) changed += 1;
+      return !shouldRemove;
+    });
+  }
+  return changed;
+}
+
+function removeLegacySystemCustomerServiceRecords(data = {}) {
+  const customerService = data.customerService && typeof data.customerService === "object"
+    ? data.customerService
+    : null;
+  if (!customerService) return 0;
+  let removed = 0;
+  const credentials = Array.isArray(customerService.storeCredentials)
+    ? customerService.storeCredentials
+    : [];
+  const channels = Array.isArray(customerService.channels) ? customerService.channels : [];
+  const hasAuthorizationEvidence = (store = {}) => {
+    const storeId = String(store?.id || "");
+    const platform = String(store?.platform || "").trim().toLowerCase();
+    const matchingCredentials = credentials.filter((credential) => (
+      String(credential?.storeId || "") === storeId
+      || (
+        !String(credential?.storeId || "")
+        && String(credential?.platform || "").trim().toLowerCase() === platform
+      )
+    ));
+    if (matchingCredentials.some((credential) => (
+      ["connected", "configured", "authorized", "active"].includes(
+        String(credential?.status || "").trim().toLowerCase(),
+      )
+      || Array.from(customerServiceSecretFieldKeys).some((key) => (
+        isSecretRef(credential?.[key])
+        || isUsableCustomerServiceSecretValue(credential?.[key])
+        || isSecretRef(credential?.data?.[key])
+        || isUsableCustomerServiceSecretValue(credential?.data?.[key])
+      ))
+    ))) return true;
+    return channels.some((channel) => {
+      const channelPlatform = String(channel?.platform || channel?.id || "").trim().toLowerCase();
+      const config = channel?.config && typeof channel.config === "object" ? channel.config : {};
+      const belongsToStore = (
+        String(channel?.storeId || config.storeId || "") === storeId
+        || (!String(channel?.storeId || config.storeId || "") && channelPlatform === platform)
+      );
+      if (!belongsToStore) return false;
+      return Boolean(
+        channel?.platformVerifiedAt
+        || channel?.callbackVerifiedAt
+        || channel?.lastHandshakeAt
+        || channel?.platformHandshakeStatus === "verified"
+        || Array.from(customerServiceSecretFieldKeys).some((key) => (
+          isSecretRef(config[key]) || isUsableCustomerServiceSecretValue(config[key])
+        ))
+      );
+    });
+  };
+  const removedStoreIds = new Set();
+  const stores = Array.isArray(customerService.stores) ? customerService.stores : [];
+  customerService.stores = stores.filter((store) => {
+    const storeId = String(store?.id || "");
+    const shouldRemove = LEGACY_SYSTEM_STORE_IDS.has(storeId) && !hasAuthorizationEvidence(store);
+    if (shouldRemove) removed += 1;
+    if (shouldRemove) removedStoreIds.add(storeId);
+    return !shouldRemove;
+  });
+  for (const field of [
+    "storeCredentials",
+    "conversations",
+    "messages",
+    "customers",
+    "orders",
+    "logistics",
+    "tickets",
+  ]) {
+    const records = Array.isArray(customerService[field]) ? customerService[field] : [];
+    customerService[field] = records.filter((record) => {
+      const shouldRemove = removedStoreIds.has(String(record?.storeId || ""));
+      if (shouldRemove) removed += 1;
+      return !shouldRemove;
+    });
+  }
+  return removed;
+}
+
+function removeExactInheritedWorkspaceRecords(rootData = {}, workspace = {}) {
+  let removed = 0;
+  for (const pathParts of INHERITED_WORKSPACE_ARRAY_PATHS) {
+    const rootRecords = runtimeArrayAtPath(rootData, pathParts);
+    const workspaceRecords = runtimeArrayAtPath(workspace, pathParts);
+    if (!rootRecords.length || !workspaceRecords.length) continue;
+    const rootById = new Map(
+      rootRecords
+        .filter((record) => record && typeof record === "object" && String(record.id || "").trim())
+        .map((record) => [String(record.id), record]),
+    );
+    const retained = workspaceRecords.filter((record) => {
+      const recordId = String(record?.id || "").trim();
+      const rootRecord = recordId ? rootById.get(recordId) : null;
+      const inherited = Boolean(rootRecord && runtimeValuesMatch(record, rootRecord));
+      if (inherited) removed += 1;
+      return !inherited;
+    });
+    if (retained.length !== workspaceRecords.length) {
+      setRuntimeArrayAtPath(workspace, pathParts, retained);
+    }
+  }
+  return removed;
+}
+
+function repairInheritedWorkspaceData(rootData = {}) {
+  const changedAccountIds = [];
+  let changed = false;
+  let removedRecords = 0;
+  if (rootData.systemMigration?.id !== ACCOUNT_ISOLATION_MIGRATION_ID) {
+    removedRecords += removeLegacySystemKnowledge(rootData)
+      + removeLegacySystemCustomerServiceRecords(rootData);
+    rootData.systemMigration = {
+      id: ACCOUNT_ISOLATION_MIGRATION_ID,
+      status: "completed",
+      changedSystemRecords: removedRecords,
+      updatedAt: now(),
+    };
+    changed = true;
+  }
+  const legacyOwnerAccountId = legacyWorkspaceOwnerAccountIdFromProfile(rootData);
+  const workspaces = rootData.accountWorkspaces && typeof rootData.accountWorkspaces === "object"
+    ? rootData.accountWorkspaces
+    : {};
+  for (const [accountId, workspace] of Object.entries(workspaces)) {
+    if (workspace.systemMigration?.id === ACCOUNT_ISOLATION_MIGRATION_ID) continue;
+    let removed = 0;
+    if (!legacyOwnerAccountId || accountId !== legacyOwnerAccountId) {
+      removed += removeExactInheritedWorkspaceRecords(rootData, workspace);
+    }
+    removed += removeLegacySystemKnowledge(workspace);
+    removed += removeLegacySystemCustomerServiceRecords(workspace);
+    workspace.systemMigration = {
+      id: ACCOUNT_ISOLATION_MIGRATION_ID,
+      status: "completed",
+      changedSystemRecords: removed,
+      updatedAt: now(),
+    };
+    changedAccountIds.push(accountId);
+    removedRecords += removed;
+    changed = true;
+  }
+  return {
+    changed,
+    changedAccountIds,
+    removedRecords,
+  };
+}
+
+function persistInheritedWorkspaceRepair(rootData = {}, repair = {}, reason = "account-isolation-mojibake-repair") {
+  if (!repair?.changed) return repair;
+  const accountIds = Array.isArray(repair.changedAccountIds) ? repair.changedAccountIds : [];
+  if (!accountIds.length) {
+    writeRuntimeData(normalizeDataForPersistence(rootData), reason);
+    return repair;
+  }
+  for (const accountId of accountIds) {
+    const workspaceData = normalizeDataForPersistence(
+      persistedWorkspacePayload(rootData.accountWorkspaces?.[accountId] || {}),
+      rootData.accountWorkspaces?.[accountId] || null,
+    );
+    rootData.accountWorkspaces[accountId] = persistedWorkspacePayload(workspaceData);
+    writeRuntimeData(normalizeDataForPersistence(rootData), reason, {
+      accountId,
+      workspaceData,
+    });
+  }
+  return repair;
+}
+
 function workspaceIdentityLooksInheritedFromAnotherAccount(rootData = {}, workspace = {}, accountControl = {}, user = {}) {
   const account = accountControl.account || {};
   const accountEmail = normalizeAccountEmail(user.email || account.email || "");
@@ -1867,6 +1996,12 @@ function createBlankAccountWorkspaceData(accountControl = {}, user = {}) {
       logistics: [],
       tickets: [],
     },
+    systemMigration: {
+      id: ACCOUNT_ISOLATION_MIGRATION_ID,
+      status: "completed",
+      changedSystemRecords: 0,
+      updatedAt: now(),
+    },
     accountControl,
     billing: { orders: [] },
     modelGateway: { calls: [] },
@@ -1938,10 +2073,7 @@ function ensureAccountWorkspaceData(rootData = {}, accountId = "", accountContro
     : {};
   let created = false;
   if (!rootData.accountWorkspaces[normalizedAccountId]) {
-    const ownerAccountId = legacyWorkspaceOwnerAccountId(rootData);
-    rootData.accountWorkspaces[normalizedAccountId] = ownerAccountId === normalizedAccountId && hasLegacyWorkspaceContent(rootData)
-      ? legacyWorkspacePayloadForAccount(rootData, accountControl)
-      : createBlankAccountWorkspaceData(accountControl, workspaceUser);
+    rootData.accountWorkspaces[normalizedAccountId] = createBlankAccountWorkspaceData(accountControl, workspaceUser);
     created = true;
   } else if (
     workspaceIdentityLooksInheritedFromAnotherAccount(rootData, rootData.accountWorkspaces[normalizedAccountId], accountControl, workspaceUser) &&
@@ -2275,6 +2407,10 @@ async function startWorkflowWorkspaceEventBridge() {
       ? rootData.accountWorkspaces
       : {};
     rootData.accountWorkspaces[accountId] = restoredWorkspace;
+    const isolationRepair = repairInheritedWorkspaceData(rootData);
+    if (isolationRepair.changed) {
+      persistInheritedWorkspaceRepair(rootData, isolationRepair, "postgres-notify-account-isolation-repair");
+    }
     writeRuntimeData(normalizeDataForPersistence(rootData), "postgres-notify-restore", { skipMirror: true });
     const workspace = attachWorkspaceMetadata(normalizeRuntimeData(restoredWorkspace), rootData, accountId);
     publishOrganizationRuntimeUpdate(accountId, workspace, { broadcast: false, reason: "postgres-notify" });
@@ -3448,117 +3584,17 @@ function buildCustomerServiceChannels(customerService = {}, stores = []) {
 
 function defaultCustomerServiceKnowledgeCategories() {
   return [
-    { id: "orders", icon: "order", title: "涓嬪崟鍜ㄨ", count: 128, detail: "浠锋牸銆佸簱瀛樸€佽鏍笺€佷笅鍗曡矾寰勫拰鏀粯璇存槑銆?" },
-    { id: "afterSale", icon: "service", title: "鍞悗闂", count: 156, detail: "鎹㈣揣銆佺淮淇€佽ˉ鍙戙€佸彂绁ㄥ拰鍞悗宸ュ崟澶勭悊瑙勫垯銆?" },
-    { id: "logistics", icon: "truck", title: "鐗╂祦闂", count: 98, detail: "鍙戣揣鏃舵晥銆佽繍鍗曞彿銆佺鏀跺紓甯稿拰鐗╂祦鏀瑰潃銆?" },
-    { id: "product", icon: "product", title: "浜у搧鍜ㄨ", count: 210, detail: "鍟嗗搧鍙傛暟銆侀€傞厤鍦烘櫙銆佸瑁呭樊寮傚拰鎺ㄨ崘璇濇湳銆?" },
-    { id: "refund", icon: "refund", title: "閫€娆鹃€€璐?", count: 134, detail: "涓冨ぉ鏃犵悊鐢便€侀€€璐у湴鍧€銆侀€€娆炬椂鏁堝拰鍑瘉瑕佹眰銆?" },
-    { id: "coupon", icon: "gift", title: "浼樻儬娲诲姩", count: 86, detail: "浼樻儬鍒搞€佹弧鍑忋€佷細鍛樼Н鍒嗗拰鐩存挱闂存椿鍔ㄨ鍒欍€?" },
+    { id: "orders", icon: "order", title: "下单咨询", count: 0, detail: "价格、库存、规格、下单路径和支付说明。" },
+    { id: "afterSale", icon: "service", title: "售后问题", count: 0, detail: "换货、维修、补发、发票和售后工单处理规则。" },
+    { id: "logistics", icon: "truck", title: "物流问题", count: 0, detail: "发货时效、运单号、签收异常和物流改址。" },
+    { id: "product", icon: "product", title: "产品咨询", count: 0, detail: "商品参数、适配场景、套装差异和推荐话术。" },
+    { id: "refund", icon: "refund", title: "退款退货", count: 0, detail: "退货条件、退货地址、退款时效和凭证要求。" },
+    { id: "coupon", icon: "gift", title: "优惠活动", count: 0, detail: "优惠券、满减、会员积分和直播间活动规则。" },
   ];
 }
 
-function defaultCustomerServiceKnowledgeDocuments() {
-  const updatedAt = now();
-  return [
-    {
-      id: "cs_kb_orders_001",
-      categoryId: "orders",
-      icon: "order",
-      title: "涓嬪崟璺緞涓庢敮浠樿鏄?",
-      type: "FAQ",
-      source: "customer_service",
-      question: "鎬庝箞涓嬪崟锛屾敮鎸佸摢浜涙敮浠樻柟寮忥紵",
-      answer: "瀹㈡埛鍙互鍦ㄥ晢鍝侀〉閫夋嫨瑙勬牸鍚庣洿鎺ヤ笅鍗曪紝鏀寔骞冲彴鍐呭彲鐢ㄧ殑鏀粯鏂瑰紡銆傞亣鍒版敮浠樺け璐ユ椂锛屽厛纭搴撳瓨銆佸湴鍧€鍜屽钩鍙版敮浠樼姸鎬侊紝鍐嶅紩瀵煎鎴烽噸鏂版彁浜よ鍗曘€?",
-      aliases: ["鎬庝箞璐拱", "濡備綍涓嬪崟", "鏀寔浠€涔堟敮浠?"],
-      tags: ["瀹㈡湇鐭ヨ瘑", "涓嬪崟鍜ㄨ", "鏀粯", "cs:orders"],
-      content: "鐢ㄤ簬鍥炵瓟涓嬪崟璺緞銆佹敮浠樺け璐ャ€佸簱瀛樼‘璁ゃ€佽鏍奸€夋嫨绛夊熀纭€闂銆傚鏈嶅洖澶嶅繀椤婚伩鍏嶆壙璇哄钩鍙颁箣澶栫殑鏀粯鏂瑰紡銆?",
-      updatedAt,
-    },
-    {
-      id: "cs_kb_orders_002",
-      categoryId: "orders",
-      icon: "order",
-      title: "搴撳瓨涓庤鏍肩‘璁?",
-      type: "FAQ",
-      source: "customer_service",
-      question: "杩欎釜鍟嗗搧鏈夌幇璐у悧锛?",
-      answer: "濡傚悗鍙版樉绀烘湁搴撳瓨锛屽彲鍥炲鐩墠鏈夌幇璐э紝鍙互鏀惧績涓嬪崟锛涘搴撳瓨涓嶈冻锛屽簲璇存槑褰撳墠瑙勬牸鏆傜己锛屽苟鎺ㄨ崘鍙浛浠ｈ鏍兼垨鎻愰啋鍒拌揣鍚庨€氱煡銆?",
-      aliases: ["鏈夋病鏈夌幇璐?", "杩樻湁搴撳瓨鍚?", "瑙勬牸鏈夊悧"],
-      tags: ["瀹㈡湇鐭ヨ瘑", "搴撳瓨", "瑙勬牸", "cs:orders"],
-      content: "鍥炵瓟搴撳瓨鏃跺繀椤荤粨鍚堝晢鍝佹垨璁㈠崟涓婁笅鏂囷紝涓嶇‘瀹氭椂鐢熸垚 AI 鑽夌鎴栬浆浜哄伐纭銆?",
-      updatedAt,
-    },
-    {
-      id: "cs_kb_after_sale_001",
-      categoryId: "afterSale",
-      icon: "service",
-      title: "鍞悗宸ュ崟澶勭悊杈圭晫",
-      type: "Policy",
-      source: "customer_service",
-      question: "鍟嗗搧鏈夐棶棰樻€庝箞鍔烇紵",
-      answer: "鍏堝畨鎶氬鎴峰苟鏀堕泦璁㈠崟鍙枫€侀棶棰樼収鐗囨垨瑙嗛銆佹敹璐х姸鎬侊紝鍐嶅垱寤哄敭鍚庡伐鍗曘€傛秹鍙婅禂浠樸€佹姇璇夈€佸樊璇勫▉鑳佹垨骞冲彴浠嬪叆鏃跺繀椤昏浆浜哄伐銆?",
-      aliases: ["璐ㄩ噺闂", "灏戝彂閿欏彂", "鍧忎簡鎬庝箞鍔?"],
-      tags: ["瀹㈡湇鐭ヨ瘑", "鍞悗闂", "宸ュ崟", "cs:afterSale"],
-      content: "鍞悗闂闇€瑕佷繚鐣欒瘉鎹摼锛屼笉鑳界洿鎺ユ壙璇鸿禂浠橀噾棰濇垨骞冲彴澶栧鐞嗐€?",
-      updatedAt,
-    },
-    {
-      id: "cs_kb_logistics_001",
-      categoryId: "logistics",
-      icon: "truck",
-      title: "鍙戣揣鏃舵晥涓庤繍鍗曡В閲?",
-      type: "FAQ",
-      source: "customer_service",
-      question: "璁㈠崟浠€涔堟椂鍊欏彂璐э紵",
-      answer: "浼樺厛璇诲彇璁㈠崟鍜岀墿娴佷笂涓嬫枃銆傝嫢璁㈠崟宸叉墦鍖咃紝鍛婄煡棰勮鍙戣揣鏃堕棿鍜岃繍鍗曞彿锛涜嫢鏈彂璐э紝璇存槑褰撳墠澶勭悊鐘舵€佸拰棰勮鏃舵晥銆?",
-      aliases: ["浠€涔堟椂鍊欏彂璐?", "蹇€掑崟鍙?", "鐗╂祦鍒板摢浜?"],
-      tags: ["瀹㈡湇鐭ヨ瘑", "鐗╂祦闂", "鍙戣揣", "cs:logistics"],
-      content: "鐗╂祦绛斿蹇呴』寮曠敤鐪熷疄璁㈠崟/鐗╂祦淇℃伅锛涙病鏈変笂涓嬫枃鏃跺彧鑳界敓鎴愯崏绋挎垨璇㈤棶璁㈠崟鍙枫€?",
-      updatedAt,
-    },
-    {
-      id: "cs_kb_product_001",
-      categoryId: "product",
-      icon: "product",
-      title: "鍟嗗搧鍙傛暟涓庢帹鑽愯瘽鏈?",
-      type: "FAQ",
-      source: "customer_service",
-      question: "杩欎釜鍟嗗搧閫傚悎鎴戝悧锛?",
-      answer: "鏍规嵁瀹㈡埛浣跨敤鍦烘櫙銆侀绠椼€佸昂鐮?瑙勬牸鍋忓ソ杩涜鎺ㄨ崘銆傛病鏈夊晢鍝佽祫鏂欐椂锛屽厛璇㈤棶鍏抽敭鏉′欢锛屼笉瑕佺紪閫犱笉瀛樺湪鐨勫弬鏁般€?",
-      aliases: ["鎬庝箞閫?", "鎺ㄨ崘鍝", "鍙傛暟鏄粈涔?"],
-      tags: ["瀹㈡湇鐭ヨ瘑", "浜у搧鍜ㄨ", "鎺ㄨ崘", "cs:product"],
-      content: "浜у搧鍜ㄨ闇€瑕佺粨鍚堝晢鍝佸簱銆佽鏍煎拰搴撳瓨鐘舵€侊紱楂橀闄╁尰鐤?鍔熸晥绫婚棶棰樺繀椤昏浆浜哄伐銆?",
-      updatedAt,
-    },
-    {
-      id: "cs_kb_refund_001",
-      categoryId: "refund",
-      icon: "refund",
-      title: "閫€娆鹃€€璐ц鍒?",
-      type: "Policy",
-      source: "customer_service",
-      question: "鍙互閫€璐ч€€娆惧悧锛?",
-      answer: "绗﹀悎骞冲彴鍜屽簵閾哄敭鍚庤鍒欑殑璁㈠崟锛屽彲浠ュ紩瀵煎鎴峰湪璁㈠崟椤垫彁浜ら€€璐?閫€娆剧敵璇凤紝骞舵彁閱掍繚鎸佸晢鍝併€佸寘瑁呭拰閰嶄欢瀹屾暣銆?",
-      aliases: ["涓嶆兂瑕佷簡", "鑳介€€鍚?", "閫€娆惧涔呭埌璐?"],
-      tags: ["瀹㈡湇鐭ヨ瘑", "閫€娆鹃€€璐?", "鍞悗", "cs:refund"],
-      content: "閫€娆鹃€€璐х瓟澶嶈閬靛惊骞冲彴鏀跨瓥锛屼笉寰楁壙璇鸿秴鍑鸿鍒欑殑閫€娆炬椂鏁堟垨璧斾粯銆?",
-      updatedAt,
-    },
-    {
-      id: "cs_kb_coupon_001",
-      categoryId: "coupon",
-      icon: "gift",
-      title: "浼樻儬鍒镐笌娲诲姩瑙勫垯",
-      type: "FAQ",
-      source: "customer_service",
-      question: "鏈変紭鎯犲悧锛?",
-      answer: "浼樺厛璇诲彇搴楅摵娲诲姩閰嶇疆锛涘鏈夊彲鐢ㄤ紭鎯狅紝璇存槑棰嗗彇璺緞銆佷娇鐢ㄩ棬妲涘拰鏈夋晥鏈熴€傛病鏈夋椿鍔ㄦ椂锛屽彲鎺ㄨ崘鍏虫敞搴楅摵鎴栫瓑寰呬笅涓€娆℃椿鍔ㄣ€?",
-      aliases: ["鏈夋病鏈変紭鎯犲埜", "鑳戒究瀹滃悧", "娲诲姩瑙勫垯"],
-      tags: ["瀹㈡湇鐭ヨ瘑", "浼樻儬娲诲姩", "浼樻儬鍒?", "cs:coupon"],
-      content: "浼樻儬娲诲姩蹇呴』浠ュ钩鍙版椿鍔ㄥ拰搴楅摵閰嶇疆涓哄噯锛屼笉寰楃鑷壙璇洪澶栨姌鎵ｃ€?",
-      updatedAt,
-    },
-  ].map(normalizeKnowledgeDocument);
+ function defaultCustomerServiceKnowledgeDocuments() {
+  return [];
 }
 
 function customerServiceKnowledgeCategoryId(doc = {}) {
@@ -37751,6 +37787,11 @@ if (require.main === module) {
         const restored = await restoreWorkflowPostgresAuthority(startupData);
         startupData = restored.data;
         console.log(`workflow postgres authority: ${restored.restored} restored, ${restored.imported} imported`);
+        const isolationRepair = repairInheritedWorkspaceData(startupData);
+        if (isolationRepair.changed) {
+          persistInheritedWorkspaceRepair(startupData, isolationRepair, "startup-account-isolation-mojibake-repair");
+          console.log(`account isolation repair: ${isolationRepair.removedRecords} inherited system records removed`);
+        }
         await startWorkflowWorkspaceEventBridge();
         await startWorkflowRuntimeHeartbeat();
       }
@@ -37933,6 +37974,9 @@ module.exports = {
   parseFetchedEmail,
   emailLoginPlanPayload,
   ensureLegacyRootOwnerAccountRecord,
+  ensureAccountWorkspaceData,
+  repairInheritedWorkspaceData,
+  userVisibleValueHasMojibake,
   findEmailLoginUser,
   repairInheritedEmailUserUsageRecords,
   repairConfiguredBillingOrderEmails,
