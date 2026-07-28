@@ -157,11 +157,25 @@ async function main() {
 
     const verified = await jsonFetch(baseUrl, "/api/auth/verify-code", {
       method: "POST",
+      headers: { "X-Forwarded-Host": "app.lamboo.work" },
       body: { challengeId: challenge.payload.challenge.id, code: challenge.payload.devCode, displayName: "HTTP Boss", workspaceName: "HTTP Studio" },
     });
     const cookie = verified.response.headers.get("set-cookie");
     assert.match(cookie, /lamboo_cloud_session=/);
+    assert.match(cookie, /HttpOnly/i);
+    assert.match(cookie, /Secure/i);
+    assert.match(cookie, /SameSite=Lax/i);
+    assert.match(cookie, /Domain=\.lamboo\.work/i);
     assert.equal(verified.payload.accountControl.account.status, "authenticated");
+
+    const sharedSession = await jsonFetch(baseUrl, "/api/auth/share-session", {
+      method: "POST",
+      cookie,
+      headers: { "X-Forwarded-Host": "lamboo.work" },
+    });
+    assert.equal(sharedSession.payload.authenticated, true);
+    assert.equal(sharedSession.payload.accountId, verified.payload.accountControl.account.accountId);
+    assert.match(sharedSession.response.headers.get("set-cookie") || "", /Domain=\.lamboo\.work/i);
 
     const status = await jsonFetch(baseUrl, "/api/account/status", { cookie });
     assert.equal(status.payload.accountControl.account.status, "authenticated");
@@ -403,10 +417,14 @@ async function main() {
     const logout = await jsonFetch(baseUrl, "/api/account/logout", {
       method: "POST",
       cookie,
+      headers: { "X-Forwarded-Host": "app.lamboo.work" },
     });
     assert.equal(logout.payload.accountControl.account.status, "guest");
     assert.equal(logout.payload.accountControl.account.accountId, "");
-    assert.match(logout.response.headers.get("set-cookie") || "", /lamboo_cloud_session=;/);
+    const logoutCookie = logout.response.headers.get("set-cookie") || "";
+    assert.match(logoutCookie, /lamboo_cloud_session=;/);
+    assert.match(logoutCookie, /Max-Age=0/i);
+    assert.match(logoutCookie, /Domain=\.lamboo\.work/i);
 
     let loggedOutStatusError = null;
     try {

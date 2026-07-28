@@ -20,6 +20,7 @@ const {
   recordModelGatewayUsage,
   requestLoginCode,
   requireAdmin,
+  requireSession,
   revokeAdminDevice,
   setAdminBan,
   setAdminPlan,
@@ -121,13 +122,41 @@ function parseUrlEncodedBody(raw = "") {
   return Object.fromEntries(new URLSearchParams(String(raw || "")));
 }
 
-function setSessionCookie(token = "") {
-  const encoded = encodeURIComponent(token);
-  return `lamboo_cloud_session=${encoded}; Path=/; HttpOnly; SameSite=Lax`;
+function authCookieRequestHostname(req = {}) {
+  const forwardedHost = String(req.headers?.["x-forwarded-host"] || "").split(",")[0].trim();
+  const host = forwardedHost || String(req.headers?.host || "").trim();
+  return host.replace(/:\d+$/, "").toLowerCase();
 }
 
-function clearSessionCookie() {
-  return "lamboo_cloud_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0";
+function shouldShareAuthCookieAcrossLambooSubdomains(req = {}) {
+  const requestedScope = String(req.headers?.["x-lamboo-auth-cookie-scope"] || "").trim().toLowerCase();
+  if (requestedScope === "host-only") return false;
+  if (requestedScope === "shared-domain") return true;
+  const hostname = authCookieRequestHostname(req);
+  return hostname === "lamboo.work" || hostname.endsWith(".lamboo.work");
+}
+
+function setSessionCookie(token = "", req = {}) {
+  const encoded = encodeURIComponent(token);
+  const attributes = [
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${60 * 60 * 24 * 30}`,
+  ];
+  if (shouldShareAuthCookieAcrossLambooSubdomains(req)) {
+    attributes.push("Secure", "Domain=.lamboo.work");
+  }
+  return `lamboo_cloud_session=${encoded}; ${attributes.join("; ")}`;
+}
+
+function clearSessionCookieHeaders(req = {}) {
+  const base = "lamboo_cloud_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0";
+  if (!shouldShareAuthCookieAcrossLambooSubdomains(req)) return base;
+  return [
+    `${base}; Secure`,
+    `${base}; Secure; Domain=.lamboo.work`,
+  ];
 }
 
 function boolEnv(value, fallback = false) {
@@ -382,7 +411,18 @@ async function handleCloudRequest(req, res, options = {}) {
       const body = parseJsonBody(await parseRawBody(req));
       const result = verifyLoginCode(data, body, { env });
       await persist(data);
-      return sendJson(res, 200, result, { "Set-Cookie": setSessionCookie(result.sessionToken) });
+      return sendJson(res, 200, result, { "Set-Cookie": setSessionCookie(result.sessionToken, req) });
+    }
+
+    if (method === "POST" && pathname === "/api/auth/share-session") {
+      const { user, sessionToken } = requireSession(data, headers, env);
+      return sendJson(res, 200, {
+        authenticated: true,
+        accountId: user.accountId,
+        workbenchUrl: "https://app.lamboo.work/",
+      }, {
+        "Set-Cookie": setSessionCookie(sessionToken, req),
+      });
     }
 
     if (method === "GET" && pathname === "/api/account/status") {
@@ -399,7 +439,7 @@ async function handleCloudRequest(req, res, options = {}) {
     if (method === "POST" && pathname === "/api/account/logout") {
       const result = require("./index").logoutSession(data, headers, { env });
       await persist(data);
-      return sendJson(res, 200, result, { "Set-Cookie": clearSessionCookie() });
+      return sendJson(res, 200, result, { "Set-Cookie": clearSessionCookieHeaders(req) });
     }
 
     if (method === "GET" && pathname === "/api/billing/status") {

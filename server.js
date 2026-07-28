@@ -27049,8 +27049,19 @@ function shouldAutoForwardLocalAdminToken(req = {}, env = process.env) {
 function cloudControlPlaneForwardHeaders(req = {}, extra = {}, env = process.env) {
   const headers = {};
   const source = req.headers || {};
-  for (const name of ["content-type", "authorization", "cookie", "x-session-token", "x-admin-token"]) {
+  for (const name of [
+    "content-type",
+    "authorization",
+    "cookie",
+    "x-session-token",
+    "x-admin-token",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+  ]) {
     if (source[name]) headers[name] = source[name];
+  }
+  if (!headers["x-forwarded-host"] && source.host) {
+    headers["x-forwarded-host"] = source.host;
   }
   if (shouldAutoForwardLocalAdminToken(req, env) && !headers["x-admin-token"] && !headers.authorization) {
     const localAdminToken = String(env.CLOUD_ADMIN_TOKEN || env.ADMIN_TOKEN || "").trim();
@@ -27058,6 +27069,8 @@ function cloudControlPlaneForwardHeaders(req = {}, extra = {}, env = process.env
   }
   if (String(env.DESKTOP_RUNTIME || "") === "1") {
     headers["x-lamboo-auth-cookie-scope"] = "host-only";
+  } else if (shouldShareAuthCookieAcrossLambooSubdomains(req)) {
+    headers["x-lamboo-auth-cookie-scope"] = "shared-domain";
   }
   return { ...headers, ...extra };
 }
@@ -27081,8 +27094,15 @@ async function proxyToCloudControlPlane(req, res) {
     "Content-Type": upstream.headers.get("content-type") || "application/json; charset=utf-8",
     "Cache-Control": "no-store",
   };
+  const setCookies = typeof upstream.headers.getSetCookie === "function"
+    ? upstream.headers.getSetCookie()
+    : [];
   const setCookie = upstream.headers.get("set-cookie");
-  if (setCookie) responseHeaders["Set-Cookie"] = setCookie;
+  if (setCookies.length) {
+    responseHeaders["Set-Cookie"] = setCookies.length === 1 ? setCookies[0] : setCookies;
+  } else if (setCookie) {
+    responseHeaders["Set-Cookie"] = setCookie;
+  }
   res.writeHead(upstream.status, responseHeaders);
   res.end(text);
   return true;

@@ -2000,9 +2000,8 @@ async function loadState() {
   if (hasActiveLiveState(state)) {
     syncCeoOpsAutoDrawer(getMissionById(selectedMissionId) || state?.missions?.[0] || null, { renderNow: false });
   }
-  connectCustomerServiceSocket();
+  syncCustomerServiceRealtimeWithAccount();
   connectOrganizationEvents();
-  startCustomerServiceRealtimePolling();
   render();
   void prepareOrganizationAvatarAtlases();
   if (hasActiveLiveState(state)) {
@@ -2202,10 +2201,60 @@ function getCustomerServiceSocketUrl() {
   return `${protocol}//${window.location.host}/ws/customer-service`;
 }
 
-function scheduleCustomerServiceSocketReconnect() {
-  if (customerServiceSocketRetry) return;
-  customerServiceSocketRetry = window.setTimeout(() => {
+function customerServiceRealtimeAccountIsAuthenticated() {
+  return getAccountControlView().isLoggedIn;
+}
+
+function stopCustomerServiceRealtimePolling() {
+  if (customerServiceRealtimePoller) {
+    window.clearInterval(customerServiceRealtimePoller);
+    customerServiceRealtimePoller = null;
+  }
+  if (customerServiceRealtimeRefreshTimer) {
+    window.clearTimeout(customerServiceRealtimeRefreshTimer);
+    customerServiceRealtimeRefreshTimer = null;
+  }
+}
+
+function disconnectCustomerServiceSocket(status = "auth_required") {
+  if (customerServiceSocketRetry) {
+    window.clearTimeout(customerServiceSocketRetry);
     customerServiceSocketRetry = null;
+  }
+  stopCustomerServiceRealtimePolling();
+  const socket = customerServiceSocket;
+  customerServiceSocket = null;
+  customerServiceRealtimeStatus = status;
+  if (socket && "WebSocket" in window && [WebSocket.CONNECTING, WebSocket.OPEN].includes(socket.readyState)) {
+    try {
+      socket.close();
+    } catch {
+      // The browser may already be tearing down the connection.
+    }
+  }
+}
+
+async function refreshCustomerServiceRealtimeAuthentication() {
+  try {
+    const payload = await api("/api/account/status");
+    mergeControlPlanePayload(payload);
+    return customerServiceRealtimeAccountIsAuthenticated();
+  } catch (error) {
+    if (error?.status === 401 || error?.code === "ACCOUNT_LOGIN_REQUIRED") {
+      forceGuestAccountControl();
+      disconnectCustomerServiceSocket("auth_required");
+      if (activeTab === "customerService") render();
+      return false;
+    }
+    return customerServiceRealtimeAccountIsAuthenticated();
+  }
+}
+
+function scheduleCustomerServiceSocketReconnect() {
+  if (customerServiceSocketRetry || !customerServiceRealtimeAccountIsAuthenticated()) return;
+  customerServiceSocketRetry = window.setTimeout(async () => {
+    customerServiceSocketRetry = null;
+    if (!(await refreshCustomerServiceRealtimeAuthentication())) return;
     connectCustomerServiceSocket();
   }, 2000);
 }
@@ -2235,15 +2284,28 @@ function scheduleCustomerServiceRealtimeStateRefresh() {
 }
 
 function startCustomerServiceRealtimePolling() {
-  if (customerServiceRealtimePoller) return;
+  if (customerServiceRealtimePoller || !customerServiceRealtimeAccountIsAuthenticated()) return;
   customerServiceRealtimePoller = window.setInterval(() => {
     if (activeTab === "customerService") scheduleCustomerServiceRealtimeStateRefresh();
   }, 2500);
 }
 
+function syncCustomerServiceRealtimeWithAccount() {
+  if (!customerServiceRealtimeAccountIsAuthenticated()) {
+    disconnectCustomerServiceSocket("auth_required");
+    return;
+  }
+  startCustomerServiceRealtimePolling();
+  connectCustomerServiceSocket();
+}
+
 function connectCustomerServiceSocket() {
   if (!("WebSocket" in window)) {
     customerServiceRealtimeStatus = "unsupported";
+    return;
+  }
+  if (!customerServiceRealtimeAccountIsAuthenticated()) {
+    disconnectCustomerServiceSocket("auth_required");
     return;
   }
   if (customerServiceSocket && [WebSocket.CONNECTING, WebSocket.OPEN].includes(customerServiceSocket.readyState)) {
@@ -2271,7 +2333,13 @@ function connectCustomerServiceSocket() {
       }
     });
     socket.addEventListener("close", () => {
-      if (customerServiceSocket === socket) customerServiceSocket = null;
+      if (customerServiceSocket !== socket) return;
+      customerServiceSocket = null;
+      if (!customerServiceRealtimeAccountIsAuthenticated()) {
+        disconnectCustomerServiceSocket("auth_required");
+        if (activeTab === "customerService") render();
+        return;
+      }
       customerServiceRealtimeStatus = "disconnected";
       if (activeTab === "customerService") render();
       scheduleCustomerServiceSocketReconnect();
@@ -4708,7 +4776,9 @@ function applyLocalLogoutState(payload = {}) {
   if (!state) state = {};
   markAccountLoggedOutLocally();
   mergeControlPlanePayload(payload);
-  return forceGuestAccountControl();
+  const accountControl = forceGuestAccountControl();
+  disconnectCustomerServiceSocket("auth_required");
+  return accountControl;
 }
 
 function openLogoutConfirmModal() {
@@ -4816,6 +4886,13 @@ async function refreshControlPlaneState({ silent = true } = {}) {
     api("/api/account/status"),
     api("/api/billing/status"),
   ]);
+  if (
+    accountResult.status === "rejected"
+    && (accountResult.reason?.status === 401 || accountResult.reason?.code === "ACCOUNT_LOGIN_REQUIRED")
+  ) {
+    forceGuestAccountControl();
+    disconnectCustomerServiceSocket("auth_required");
+  }
   for (const [result, fallback] of [[accountResult, "账号状态同步失败"], [billingResult, "套餐状态同步失败"]]) {
     if (result.status === "fulfilled") {
       needsFullStateReload = accountPayloadNeedsFullStateReload(result.value) || needsFullStateReload;
@@ -12596,6 +12673,7 @@ function renderCustomerService() {
     disconnected: "实时重连中",
     error: "实时重连中",
     unsupported: "浏览器不支持实时",
+    auth_required: "登录后启用实时",
     idle: "实时准备中",
   }[customerServiceRealtimeStatus] || "实时准备中";
   const realtimeOk = customerServiceRealtimeStatus === "connected";

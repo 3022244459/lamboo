@@ -4,6 +4,7 @@ const path = require("node:path");
 
 const appJs = fs.readFileSync(path.join(__dirname, "..", "public", "app.js"), "utf8");
 const serverJs = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
+const cloudControlPlaneServerJs = fs.readFileSync(path.join(__dirname, "..", "cloud-control-plane", "server.js"), "utf8");
 const stylesCss = fs.readFileSync(path.join(__dirname, "..", "public", "styles.css"), "utf8");
 const siteHtml = fs.readFileSync(path.join(__dirname, "..", "public", "site.html"), "utf8");
 const siteJs = fs.readFileSync(path.join(__dirname, "..", "public", "site.js"), "utf8");
@@ -59,6 +60,14 @@ assert.match(serverJs, /findEmailLoginUserBySession\(data, sessionHash\)/, "sess
 assert.match(serverJs, /clearAuthCookieHeaders\(req\)/, "logout must clear both host-only and shared-domain cookies");
 assert.match(serverJs, /"x-lamboo-auth-cookie-scope"\] = "host-only"/, "desktop proxy login must request a localhost-compatible host-only cookie");
 assert.match(serverJs, /req\.headers\?\.\["x-lamboo-auth-cookie-scope"\][\s\S]*"host-only"/, "cloud auth must honor the desktop proxy's narrower cookie scope");
+assert.match(serverJs, /headers\["x-lamboo-auth-cookie-scope"\] = "shared-domain"/, "production cloud proxy must explicitly request a shared lamboo cookie");
+assert.match(serverJs, /upstream\.headers\.getSetCookie/, "cloud proxy must preserve multiple cookie-clearing headers");
+assert.match(cloudControlPlaneServerJs, /function shouldShareAuthCookieAcrossLambooSubdomains\(/, "cloud auth must decide cookie scope from the public lamboo host");
+assert.match(cloudControlPlaneServerJs, /requestedScope === "host-only"/, "desktop cloud auth must keep a host-only cookie");
+assert.match(cloudControlPlaneServerJs, /requestedScope === "shared-domain"/, "production cloud auth must accept the explicit shared-domain scope");
+assert.match(cloudControlPlaneServerJs, /attributes\.push\("Secure", "Domain=\.lamboo\.work"\)/, "production cloud cookies must be Secure and shared across lamboo subdomains");
+assert.match(cloudControlPlaneServerJs, /pathname === "\/api\/auth\/share-session"/, "cloud control plane must implement the website-to-workbench session handoff");
+assert.match(cloudControlPlaneServerJs, /clearSessionCookieHeaders\(req\)/, "cloud logout must clear both host-only and shared-domain cookies");
 assert.match(appJs, /data-account-logout/, "account menu must expose a logout action");
 assert.match(appJs, /function renderLogoutConfirmModal\(/, "logout should render an in-app confirmation modal");
 assert.match(appJs, /确定退出登录吗？/, "logout confirmation modal should ask the user before signing out");
@@ -113,6 +122,12 @@ assert.match(serverJs, /external:\s*Boolean\(process\.env\.CLOUD_CONTROL_PLANE_U
 assert.match(serverJs, /async function handleCustomerServiceWebSocket\([\s\S]*resolveRequestWorkspaceData\(rootData, req\)/, "customer-service WebSocket must authenticate and resolve the account workspace before upgrading");
 assert.match(serverJs, /if \(client\.accountId !== accountId\) continue;/, "customer-service broadcasts must stay inside the target account");
 assert.doesNotMatch(serverJs, /state:\s*buildClientState\(loadData\(\)\)/, "WebSocket connect must never push the global root state");
+assert.match(appJs, /function syncCustomerServiceRealtimeWithAccount\(/, "customer-service realtime must follow the current login state");
+assert.match(appJs, /function connectCustomerServiceSocket\(\)[\s\S]*if \(!customerServiceRealtimeAccountIsAuthenticated\(\)\)[\s\S]*disconnectCustomerServiceSocket\("auth_required"\)/, "guest workspaces must not open the authenticated customer-service WebSocket");
+assert.match(appJs, /function scheduleCustomerServiceSocketReconnect\(\)[\s\S]*!customerServiceRealtimeAccountIsAuthenticated\(\)/, "guest workspaces must not schedule WebSocket reconnect loops");
+assert.match(appJs, /refreshCustomerServiceRealtimeAuthentication\(\)[\s\S]*ACCOUNT_LOGIN_REQUIRED[\s\S]*disconnectCustomerServiceSocket\("auth_required"\)/, "a rejected realtime session must stop reconnecting and return to guest state");
+assert.match(appJs, /function applyLocalLogoutState\([\s\S]*disconnectCustomerServiceSocket\("auth_required"\)/, "logout must immediately close customer-service realtime");
+assert.match(appJs, /function loadState\(\)[\s\S]*syncCustomerServiceRealtimeWithAccount\(\)/, "login and account reload must resynchronize customer-service realtime");
 assert.match(serverJs, /async function serveMissionOutput[\s\S]*resolveRequestWorkspaceData\(loadData\(\), req\)[\s\S]*buildClientState\(scopedData\)/, "mission outputs must resolve from the signed-in account workspace");
 const socketMessageBlock = appJs.slice(
   appJs.indexOf('socket.addEventListener("message"'),
