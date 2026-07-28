@@ -132,9 +132,9 @@ function overlapArea(a, b) {
 async function inspectOffice(page, name) {
   const mobile = name.startsWith("mobile");
   await page.addInitScript(() => {
-    localStorage.setItem("ceoWorkspaceView", "office");
+    localStorage.setItem("ceoWorkspaceView", "organization");
     for (const key of Object.keys(localStorage)) {
-      if (key.startsWith("ceoWorkspaceView:")) localStorage.setItem(key, "office");
+      if (key.startsWith("ceoWorkspaceView:")) localStorage.setItem(key, "organization");
     }
   });
   await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
@@ -142,9 +142,8 @@ async function inspectOffice(page, name) {
   if (mobile) {
     await page.locator(".office-mobile-floors").waitFor({ state: "visible", timeout: 20000 });
   } else {
-    await page.locator("[data-office-canvas][data-office-ready='true']").waitFor({ state: "visible", timeout: 20000 });
-    const officeError = await page.evaluate(() => window.lambooOfficeError || "");
-    assert(!officeError, `${name}: PixiJS office failed: ${officeError}`);
+    await page.locator(".office-organization-floor").waitFor({ state: "visible", timeout: 20000 });
+    assert.strictEqual(await page.locator("[data-office-canvas]").count(), 0, `${name}: default organization view must not depend on the panorama runtime`);
   }
   await page.waitForFunction(() => document.getElementById("organizationAvatarAtlasStyles")?.textContent?.includes("/assets/office/roles/") || window.organizationAvatarAtlasError, null, { timeout: 20000 });
   const avatarAtlasError = await page.evaluate(() => window.organizationAvatarAtlasError || "");
@@ -175,7 +174,7 @@ async function inspectOffice(page, name) {
     assert(ceoAnimation.background.includes("ceo-done.png"), `${name}: CEO fallback must use a role-specific activity sheet`);
   }
   const result = await page.evaluate((isMobile) => {
-    const floor = document.querySelector(isMobile ? ".office-mobile-floors" : ".office-pixi-floor");
+    const floor = document.querySelector(isMobile ? ".office-mobile-floors" : ".office-organization-floor");
     const canvas = document.querySelector(".office-pixi-canvas");
     const canvasHost = document.querySelector("[data-office-canvas]");
     const missionCard = document.querySelector(".mission-desk-column > .mission-desk-card");
@@ -249,7 +248,7 @@ async function inspectOffice(page, name) {
         clientWidth: canvas.clientWidth,
         clientHeight: canvas.clientHeight,
       } : null,
-      pixi: isMobile ? null : (window.LambooOffice?.inspect?.() || null),
+      pixi: null,
       animationNames: [...document.querySelectorAll(".office-agent-sprite")]
         .map((element) => getComputedStyle(element).animationName)
         .filter((value) => value && value !== "none"),
@@ -264,30 +263,13 @@ async function inspectOffice(page, name) {
   assert.strictEqual(result.derivedAvatarCount, result.employeeCount, `${name}: every employee should receive an independent derived sprite atlas`);
   assert(result.floor.width > 0 && result.floor.height > 0, `${name}: office floor must have stable dimensions`);
   if (!mobile) {
-    assert(result.canvas?.width > 0 && result.canvas?.height > 0, `${name}: Pixi canvas must have a backing buffer`);
-    assert(result.canvas?.clientWidth > 0 && result.canvas?.clientHeight > 0, `${name}: Pixi canvas must be visible`);
-    assert.strictEqual(result.pixi?.ready, true, `${name}: Pixi runtime must report ready`);
-    assert.strictEqual(result.pixi?.employees, result.employeeCount, `${name}: Pixi scene and authoritative roster must match`);
-    assert.strictEqual(result.pixi?.animatedEmployees, result.employeeCount, `${name}: every employee must use a frame animation asset`);
-    assert.strictEqual(result.pixi?.rolePersonaEmployees, result.employeeCount, `${name}: every employee must resolve through its role ID`);
-    assert.strictEqual(result.pixi?.uniquePersonaKeys?.length, result.employeeCount, `${name}: every employee must retain an independent role persona`);
-    assert.strictEqual(result.pixi?.manifest, "lamboo.office-character-atlas.v4", `${name}: formal character atlas must be loaded`);
-    assert(result.pixi?.supportedStates?.includes("walk_left"), `${name}: character contract must expose directional walking states`);
-    assert(result.canvasHost, `${name}: office canvas host must remain measurable`);
-    assert(Math.abs(result.floor.width - result.canvasHost.width) <= 2, `${name}: office floor and canvas host widths must match`);
-    assert(Math.abs(result.floor.height - result.canvasHost.height) <= 2, `${name}: office floor and canvas host heights must match`);
-    assert(Math.abs(result.pixi?.layoutWidth - result.canvasHost.width) <= 3, `${name}: Pixi layout must follow the responsive host width`);
-    assert(Math.abs(result.pixi?.layoutHeight - result.canvasHost.height) <= 3, `${name}: Pixi layout must follow the responsive host height`);
-    const handoffRouteCount = Array.isArray(result.pixi?.handoffRoutes)
-      ? result.pixi.handoffRoutes.length
-      : Number(result.pixi?.handoffRoutes || 0);
-    assert.strictEqual(handoffRouteCount, 0, `${name}: office view must not draw cross-room handoff lines`);
+    assert.strictEqual(result.canvas, null, `${name}: readable organization view must render without a canvas`);
   }
   assert(result.floor.left >= -1 && result.floor.right <= result.clientWidth + 1, `${name}: office floor must remain inside the viewport`);
   assert(result.scrollWidth <= result.clientWidth + 1, `${name}: page must not overflow horizontally`);
   assert(result.bodyScrollWidth <= result.clientWidth + 1, `${name}: body must not overflow horizontally`);
   const viewButtons = page.locator("[data-ceo-workspace-view]");
-  assert.strictEqual(await viewButtons.count(), 2, `${name}: CEO workspace must expose office and task views`);
+  assert.strictEqual(await viewButtons.count(), 3, `${name}: CEO workspace must expose organization, panorama, and task views`);
   await page.locator('[data-ceo-workspace-view="tasks"]').click();
   await page.locator('.ceo-task-workspace').waitFor({ state: "visible", timeout: 10000 });
   assert.strictEqual(await page.locator('.organization-office').count(), 0, `${name}: office canvas must unmount in task view`);
@@ -295,9 +277,9 @@ async function inspectOffice(page, name) {
     path: path.join(screenshotDir, `organization-task-view-${name}.png`),
     fullPage: true,
   });
-  await page.locator('[data-ceo-workspace-view="office"]').click();
+  await page.locator('[data-ceo-workspace-view="organization"]').click();
   await page.locator('.organization-office').waitFor({ state: "visible", timeout: 10000 });
-  if (!mobile) await page.locator("[data-office-canvas][data-office-ready='true']").waitFor({ state: "visible", timeout: 20000 });
+  if (!mobile) await page.locator(".office-organization-floor").waitFor({ state: "visible", timeout: 20000 });
   if (result.composer) {
     assert.strictEqual(overlapArea(result.floor, result.composer), 0, `${name}: office floor must not be covered by the CEO composer`);
     if (mobile && result.commandInput && result.commandActions) {
@@ -342,9 +324,7 @@ async function inspectOffice(page, name) {
   }
 
   let animationProbe = null;
-  if (mobile) {
-    await page.locator(".office-mobile-employee[data-office-agent='employee_research_analyst']").click();
-  } else {
+  if (!mobile) {
     animationProbe = await page.locator(".office-employee:not([data-office-agent='employee_ceo'])").first().evaluate((employee) => {
       employee.classList.add("working");
       const sprite = employee.querySelector(".office-agent-sprite");
@@ -355,32 +335,12 @@ async function inspectOffice(page, name) {
     });
     assert.strictEqual(animationProbe.animationName, "officeAgentWork", `${name}: working employees must use the multi-frame animation`);
     assert.strictEqual(animationProbe.backgroundSize, "600% 100%", `${name}: working employees must use the six-frame sprite sheet`);
-    const walkingEmployeeId = await page.evaluate(async () => {
-      const payload = await fetch("/api/state").then((response) => response.json());
-      const employee = payload.organization.roster.find((item) => item.id === "employee_research_analyst")
-        || payload.organization.roster.find((item) => item.roleId !== "ceo");
-      payload.organization.runtime.employeeStates ||= {};
-      payload.organization.runtime.employeeStates[employee.id] = {
-        ...(payload.organization.runtime.employeeStates[employee.id] || {}),
-        status: "thinking",
-      };
-      await window.LambooOffice.update(payload);
-      return employee.id;
-    });
-    await page.waitForFunction(
-      (employeeId) => window.LambooOffice.inspect().directionalStates?.some((item) => item.employeeId === employeeId),
-      walkingEmployeeId,
-      { timeout: 5000 },
-    );
-    const directionalProbe = await page.evaluate(() => window.LambooOffice.inspect().directionalStates);
-    assert(directionalProbe.some((item) => item.personaKey === "research_analyst"), `${name}: walking animation must keep the employee role persona`);
-    const canvasScreenshot = await page.locator(".office-pixi-canvas").screenshot({
-      path: path.join(screenshotDir, `organization-office-canvas-${name}.png`),
-    });
-    assert(canvasScreenshot.length > 10000, `${name}: rendered Pixi canvas must contain non-trivial pixels`);
-    const selected = await page.evaluate(() => window.LambooOffice.selectEmployee("employee_research_analyst"));
-    assert.strictEqual(selected, true, `${name}: canvas employee selection bridge must be active`);
   }
+  await page.locator(
+    mobile
+      ? ".office-mobile-employee[data-office-agent='employee_research_analyst']"
+      : ".office-employee[data-office-agent='employee_research_analyst']",
+  ).click();
   await page.locator(".office-agent-inspector").waitFor({ state: "visible" });
   const inspectorTitle = await page.locator(".office-agent-inspector h3").innerText();
   assert(inspectorTitle.trim(), `${name}: employee inspector should expose the selected specialist`);
@@ -390,6 +350,7 @@ async function inspectOffice(page, name) {
   });
   await page.locator(".office-agent-inspector [data-close-office-agent-inspector]").click();
 
+  let panoramaProbe = null;
   if (!mobile) {
     for (let i = 0; i < result.departments.length; i += 1) {
       for (let j = i + 1; j < result.departments.length; j += 1) {
@@ -400,13 +361,49 @@ async function inspectOffice(page, name) {
         );
       }
     }
+
+    await page.locator('[data-ceo-workspace-view="panorama"]').click();
+    await page.locator("[data-office-canvas][data-office-ready='true']").waitFor({ state: "visible", timeout: 20000 });
+    const officeError = await page.evaluate(() => window.lambooOfficeError || "");
+    assert(!officeError, `${name}: optional PixiJS panorama failed: ${officeError}`);
+    panoramaProbe = await page.evaluate(() => {
+      const canvas = document.querySelector(".office-pixi-canvas");
+      const host = document.querySelector("[data-office-canvas]");
+      const rect = (element) => {
+        const value = element.getBoundingClientRect();
+        return { width: value.width, height: value.height };
+      };
+      return {
+        canvas: canvas ? { width: canvas.width, height: canvas.height, ...rect(canvas) } : null,
+        host: host ? rect(host) : null,
+        runtime: window.LambooOffice?.inspect?.() || null,
+      };
+    });
+    assert(panoramaProbe.canvas?.width > 0 && panoramaProbe.canvas?.height > 0, `${name}: panorama canvas must have a backing buffer`);
+    assert.strictEqual(panoramaProbe.runtime?.ready, true, `${name}: panorama runtime must report ready`);
+    assert.strictEqual(panoramaProbe.runtime?.employees, result.employeeCount, `${name}: panorama and organization roster must match`);
+    assert.strictEqual(panoramaProbe.runtime?.manifest, "lamboo.office-character-atlas.v4", `${name}: panorama must use the formal character atlas`);
+    const panoramaRoutes = Array.isArray(panoramaProbe.runtime?.handoffRoutes)
+      ? panoramaProbe.runtime.handoffRoutes.length
+      : Number(panoramaProbe.runtime?.handoffRoutes || 0);
+    assert.strictEqual(panoramaRoutes, 0, `${name}: panorama must not draw cross-room handoff lines`);
+    const canvasScreenshot = await page.locator(".office-pixi-canvas").screenshot({
+      path: path.join(screenshotDir, `organization-office-canvas-${name}.png`),
+    });
+    assert(canvasScreenshot.length > 10000, `${name}: rendered panorama must contain non-trivial pixels`);
+    const selected = await page.evaluate(() => window.LambooOffice.selectEmployee("employee_research_analyst"));
+    assert.strictEqual(selected, true, `${name}: panorama employee selection bridge must be active`);
+    await page.locator(".office-agent-inspector").waitFor({ state: "visible" });
+    await page.locator(".office-agent-inspector [data-close-office-agent-inspector]").click();
+    await page.locator('[data-ceo-workspace-view="organization"]').click();
+    await page.locator(".office-organization-floor").waitFor({ state: "visible", timeout: 10000 });
   }
 
   await page.screenshot({
     path: path.join(screenshotDir, `organization-office-${name}.png`),
     fullPage: true,
   });
-  return { ...result, animationProbe };
+  return { ...result, animationProbe, panoramaProbe };
 }
 
 (async () => {

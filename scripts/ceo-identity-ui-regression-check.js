@@ -145,6 +145,10 @@ function assertExecutionFeedbackFlow() {
   assert.match(app, /data-open-ceo-deliverables=/, "CEO completion message should link to deliverables");
   assert.match(app, /我已经整理出「\$\{title\}」，并生成 Markdown 和 PDF 两份文档交付给您。点击/, "CEO should summarize Markdown and PDF completion in Chinese");
   assert.match(app, /const assistantMessage = sanitizeCeoAssistantMessage\(getCeoAssistantMessage\(\)\)/, "new CEO replies should take precedence over stale delivery summaries");
+  assert.match(app, /let ceoAssistantDirectReply = localStorage\.getItem\("ceoAssistantDirectReply"\) \|\| "";/, "direct CEO replies should have an explicit persisted display channel");
+  assert.match(app, /if \(!mission\) \{[\s\S]*return ceoAssistantDirectReply[\s\S]*\|\| ceoAssistantMessage[\s\S]*\|\| "我在这里/, "new conversations should render a received direct reply before the welcome copy");
+  assert.match(app, /return ceoAssistantDirectReply[\s\S]*\|\| finalReply[\s\S]*\|\| missionReply/, "a fresh direct reply should render before stale mission delivery or plan copy");
+  assert.match(app, /payload\.commandMode === "direct_reply" && directReply\) setCeoAssistantDirectReply\(directReply\)/, "direct-reply command results should populate the high-priority assistant channel");
   assert.match(app, /const showDeliveryLink = Boolean\(finalMessage && message === finalMessage && !pendingCeoCommand\)/, "delivery links should only appear for the current final reply");
   assert.match(app, /function beginCeoOpsCommandReset\(/, "a new CEO command should smoothly retire the old drawer");
   assert.match(app, /finishCeoOpsCommandReset\(\);[\s\S]*updateFromPayload\(payload\)/, "new mission state should open drawers only after the old drawer reset completes");

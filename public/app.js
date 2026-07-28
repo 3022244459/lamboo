@@ -90,9 +90,9 @@ let runtimeTick = Date.now();
 let runtimeTicker = null;
 let readmeModal = null;
 let selectedOfficeAgentId = "";
-let ceoWorkspaceView = ["office", "tasks"].includes(localStorage.getItem("ceoWorkspaceView"))
+let ceoWorkspaceView = ["panorama", "tasks"].includes(localStorage.getItem("ceoWorkspaceView"))
   ? localStorage.getItem("ceoWorkspaceView")
-  : "office";
+  : "organization";
 let organizationEventSource = null;
 let organizationEventRetryTimer = null;
 let organizationEventRevision = "";
@@ -180,6 +180,7 @@ let skillMarketplaceFilter = localStorage.getItem("skillMarketplaceFilter") || "
 let skillMarketplaceSelectedId = localStorage.getItem("skillMarketplaceSelectedId") || "";
 let skillMarketplaceNotice = null;
 let ceoAssistantMessage = localStorage.getItem("ceoAssistantMessage") || "";
+let ceoAssistantDirectReply = localStorage.getItem("ceoAssistantDirectReply") || "";
 let ceoAssistantMobileExpanded = false;
 let controlPlaneLastSyncedAt = 0;
 let ceoAssistantPosition = (() => {
@@ -4205,6 +4206,24 @@ function setCeoAssistantMessage(message = "") {
   localStorage.setItem("ceoAssistantMessage", ceoAssistantMessage);
 }
 
+function setCeoAssistantDirectReply(message = "") {
+  const text = sanitizeCeoAssistantMessage(message).trim();
+  if (!text) return;
+  ceoAssistantDirectReply = text.slice(0, 900);
+  localStorage.setItem("ceoAssistantDirectReply", ceoAssistantDirectReply);
+}
+
+function clearCeoAssistantDirectReply() {
+  ceoAssistantDirectReply = "";
+  localStorage.removeItem("ceoAssistantDirectReply");
+}
+
+function resetCeoAssistantConversationMessage() {
+  clearCeoAssistantDirectReply();
+  ceoAssistantMessage = "";
+  localStorage.removeItem("ceoAssistantMessage");
+}
+
 function getMissionVerifierCeoMessage(mission = {}) {
   const plan = getMissionPlan(mission || {});
   const verification = plan?.verification || {};
@@ -4308,13 +4327,21 @@ function getCeoAssistantMessage() {
   const previewReply = previewPlan?.ceoReply || ceoPlanPreviewMission?.ceoReply || "";
   if (previewReply) return previewReply;
   const mission = getCeoContextMission();
-  if (!mission) return "我在这里。直接告诉我你想完成的结果，我会先理解，再决定是否派发给员工。";
+  if (!mission) {
+    return ceoAssistantDirectReply
+      || ceoAssistantMessage
+      || "我在这里。直接告诉我你想完成的结果，我会先理解，再决定是否派发给员工。";
+  }
   const plan = getMissionPlan(mission || {});
   const verifierMessage = getMissionVerifierCeoMessage(mission || {});
   if (verifierMessage) return verifierMessage;
   const finalReply = getMissionFinalCeoMessage(mission || {});
   const missionReply = plan?.ceoReply || mission?.ceoReply || mission?.ceoDispatch?.ceoReply || "";
-  return finalReply || missionReply || ceoAssistantMessage || "我在这里。直接告诉我你想完成的结果，我会先理解，再决定是否派发给员工。";
+  return ceoAssistantDirectReply
+    || finalReply
+    || missionReply
+    || ceoAssistantMessage
+    || "我在这里。直接告诉我你想完成的结果，我会先理解，再决定是否派发给员工。";
 }
 
 function getCeoCapabilityActivity() {
@@ -5389,8 +5416,8 @@ function renderOfficeAgentInspector() {
   const events = (organization.runtime?.events || []).filter((item) => item.employeeId === employee.id).slice(0, 5);
   const status = runtimeState.status || employee.status || "idle";
   return `
-    <div class="modal-backdrop office-agent-inspector-backdrop" data-close-office-agent-inspector>
-      <article class="office-agent-inspector" role="dialog" aria-modal="true" aria-label="${escapeHtml(employee.displayName || employee.title)} 岗位详情" data-stop-close>
+    <div class="office-agent-inspector-backdrop" data-office-agent-inspector-backdrop>
+      <article class="office-agent-inspector" role="dialog" aria-modal="true" aria-label="${escapeHtml(employee.displayName || employee.title)} 岗位详情">
         <header style="--department-accent:${escapeHtml(department.accent || "#2563eb")}">
           <div class="office-inspector-avatar ${escapeHtml(status)}" data-office-avatar="${escapeHtml(employee.id || "")}">
             <span class="office-agent-sprite sprite-${escapeHtml(officeSpriteKey(employee))}" style="--role-accent:${escapeHtml(officeRoleAccent(employee))}"></span>
@@ -5991,13 +6018,18 @@ function getCeoWorkspaceStorageKey() {
 function getCeoWorkspaceView() {
   try {
     const stored = localStorage.getItem(getCeoWorkspaceStorageKey()) || localStorage.getItem("ceoWorkspaceView");
-    if (["office", "tasks"].includes(stored)) return stored;
+    if (stored === "panorama" || stored === "tasks") return stored;
+    if (stored === "office" || stored === "organization") return "organization";
   } catch {}
-  return ["office", "tasks"].includes(ceoWorkspaceView) ? ceoWorkspaceView : "office";
+  return ["organization", "panorama", "tasks"].includes(ceoWorkspaceView) ? ceoWorkspaceView : "organization";
 }
 
 function persistCeoWorkspaceView(nextView) {
-  const normalized = nextView === "tasks" ? "tasks" : "office";
+  const normalized = nextView === "tasks"
+    ? "tasks"
+    : nextView === "panorama"
+      ? "panorama"
+      : "organization";
   ceoWorkspaceView = normalized;
   try {
     localStorage.setItem("ceoWorkspaceView", normalized);
@@ -6010,8 +6042,11 @@ function renderCeoWorkspaceModeControl() {
   const current = getCeoWorkspaceView();
   return `
     <div class="ceo-workspace-switch" role="tablist" aria-label="CEO 工作台视图">
-      <button class="${current === "office" ? "active" : ""}" type="button" role="tab" aria-selected="${current === "office"}" data-ceo-workspace-view="office">
-        <span class="workspace-switch-icon office" aria-hidden="true"></span>办公室
+      <button class="${current === "organization" ? "active" : ""}" type="button" role="tab" aria-selected="${current === "organization"}" data-ceo-workspace-view="organization" title="查看完整部门、员工姓名和实时状态">
+        <span class="workspace-switch-icon organization" aria-hidden="true"></span>组织
+      </button>
+      <button class="${current === "panorama" ? "active" : ""}" type="button" role="tab" aria-selected="${current === "panorama"}" data-ceo-workspace-view="panorama" title="查看带工位与走动动画的全景办公室">
+        <span class="workspace-switch-icon panorama" aria-hidden="true"></span>全景
       </button>
       <button class="${current === "tasks" ? "active" : ""}" type="button" role="tab" aria-selected="${current === "tasks"}" data-ceo-workspace-view="tasks">
         <span class="workspace-switch-icon tasks" aria-hidden="true"></span>任务
@@ -6555,7 +6590,7 @@ function renderOfficeMobileFloors(departments = [], mission = {}, roster = [], a
   `;
 }
 
-function renderOrganizationOffice(mission = {}) {
+function renderOrganizationOffice(mission = {}, mode = "organization") {
   const organization = getOrganizationRuntime();
   const departments = [...(organization.departments || [])].sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
   const roster = organization.roster || [];
@@ -6563,13 +6598,24 @@ function renderOrganizationOffice(mission = {}) {
   const activeDepartments = new Set(assignments.map((item) => item.departmentId).filter(Boolean));
   const activeAgents = new Set(assignments.map((item) => item.agentInstanceId).filter(Boolean));
   const taskCount = getMissionPlanTasks(mission).length;
+  const panorama = mode === "panorama";
+  const departmentGrid = `
+    <div class="office-corridor horizontal" aria-hidden="true"></div>
+    <div class="office-corridor vertical" aria-hidden="true"></div>
+    <div class="office-meeting-room" aria-label="项目战情室">
+      <span>项目战情室</span>
+      <small>${taskCount ? `${taskCount} 个工作包协同中` : "等待 CEO 组建项目团队"}</small>
+    </div>
+    ${renderOfficeHandoffs(organization)}
+    ${departments.map((department) => renderOfficeDepartment(department, mission, roster, assignments)).join("")}
+  `;
   return `
-    <article class="organization-office" aria-label="lamboo AI 公司实时办公室">
+    <article class="organization-office ${panorama ? "is-panorama-view" : "is-organization-view"}" aria-label="lamboo AI 公司${panorama ? "全景办公室" : "实时组织视图"}">
       <div class="office-toolbar">
         <div>
           <span class="office-live-dot"></span>
           <strong>${escapeHtml(organization.name || "lamboo AI 公司")}</strong>
-          <small>实时组织视图</small>
+          <small>${panorama ? "全景办公室" : "实时组织视图"}</small>
         </div>
         <div class="office-toolbar-stats">
           <span>${departments.length} 个部门</span>
@@ -6577,19 +6623,18 @@ function renderOrganizationOffice(mission = {}) {
           <span>${taskCount ? `${activeAgents.size || taskCount} 人参与本次任务` : "全员待命"}</span>
         </div>
       </div>
-      <div class="office-floor office-pixi-floor ${activeDepartments.size ? "has-active-mission" : "is-idle"}">
-        <div class="office-canvas-host" data-office-canvas aria-live="polite"></div>
-        <div class="office-dom-fallback">
-          <div class="office-corridor horizontal" aria-hidden="true"></div>
-          <div class="office-corridor vertical" aria-hidden="true"></div>
-          <div class="office-meeting-room" aria-label="项目战情室">
-            <span>项目战情室</span>
-            <small>${taskCount ? `${taskCount} 个工作包协同中` : "等待 CEO 组建项目团队"}</small>
+      ${panorama
+        ? `
+          <div class="office-floor office-pixi-floor ${activeDepartments.size ? "has-active-mission" : "is-idle"}">
+            <div class="office-canvas-host" data-office-canvas aria-live="polite"></div>
+            <div class="office-dom-fallback">${departmentGrid}</div>
           </div>
-          ${renderOfficeHandoffs(organization)}
-          ${departments.map((department) => renderOfficeDepartment(department, mission, roster, assignments)).join("")}
-        </div>
-      </div>
+        `
+        : `
+          <div class="office-floor office-organization-floor ${activeDepartments.size ? "has-active-mission" : "is-idle"}">
+            ${departmentGrid}
+          </div>
+        `}
       ${renderOfficeMobileFloors(departments, mission, roster, assignments)}
       <footer class="office-status-legend">
         <span><i class="idle"></i>待命</span>
@@ -6605,7 +6650,7 @@ function renderOrganizationOffice(mission = {}) {
 
 function mountOrganizationOfficeCanvas() {
   const host = document.querySelector("[data-office-canvas]");
-  if (!host || !window.LambooOffice?.mount) return;
+  if (getCeoWorkspaceView() !== "panorama" || !host || !window.LambooOffice?.mount) return;
   if (window.matchMedia?.("(max-width: 720px)")?.matches) {
     window.LambooOffice.destroy?.();
     return;
@@ -6626,7 +6671,7 @@ function renderEnterpriseTaskSplit(mission = {}) {
   const current = getCeoWorkspaceView();
   return `
     <div class="ceo-workspace-viewport ${current === "tasks" ? "show-tasks" : "show-office"}" data-ceo-workspace-panel="${escapeHtml(current)}">
-      ${current === "tasks" ? renderCeoTaskWorkspace(mission) : renderOrganizationOffice(mission)}
+      ${current === "tasks" ? renderCeoTaskWorkspace(mission) : renderOrganizationOffice(mission, current)}
     </div>
   `;
 }
@@ -16851,6 +16896,7 @@ function bindCommonEvents() {
   document.querySelectorAll("[data-history-mission]").forEach((button) => {
     button.addEventListener("click", () => {
       selectedMissionId = button.dataset.historyMission;
+      clearCeoAssistantDirectReply();
       ceoDraftIsNew = false;
       ceoBlueprintPreview = null;
       ceoBlueprintError = "";
@@ -16912,7 +16958,7 @@ function bindCommonEvents() {
   document.querySelectorAll("[data-ceo-workspace-view]").forEach((button) => {
     button.addEventListener("click", (event) => {
       event.preventDefault();
-      const nextView = button.dataset.ceoWorkspaceView === "tasks" ? "tasks" : "office";
+      const nextView = button.dataset.ceoWorkspaceView || "organization";
       if (nextView === getCeoWorkspaceView()) return;
       persistCeoWorkspaceView(nextView);
       selectedOfficeAgentId = "";
@@ -16920,11 +16966,15 @@ function bindCommonEvents() {
     });
   });
   document.querySelectorAll("[data-close-office-agent-inspector]").forEach((element) => {
-    element.addEventListener("click", (event) => {
-      if (event.target.closest("[data-stop-close]") && !event.target.closest("[data-close-office-agent-inspector]")) return;
+    element.addEventListener("click", () => {
       selectedOfficeAgentId = "";
       render();
     });
+  });
+  document.querySelector("[data-office-agent-inspector-backdrop]")?.addEventListener("click", (event) => {
+    if (event.target !== event.currentTarget) return;
+    selectedOfficeAgentId = "";
+    render();
   });
   document.querySelectorAll("[data-page-scope]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -17800,6 +17850,7 @@ async function submitMissionForm(formElement) {
   const form = new FormData(formElement);
   const prompt = String(form.get("prompt") || "").trim();
   if (!prompt) return;
+  clearCeoAssistantDirectReply();
   const submittedAttachments = pendingAttachments
     .filter((item) => item.id)
     .map((item) => ({
@@ -17848,6 +17899,7 @@ async function submitMissionForm(formElement) {
     updateFromPayload(payload);
     const directReply = payload.ceoReply || payload.missionPlan?.ceoReply || "";
     if (directReply) setCeoAssistantMessage(directReply);
+    if (payload.commandMode === "direct_reply" && directReply) setCeoAssistantDirectReply(directReply);
     if (payload.commandMode === "direct_reply" && payload.missionPlan) {
       ceoPlanPreviewMission = null;
       ceoBlueprintPreview = null;
@@ -18088,6 +18140,7 @@ function bindCeoEvents() {
   document.querySelectorAll("[data-mission]").forEach((button) => {
     button.addEventListener("click", () => {
       selectedMissionId = button.dataset.mission;
+      clearCeoAssistantDirectReply();
       ceoDraftIsNew = false;
       ceoBlueprintPreview = null;
       ceoBlueprintError = "";
@@ -18108,6 +18161,7 @@ function bindCeoEvents() {
 
   document.querySelector("[data-new-ceo-conversation]")?.addEventListener("click", () => {
     selectedMissionId = null;
+    resetCeoAssistantConversationMessage();
     ceoDraftIsNew = true;
     ceoBlueprintPreview = null;
     ceoBlueprintError = "";

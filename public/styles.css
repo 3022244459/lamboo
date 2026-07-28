@@ -18098,6 +18098,10 @@ body,
   background: #eaf1f8;
 }
 
+.enterprise-app .office-floor.office-organization-floor {
+  min-height: clamp(340px, calc(100vh - 395px), 470px);
+}
+
 .enterprise-app .office-canvas-host,
 .enterprise-app .office-dom-fallback {
   position: absolute;
@@ -18531,7 +18535,8 @@ body,
     grid-template-rows: auto minmax(0, auto) auto;
   }
 
-  .enterprise-app .office-floor.office-pixi-floor {
+  .enterprise-app .office-floor.office-pixi-floor,
+  .enterprise-app .office-floor.office-organization-floor {
     display: none;
   }
 
@@ -18659,7 +18664,10 @@ body,
 }
 
 .office-agent-inspector-backdrop {
+  position: fixed;
+  inset: 0;
   z-index: 1300 !important;
+  display: grid;
   justify-items: end;
   padding: 0;
   background: rgba(15, 23, 42, 0.28);
@@ -26818,12 +26826,12 @@ html[data-theme="dark"] body .enterprise-app .office-department {
   background: #25282c !important;
 }
 
-/* CEO workspace v2: the office and execution graph are intentional peer views. */
+/* CEO workspace v3: readable organization view by default, optional panorama, and task execution. */
 .enterprise-app .ceo-workspace-switch {
   display: inline-grid;
-  grid-template-columns: repeat(2, minmax(78px, 1fr));
+  grid-template-columns: repeat(3, minmax(68px, 1fr));
   gap: 2px;
-  min-width: 170px;
+  min-width: 218px;
   padding: 3px;
   border: 1px solid #d7e0ea;
   border-radius: 7px;
@@ -26861,25 +26869,47 @@ html[data-theme="dark"] body .enterprise-app .office-department {
   flex: 0 0 14px;
 }
 
-.enterprise-app .workspace-switch-icon.office::before {
+.enterprise-app .workspace-switch-icon.organization::before {
   content: "";
   position: absolute;
-  inset: 2px 1px 1px;
+  inset: 1px;
   border: 1.5px solid currentColor;
   border-radius: 2px;
-  box-shadow: inset 5px 0 0 -4px currentColor, inset -5px 0 0 -4px currentColor;
+  box-shadow:
+    inset 0 -4px 0 -3px currentColor,
+    inset 5px 0 0 -4px currentColor,
+    inset -5px 0 0 -4px currentColor;
 }
 
-.enterprise-app .workspace-switch-icon.office::after {
+.enterprise-app .workspace-switch-icon.organization::after {
   content: "";
   position: absolute;
-  top: 0;
+  top: 4px;
   left: 3px;
-  width: 8px;
-  height: 4px;
+  width: 2px;
+  height: 2px;
+  border-radius: 999px;
+  background: currentColor;
+  box-shadow: 3px 0 0 currentColor, 6px 0 0 currentColor, 0 4px 0 currentColor, 3px 4px 0 currentColor, 6px 4px 0 currentColor;
+}
+
+.enterprise-app .workspace-switch-icon.panorama::before {
+  content: "";
+  position: absolute;
+  inset: 2px 0 1px;
   border: 1.5px solid currentColor;
-  border-bottom: 0;
-  border-radius: 2px 2px 0 0;
+  border-radius: 7px 7px 2px 2px;
+}
+
+.enterprise-app .workspace-switch-icon.panorama::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  left: 3px;
+  height: 3px;
+  border-top: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
 }
 
 .enterprise-app .workspace-switch-icon.tasks::before,

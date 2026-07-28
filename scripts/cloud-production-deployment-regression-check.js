@@ -18,6 +18,7 @@ const {
 async function main() {
   const root = path.resolve(__dirname, "..");
   const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  const appDockerfile = fs.readFileSync(path.join(root, "Dockerfile"), "utf8");
   const dockerfile = fs.readFileSync(path.join(root, "deploy", "control-plane", "Dockerfile"), "utf8");
   const compose = fs.readFileSync(path.join(root, "deploy", "control-plane", "docker-compose.yml"), "utf8");
   const entrypoint = fs.readFileSync(path.join(root, "deploy", "control-plane", "entrypoint.cjs"), "utf8");
@@ -28,6 +29,8 @@ async function main() {
 
   assert.equal(packageJson.scripts["check:cloud-env"], "node scripts/cloud-production-env-audit.cjs", "production env audit script should be registered");
   assert.match(packageJson.scripts.build, /cloud-production-env-audit\.cjs/, "build should syntax-check the production env audit");
+  assert.match(packageJson.scripts.prebuild, /sync-office-vendors\.js/, "every production build should restore ignored Pixi and Rive runtime assets");
+  assert.match(appDockerfile, /npm run build/, "application Docker image should execute the guarded production build");
   assert.match(dockerfile, /entrypoint\.cjs/, "Docker image should start through the production entrypoint");
   assert.match(dockerfile, /HEALTHCHECK/, "Docker image should expose a healthcheck");
   assert.match(entrypoint, /assertProductionCloudConfig\(process\.env\)/, "entrypoint should enforce production config before starting");
