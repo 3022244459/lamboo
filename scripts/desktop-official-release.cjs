@@ -30,6 +30,8 @@ function main() {
     LAMBOO_OFFICIAL_RELEASE: "1",
     LAMBOO_RELEASE_COMMIT: sourceCommit,
   };
+  const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
+  run(npmCommand, ["run", "build"], releaseEnv);
   run(process.execPath, ["scripts/desktop-builder.cjs", "--win", "nsis", "--x64"], releaseEnv);
   run(process.execPath, ["scripts/desktop-pack-smoke-check.js"], releaseEnv);
   run(process.execPath, ["scripts/desktop-release-gate.cjs", `--expected-commit=${sourceCommit}`], releaseEnv);

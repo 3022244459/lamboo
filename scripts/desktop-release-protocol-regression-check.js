@@ -9,6 +9,7 @@ const packageJson = JSON.parse(read("package.json"));
 const builder = read("scripts/desktop-builder.cjs");
 const metadata = read("scripts/desktop-release-metadata.cjs");
 const gate = read("scripts/desktop-release-gate.cjs");
+const officialRelease = read("scripts/desktop-official-release.cjs");
 const builderConfig = read("electron-builder.yml");
 const server = read("server.js");
 
@@ -21,6 +22,7 @@ assert.match(metadata, /Official desktop releases require a clean tracked worktr
 assert.match(metadata, /sourceTreeSha256/, "desktop release metadata must bind a source tree digest");
 assert.match(gate, /installerSha256/, "desktop release gate must hash the installer");
 assert.match(gate, /metadata\.sourceCommit, expectedCommit/, "desktop release gate must verify the exact source commit");
+assert.match(officialRelease, /run\(npmCommand, \["run", "build"\], releaseEnv\);[\s\S]*desktop-builder\.cjs/, "official desktop release must pass the source build gate before packaging");
 assert.match(builderConfig, /release-build\.json/, "desktop package must include release metadata");
 assert.match(server, /desktop-release-manifest\.json/, "download endpoint must prefer the verified desktop release manifest");
 assert.match(server, /X-Lamboo-Release-Commit/, "download response must expose the source commit");
