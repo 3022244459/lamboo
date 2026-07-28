@@ -33,7 +33,7 @@ function main() {
   assert.equal(packageJson.main, "desktop/electron/main.cjs", "desktop package should point at Electron main entry");
   assert.equal(packageJson.author, "lamboo", "desktop package should include product author");
   assert.equal(packageJson.scripts["desktop:pack"], "node scripts/desktop-builder.cjs --dir", "desktop pack script should exist");
-  assert.equal(packageJson.scripts["desktop:dist"], "node scripts/desktop-builder.cjs --win nsis", "desktop NSIS script should exist");
+  assert.equal(packageJson.scripts["desktop:dist"], "node scripts/desktop-builder.cjs --win nsis --x64", "desktop NSIS build must explicitly target Windows x64");
   assert.ok(packageJson.devDependencies["electron-builder"], "electron-builder should be declared");
 
   assert.match(builderConfig, /appId:\s*com\.lamboo\.desktop/, "builder config should have stable app id");

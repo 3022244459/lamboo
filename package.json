@@ -19,7 +19,7 @@
     "start": "node server.js",
     "desktop:dev": "electron desktop/electron/main.cjs",
     "desktop:pack": "node scripts/desktop-builder.cjs --dir",
-    "desktop:dist": "node scripts/desktop-builder.cjs --win nsis",
+    "desktop:dist": "node scripts/desktop-builder.cjs --win nsis --x64",
     "desktop:release": "node scripts/desktop-official-release.cjs",
     "check:desktop-release": "node scripts/desktop-release-gate.cjs",
     "check:desktop-release-protocol": "node scripts/desktop-release-protocol-regression-check.js",

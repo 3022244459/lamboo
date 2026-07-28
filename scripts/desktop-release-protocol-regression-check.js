@@ -14,6 +14,7 @@ const server = read("server.js");
 
 assert.equal(packageJson.scripts["desktop:release"], "node scripts/desktop-official-release.cjs");
 assert.equal(packageJson.scripts["check:desktop-release"], "node scripts/desktop-release-gate.cjs");
+assert.equal(packageJson.scripts["desktop:dist"], "node scripts/desktop-builder.cjs --win nsis --x64");
 assert.match(builder, /createDesktopReleaseMetadata/, "desktop builder must generate source metadata before packaging");
 assert.match(builder, /LAMBOO_OFFICIAL_RELEASE/, "desktop builder must distinguish official releases");
 assert.match(metadata, /Official desktop releases require a clean tracked worktree/, "official release metadata must reject tracked changes");
