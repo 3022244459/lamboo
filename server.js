@@ -37192,16 +37192,42 @@ function serveDesktopDownload(req, res, url) {
   }
 
   const installerDir = path.resolve(__dirname, "dist-desktop");
-  const installerName = fs.existsSync(installerDir)
-    ? fs.readdirSync(installerDir)
-      .filter((name) => /^lamboo-Setup-.+-x64\.exe$/i.test(name))
-      .map((name) => {
-        const candidatePath = path.join(installerDir, name);
-        const stat = fs.statSync(candidatePath);
-        return { name, path: candidatePath, mtimeMs: stat.mtimeMs };
-      })
-      .sort((left, right) => right.mtimeMs - left.mtimeMs)[0]?.name
-    : "";
+  const releaseManifestPath = path.join(installerDir, "desktop-release-manifest.json");
+  let releaseManifest = null;
+  if (fs.existsSync(releaseManifestPath)) {
+    try {
+      releaseManifest = JSON.parse(fs.readFileSync(releaseManifestPath, "utf8"));
+    } catch {
+      res.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" });
+      return res.end("Desktop release manifest is invalid.");
+    }
+  }
+  const manifestInstaller = String(releaseManifest?.installer || "").trim();
+  if (
+    releaseManifest
+    && (
+      releaseManifest.schemaVersion !== "lamboo.desktop-release.v1"
+      || !/^lamboo-Setup-.+-x64\.exe$/i.test(manifestInstaller)
+      || path.basename(manifestInstaller) !== manifestInstaller
+      || !/^[0-9a-f]{40}$/i.test(String(releaseManifest.sourceCommit || ""))
+      || !/^[0-9a-f]{64}$/i.test(String(releaseManifest.installerSha256 || ""))
+    )
+  ) {
+    res.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" });
+    return res.end("Desktop release manifest did not pass validation.");
+  }
+  const installerName = manifestInstaller || (
+    fs.existsSync(installerDir)
+      ? fs.readdirSync(installerDir)
+        .filter((name) => /^lamboo-Setup-.+-x64\.exe$/i.test(name))
+        .map((name) => {
+          const candidatePath = path.join(installerDir, name);
+          const stat = fs.statSync(candidatePath);
+          return { name, path: candidatePath, mtimeMs: stat.mtimeMs };
+        })
+        .sort((left, right) => right.mtimeMs - left.mtimeMs)[0]?.name
+      : ""
+  );
   const installerPath = installerName ? path.join(installerDir, installerName) : "";
   if (!fs.existsSync(installerPath) || !fs.statSync(installerPath).isFile()) {
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
@@ -37209,12 +37235,22 @@ function serveDesktopDownload(req, res, url) {
   }
 
   const stat = fs.statSync(installerPath);
-  res.writeHead(200, {
+  if (releaseManifest && Number(releaseManifest.installerSize || 0) !== stat.size) {
+    res.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" });
+    return res.end("Desktop installer does not match the verified release manifest.");
+  }
+  const headers = {
     "Content-Type": "application/vnd.microsoft.portable-executable",
     "Content-Length": stat.size,
     "Content-Disposition": `attachment; filename="${installerName}"`,
     "Cache-Control": "no-store",
-  });
+  };
+  if (releaseManifest) {
+    headers["X-Lamboo-Release-Version"] = String(releaseManifest.version || "");
+    headers["X-Lamboo-Release-Commit"] = String(releaseManifest.sourceCommit || "");
+    headers["X-Lamboo-Installer-SHA256"] = String(releaseManifest.installerSha256 || "");
+  }
+  res.writeHead(200, headers);
   if (req.method === "HEAD") return res.end();
   fs.createReadStream(installerPath).pipe(res);
 }

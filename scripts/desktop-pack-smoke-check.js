@@ -54,6 +54,13 @@ function main() {
   assert.equal(configExample.cloudControlPlaneUrl, "https://control.your-domain.example", "production config example should ship next to resources");
   assert.equal(configExample.modelGatewayEnforcement, "strict", "production config example should keep strict gateway mode");
 
+  const releaseBuild = readJson(path.join(resourcesDir, "release-build.json"));
+  assert.equal(releaseBuild.schemaVersion, "lamboo.desktop-release.v1", "desktop package must include release metadata");
+  assert.equal(releaseBuild.product, "lamboo", "desktop release metadata must identify lamboo");
+  assert.equal(releaseBuild.version, appPackage.version, "desktop release metadata version must match the packaged app");
+  assert.match(releaseBuild.sourceCommit, /^[0-9a-f]{40}$/i, "desktop release metadata must contain the full source commit");
+  assert.match(releaseBuild.sourceTreeSha256, /^[0-9a-f]{64}$/i, "desktop release metadata must contain the source tree digest");
+
   assertMissing("scripts", "desktop package must not include development scripts");
   assertMissing("data", "desktop package must not include local data directory");
   assertMissing("uploads", "desktop package must not include uploaded customer files");

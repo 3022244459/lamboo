@@ -31,6 +31,8 @@ extraResources:
     to: desktop-config.json
   - from: desktop/desktop-config.production.example.json
     to: desktop-config.production.example.json
+  - from: .cache/desktop-release/release-build.json
+    to: release-build.json
 
 extraMetadata:
   main: desktop/electron/main.cjs

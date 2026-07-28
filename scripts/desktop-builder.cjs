@@ -1,6 +1,7 @@
 const { spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
+const { createDesktopReleaseMetadata } = require("./desktop-release-metadata.cjs");
 
 const root = path.resolve(__dirname, "..");
 const cacheRoot = path.join(root, ".cache", "electron-builder");
@@ -18,7 +19,23 @@ if (!fs.existsSync(cli)) {
   process.exit(1);
 }
 
-const result = spawnSync(process.execPath, [cli, ...process.argv.slice(2)], {
+const builderArgs = process.argv.slice(2);
+const officialRelease = process.env.LAMBOO_OFFICIAL_RELEASE === "1"
+  || builderArgs.includes("--win");
+try {
+  const release = createDesktopReleaseMetadata({
+    root,
+    officialRelease,
+    expectedCommit: process.env.LAMBOO_RELEASE_COMMIT,
+  });
+  console.log(`Desktop release metadata: ${release.outputPath}`);
+  console.log(`Desktop source commit: ${release.metadata.sourceCommit}`);
+} catch (error) {
+  console.error(error?.stack || error);
+  process.exit(1);
+}
+
+const result = spawnSync(process.execPath, [cli, ...builderArgs], {
   cwd: root,
   env: {
     ...process.env,

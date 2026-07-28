@@ -106,7 +106,12 @@ Run before shipping:
 ```bash
 npm run build
 npm test
+npm run desktop:release
+npm run check:desktop-release-protocol
+npm run check:desktop-release
 ```
+
+The production web runtime and public desktop installer must be built from the same full Git commit. The download endpoint must serve the installer declared by `desktop-release-manifest.json` and expose its commit and SHA-256 in response headers. A web-only deployment is not a completed product release.
 
 Production environment must include:
 

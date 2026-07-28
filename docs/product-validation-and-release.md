@@ -91,6 +91,16 @@ npm run validation:replay:all
 npm run validation:verify
 ```
 
+每次正式产品发布还必须从同一个已提交源码版本生成桌面端，不允许网页已经更新而官网仍分发旧安装包：
+
+```bash
+npm run desktop:release
+npm run check:desktop-release-protocol
+npm run check:desktop-release
+```
+
+发布清单必须记录完整 Git commit、源码树摘要、安装包文件名、大小与 SHA-256。官网只能按该清单分发安装包，不能依赖文件修改时间猜测“最新版”。Web 双实例、桌面安装包和公网下载响应的 commit 必须一致，才可以标记一次发布完成。
+
 真实 Provider 验证按需执行：
 
 ```bash
