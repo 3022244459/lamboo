@@ -183,6 +183,31 @@ assert.deepStrictEqual(
 );
 assert(!webBundle.tasks.some((entry) => entry.assignedRoleId === "customer_success_manager"));
 
+const founderContextPlan = {
+  id: "mission_founder_context",
+  tasks: [
+    task("founder_analysis", ["business_analysis"], [], { inputs: [] }),
+    task("founder_follow_up", ["business_analysis"], ["founder_analysis"], { inputs: ["founder_input"] }),
+  ],
+};
+const founderContextBundle = buildAgentTeamsExecutionBundle(founderContextPlan, {
+  contextRefs: ["founder_input(available)"],
+});
+assert.deepStrictEqual(
+  founderContextBundle.tasks.find((entry) => entry.id === "founder_analysis").inputRefs,
+  ["request://mission_founder_context"],
+  "a root work package without explicit inputs must inherit the Mission-scoped founder request reference",
+);
+assert.deepStrictEqual(
+  founderContextBundle.tasks.find((entry) => entry.id === "founder_follow_up").inputRefs,
+  ["request://mission_founder_context"],
+  "founder_input aliases must become canonical Mission request references",
+);
+assert.deepStrictEqual(
+  founderContextBundle.projection.resources.sharedContext.refs,
+  ["request://mission_founder_context"],
+);
+
 const runtimeConfig = {
   controllerUrl: "http://hiclaw-controller.test:8090",
   controllerToken: "controller-secret-not-returned",

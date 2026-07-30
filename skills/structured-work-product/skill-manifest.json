@@ -1,0 +1,88 @@
+{
+  "id": "structured_work_product",
+  "version": "1.0.0",
+  "name": "Structured Business Work Product",
+  "provider": "lamboo/work-product-runtime",
+  "category": "business_productivity",
+  "owner": "Design Agent",
+  "ownedBy": ["Design Agent", "CS Agent", "QA Agent"],
+  "capabilities": [
+    "business analysis",
+    "requirements analysis",
+    "kpi design",
+    "customer success",
+    "customer service",
+    "decision support",
+    "executive summary",
+    "work product recording"
+  ],
+  "configSchema": [
+    "Built-in Mission-scoped artifact runtime"
+  ],
+  "actions": {
+    "execute": "Validate and register a staffed Worker's structured analysis, plan, draft, or executive summary as a Mission-scoped artifact and ToolRun.",
+    "validate": "Require non-empty authored content, exact Mission/work-package scope, declared input references, a safe output path, and an auditable checksum."
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "missionId": { "type": "string" },
+      "workPackageId": { "type": "string" },
+      "title": { "type": "string" },
+      "summary": { "type": "string" },
+      "content": { "type": "string" },
+      "relativePath": { "type": "string" },
+      "inputRefs": { "type": "array", "items": { "type": "string" } },
+      "citations": { "type": "array", "items": { "type": "string" } },
+      "coveredFields": { "type": "array", "items": { "type": "string" } },
+      "acceptanceCriteria": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["missionId", "workPackageId", "title", "content"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "enum": ["structured_work_product_recorded"] },
+      "workPackageId": { "type": "string" },
+      "manifestPath": { "type": "string" },
+      "files": { "type": "array", "items": { "type": "object" } },
+      "citations": { "type": "array", "items": { "type": "string" } },
+      "status": { "type": "string", "enum": ["completed"] }
+    },
+    "required": ["result", "workPackageId", "manifestPath", "files", "citations", "status"]
+  },
+  "deliverableTypes": [
+    "work_product",
+    "markdown_report",
+    "markdown",
+    "business_analysis",
+    "action_plan",
+    "customer_reply_draft",
+    "executive_summary",
+    "decision_brief"
+  ],
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "mission_scoped_artifact_write",
+  "requiresConfig": false,
+  "builtIn": true,
+  "runtime": {
+    "permissions": ["mission_artifact_write"],
+    "dependencies": ["lamboo-deliverable-manifest", "lamboo-toolrun-store"]
+  },
+  "invocation": {
+    "when": "A staffed Worker has completed a structured business analysis, plan, customer draft, or decision summary and must register the real result before reporting completion."
+  },
+  "failureHandling": {
+    "onMissingContent": "blocked: STRUCTURED_WORK_PRODUCT_CONTENT_REQUIRED",
+    "onUnsafePath": "blocked: UNSAFE_GENERATED_FILE_PATH",
+    "onMissingScope": "blocked: STRUCTURED_WORK_PRODUCT_MISSION_SCOPE_REQUIRED"
+  },
+  "safetyBoundary": "Writes only inside the bound Mission artifact directory. It cannot send a message, purchase, refund, approve, modify an external system, or mark its own work accepted.",
+  "smokeTest": {
+    "mode": "mock",
+    "missionId": "mission_smoke",
+    "workPackageId": "task_analysis",
+    "title": "Structured work product smoke test",
+    "content": "A concrete structured work product with source references and next actions."
+  }
+}

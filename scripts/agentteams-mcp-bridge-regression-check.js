@@ -113,6 +113,68 @@ function qaEvidencePlan() {
   };
 }
 
+function structuredWorkProductPlan() {
+  return {
+    id: "mission_agentteams_structured_work_product",
+    planVersion: "mission-plan.v2",
+    missionTitle: "Structured work product evidence check",
+    verification: { status: "ready", issues: [], blocking: [] },
+    tasks: [{
+      id: "business_analysis",
+      executionProtocol: "universal-agent.v1",
+      goal: "Analyze founder facts and produce a decision brief.",
+      requiredCapabilities: ["business_analysis", "requirements_analysis", "kpi_design"],
+      dependsOn: [],
+      inputs: ["request://mission_agentteams_structured_work_product"],
+      outputContract: {
+        type: "markdown_report",
+        description: "Founder decision brief.",
+        artifactRequired: true,
+        formats: ["markdown"],
+        requiredFields: ["facts", "risks", "actions"],
+      },
+      acceptanceContract: {
+        criteria: ["Facts, risks, and actions are present."],
+        evidenceRequired: ["tool_run"],
+        maxReworkAttempts: 1,
+      },
+    }, {
+      id: "qa_package",
+      executionProtocol: "universal-agent.v1",
+      goal: "Independently verify the decision brief and record the QA report.",
+      requiredCapabilities: ["acceptance_testing", "artifact_validation"],
+      requiredTools: ["artifact_verification"],
+      dependsOn: ["business_analysis"],
+      inputs: ["business_analysis"],
+      acceptanceCriteria: ["The decision brief has concrete same-Mission ToolRun evidence."],
+      outputContract: {
+        type: "qa_report",
+        description: "Independent QA report.",
+        artifactRequired: true,
+        formats: ["markdown"],
+      },
+      acceptanceContract: {
+        criteria: ["QA has its own ToolRun and materialized report."],
+        evidenceRequired: ["tool_run"],
+        maxReworkAttempts: 1,
+      },
+    }],
+    deliverables: [{
+      id: "decision_brief",
+      type: "markdown_report",
+      title: "Decision brief",
+      producerWorkPackageId: "business_analysis",
+      outputFormat: "markdown",
+    }, {
+      id: "qa_report",
+      type: "qa_report",
+      title: "Independent QA report",
+      producerWorkPackageId: "qa_package",
+      outputFormat: "markdown",
+    }],
+  };
+}
+
 async function checkProtocolBridge() {
   const initialized = await handleAgentTeamsMcpMessage({
     jsonrpc: "2.0",
@@ -243,6 +305,96 @@ async function checkMissionExecutionIntegration() {
   });
   assert.strictEqual(preflightEvidence.status, "invalid");
   assert.strictEqual(preflightEvidence.results[0].code, "AGENTTEAMS_TOOL_RUN_PREFLIGHT_ONLY");
+
+  const structuredPlan = structuredWorkProductPlan();
+  const structuredData = {
+    profile: { integrations: {} },
+    missions: [{
+      id: structuredPlan.id,
+      title: structuredPlan.missionTitle,
+      founderInput: "Confirmed founder facts: capacity is 1020 units and the delivery target is 1200 units.",
+      status: "queued",
+      missionPlan: structuredPlan,
+      createdAt: "2026-07-22T00:00:00.000Z",
+      updatedAt: "2026-07-22T00:00:00.000Z",
+    }],
+    organizationRuns: [],
+    toolRuns: [],
+  };
+  const structuredDispatch = await executeMissionWorkPackages(structuredData, 0, {
+    executionEngine: "agentteams",
+    persistTransitions: false,
+    agentTeamsConfig: { runtimeConfig: {}, mcpUrl: "", mcpToken: "", accountId: "" },
+  });
+  structuredDispatch.mission.agentTeamsExecution.status = "blocked";
+  structuredData.missions[0] = structuredDispatch.mission;
+  const structuredProjectedTask = structuredDispatch.mission.agentTeamsExecution.bundle.tasks[0];
+  const structuredSkills = await listAgentTeamsMissionSkills(structuredData, {
+    missionId: structuredPlan.id,
+    workPackageId: "business_analysis",
+    lambooAgentId: structuredProjectedTask.assignedAgentId,
+  });
+  assert.deepStrictEqual(
+    structuredSkills.skills.map((skill) => skill.id),
+    ["structured_work_product"],
+    "task-scoped Skill selection must prefer the reusable capability matching all declared capabilities and the output contract",
+  );
+  assert.strictEqual(structuredSkills.resolvedInputRefs[0].type, "mission_request");
+  assert(structuredSkills.resolvedInputRefs[0].content.includes("capacity is 1020"));
+  const structuredRun = await executeAgentTeamsMissionSkill(structuredData, {
+    missionId: structuredPlan.id,
+    workPackageId: "business_analysis",
+    lambooAgentId: structuredProjectedTask.assignedAgentId,
+    skillId: "structured_work_product",
+    input: {
+      inputRefs: ["request://mission_agentteams_structured_work_product"],
+      title: "Capacity decision brief",
+      content: [
+        "# Capacity decision brief",
+        "",
+        "## Facts",
+        "The confirmed capacity is 1020 units against a target of 1200 units.",
+        "",
+        "## Risks",
+        "The confirmed shortfall is 180 units.",
+        "",
+        "## Actions",
+        "Confirm replenishment timing and escalate any delay before committing externally.",
+      ].join("\n"),
+      coveredFields: ["facts", "risks", "actions"],
+    },
+  });
+  assert.strictEqual(structuredRun.status, "completed");
+  assert.strictEqual(structuredRun.output.result, "structured_work_product_recorded");
+  assert.strictEqual(structuredRun.output.files.length, 1);
+  assert.strictEqual(structuredRun.output.files[0].content, undefined, "MCP output must not duplicate full artifact content");
+  assert.strictEqual(validateAgentTeamsEvidenceRefs(structuredData, structuredDispatch.mission, {
+    workPackageId: "business_analysis",
+    evidenceRefs: structuredRun.evidenceRefs,
+  }).status, "ready");
+  assert.strictEqual(structuredDispatch.mission.workPackageArtifacts[0].artifact.materialized, true);
+  const structuredQaTask = structuredDispatch.mission.agentTeamsExecution.bundle.tasks
+    .find((task) => task.id === "qa_package");
+  const structuredQaRun = await executeAgentTeamsMissionSkill(structuredData, {
+    missionId: structuredPlan.id,
+    workPackageId: "qa_package",
+    lambooAgentId: structuredQaTask.assignedAgentId,
+    skillId: "artifact_verification",
+    input: { inputRefs: ["business_analysis"] },
+  });
+  assert.strictEqual(structuredQaRun.status, "completed");
+  assert.strictEqual(structuredQaRun.output.result, "artifact_verification_passed");
+  assert.strictEqual(structuredQaRun.output.acceptanceReport.passed, true);
+  assert.strictEqual(structuredQaRun.output.files.length, 1);
+  assert.strictEqual(structuredQaRun.output.files[0].content, undefined);
+  const structuredQaArtifact = structuredDispatch.mission.workPackageArtifacts
+    .find((entry) => entry.workPackageId === "qa_package");
+  assert.strictEqual(structuredQaArtifact.status, "accepted");
+  assert.strictEqual(structuredQaArtifact.artifact.materialized, true);
+  assert.strictEqual(validateAgentTeamsEvidenceRefs(structuredData, structuredDispatch.mission, {
+    workPackageId: "qa_package",
+    evidenceRefs: structuredQaRun.evidenceRefs,
+  }).status, "ready");
 
   const plan = researchPlan();
   const data = {
@@ -434,14 +586,28 @@ async function checkMissionExecutionIntegration() {
     skillId: "artifact_verification",
     input: { inputRefs: ["source_package"] },
   });
-  assert.strictEqual(qaRun.status, "completed");
-  assert.strictEqual(qaRun.output.result, "artifact_verification_passed");
+  assert.strictEqual(
+    qaRun.status,
+    "blocked",
+    "a concrete upstream ToolRun must not hide a missing artifact required by the Mission deliverable contract",
+  );
+  assert.strictEqual(qaRun.output.result, "artifact_verification_failed");
   assert.deepStrictEqual(qaRun.output.sourceEvidenceRefs, ["toolrun://tool_source_concrete"]);
+  assert.strictEqual(qaRun.output.acceptanceReport.passed, false);
+  assert(
+    qaRun.output.acceptanceReport.failed.length > 0,
+    "final acceptance must preserve at least one concrete blocking check when ToolRun evidence exists without a complete delivery record",
+  );
+  assert.deepStrictEqual(qaRun.evidenceRefs, []);
   assert.strictEqual(validateAgentTeamsEvidenceRefs(qaData, qaDispatch.mission, {
     workPackageId: "qa_package",
     evidenceRefs: qaRun.evidenceRefs,
-  }).status, "ready");
-  assert(qaDispatch.mission.skillExecutions.some((execution) => execution.id === qaRun.toolRunId && execution.workPackageId === "qa_package"));
+  }).status, "invalid");
+  assert(qaDispatch.mission.skillExecutions.some((execution) => (
+    execution.id === qaRun.toolRunId
+    && execution.workPackageId === "qa_package"
+    && execution.status === "blocked"
+  )));
 }
 
 Promise.resolve()

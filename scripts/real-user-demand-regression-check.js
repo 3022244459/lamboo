@@ -4,12 +4,14 @@ const path = require("node:path");
 const JSZip = require("jszip");
 
 const {
+  buildFreshExternalAnswerPlan,
   buildFounderIntentDirectReplyPlan,
   buildSkillCapabilityRegistry,
   createMissionShellFromPlan,
   executeCeoCommand,
   executeMissionPlanCapabilityAdapters,
   executeSkillCapability,
+  normalizeFounderIntent,
   normalizeMissionPlan,
   storeAttachmentBuffer,
 } = require("../server");
@@ -268,6 +270,43 @@ async function assertWebResearchPolicy() {
   });
 }
 
+async function assertCurrentPublicFactUsesGenericResearch() {
+  const data = makeData();
+  const prompt = "日喀则桑珠孜区现在天气怎么样？";
+  const founderIntent = normalizeFounderIntent({
+    outcomeMode: "answer",
+    executionMode: "none",
+    userLanguage: "zh-CN",
+    requestedOutcome: prompt,
+    dataScope: "external",
+    requestedDataSources: ["configured"],
+    recurrenceExplicit: false,
+    requiresExternalAction: false,
+    requiresFreshExternalData: true,
+    ownerReply: "我需要查询外部数据。",
+    confidence: 0.99,
+  }, prompt);
+  const missionPlan = buildFreshExternalAnswerPlan(prompt, founderIntent, {
+    founderCommand: prompt,
+    founderIntent,
+  }, data);
+  const mission = createMissionShellFromPlan(prompt, missionPlan);
+  const runs = await executeMissionPlanCapabilityAdapters(data, mission, missionPlan, {
+    mode: "mock",
+    prompt,
+  });
+  const researchRun = runs.find((run) => run.tool === "skill:web_research:execute");
+  assert.ok(researchRun, "current public facts must execute the generic web_research capability");
+  assert.equal(researchRun.status, "completed");
+  assert.equal(mission.missionPlan.tasks.length, 0, "small factual lookups should not assemble an unnecessary Agent team");
+  assert.equal(mission.status, "answered");
+  assert.match(mission.ceoReply || "", /https?:\/\//, "the owner reply must include traceable source URLs");
+  assert.equal(/未配置.{0,16}天气|无法提供实时/.test(mission.ceoReply || ""), false, "CEO must not invent a missing weather source after generic research succeeds");
+  assert.equal(mission.missionPlan.deliverables[0]?.status, "completed");
+  assert.ok(mission.researchArtifact?.citations?.length, "the lookup must retain audited research citations");
+  assertNoMojibake(mission.ceoReply, "current public fact reply");
+}
+
 async function assertDocumentOfficeReadsRealUploadedDocument() {
   const fixtureDir = path.join(projectRoot, "data", "real-user-fixtures");
   fs.mkdirSync(fixtureDir, { recursive: true });
@@ -298,6 +337,7 @@ async function main() {
   await assertRealSvgGraphicDelivery();
   await assertExternalPlatformsBlockWithoutAuthorization();
   await assertWebResearchPolicy();
+  await assertCurrentPublicFactUsesGenericResearch();
   await assertDocumentOfficeReadsRealUploadedDocument();
 
   console.log("real-user-demand regression passed");

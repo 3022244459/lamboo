@@ -1,4 +1,5 @@
 const {
+  buildFreshExternalAnswerPlan,
   buildFounderIntentDirectReplyPlan,
   missionPlanBlockedOwnerReply,
   missionPlanExecutionBlocker,
@@ -54,16 +55,32 @@ function runNormalizationChecks() {
   const greeting = normalizeFounderIntent({
     outcomeMode: "answer",
     executionMode: "recurring",
-    dataScope: "external",
-    requestedDataSources: ["webhook"],
+    dataScope: "none",
+    requestedDataSources: [],
     recurrenceExplicit: false,
     ownerReply: "你好，我在。",
   }, "你好");
   assert("Chinese input sets Chinese language", greeting.userLanguage === "zh-CN");
   assert("Answer cannot retain execution mode", greeting.executionMode === "none");
   assert("Answer cannot retain external action", greeting.requiresExternalAction === false);
-  assert("Answer cannot retain a data scope", greeting.dataScope === "none");
-  assert("Answer cannot retain data sources", greeting.requestedDataSources.length === 0);
+  assert("Stable answer keeps no data scope", greeting.dataScope === "none");
+  assert("Stable answer keeps no data sources", greeting.requestedDataSources.length === 0);
+  assert("Stable answer does not require fresh external data", greeting.requiresFreshExternalData === false);
+
+  const currentPublicFact = normalizeFounderIntent({
+    outcomeMode: "answer",
+    executionMode: "none",
+    dataScope: "external",
+    requestedDataSources: ["configured"],
+    requiresFreshExternalData: true,
+    requiresExternalAction: false,
+    ownerReply: "我需要查询外部数据。",
+  }, "日喀则桑珠孜区现在天气怎么样？");
+  assert("Fresh public fact is promoted to execution", currentPublicFact.outcomeMode === "execute");
+  assert("Fresh public fact is a one-time lookup", currentPublicFact.executionMode === "one_time");
+  assert("Fresh public fact preserves external scope", currentPublicFact.dataScope === "external");
+  assert("Fresh public fact uses configured generic source", currentPublicFact.requestedDataSources.includes("configured"));
+  assert("Fresh public fact is read-only", currentPublicFact.requiresExternalAction === false);
 
   const oneTime = normalizeFounderIntent({
     outcomeMode: "execute",
@@ -82,6 +99,58 @@ function runNormalizationChecks() {
   assert("Explicit recurrence is preserved", recurring.executionMode === "recurring");
   assert("Recurring workspace scope is preserved", recurring.dataScope === "workspace");
   assert("Recurring workspace source is preserved", recurring.requestedDataSources[0] === "missions");
+}
+
+function runFreshExternalAnswerChecks() {
+  const data = testData();
+  const prompts = [
+    "日喀则桑珠孜区现在天气怎么样？",
+    "美元兑人民币现在汇率是多少？",
+    "查一下今天北京到上海高铁是否正常运行。",
+  ];
+  for (const prompt of prompts) {
+    const intent = normalizeFounderIntent({
+      outcomeMode: "execute",
+      executionMode: "one_time",
+      userLanguage: "zh-CN",
+      requestedOutcome: prompt,
+      dataScope: "external",
+      requestedDataSources: ["configured"],
+      recurrenceExplicit: false,
+      requiresExternalAction: false,
+      requiresFreshExternalData: true,
+      ownerReply: "我来查询最新公开信息。",
+      confidence: 0.99,
+    }, prompt);
+    const plan = buildFreshExternalAnswerPlan(prompt, intent, {
+      founderCommand: prompt,
+      founderIntent: intent,
+    }, data);
+    assert("Fresh lookup uses the generic public lookup contract", plan.missionType === "public_lookup", plan.missionType);
+    assert("Fresh lookup does not assemble an unnecessary Agent team", plan.tasks.length === 0, String(plan.tasks.length));
+    assert("Fresh lookup requires web_research", skillIdsFromMissionPlan(plan).includes("web_research"), JSON.stringify(skillIdsFromMissionPlan(plan)));
+    assert("Fresh lookup declares a research query", plan.deliverables[0]?.researchSpec?.query === prompt, JSON.stringify(plan.deliverables[0]));
+    assert("Fresh lookup requires traceable URLs", plan.deliverables[0]?.researchSpec?.requiredFields?.includes("url"), JSON.stringify(plan.deliverables[0]));
+
+    const missingResearch = {
+      ...plan,
+      requiredCapabilities: [],
+      deliverables: plan.deliverables.map((deliverable) => ({
+        ...deliverable,
+        sourceType: "",
+        researchSpec: null,
+      })),
+    };
+    const verification = verifyMissionPlan(missingResearch, {
+      founderCommand: prompt,
+      founderIntent: intent,
+    }, data);
+    assert(
+      "Fresh lookup cannot fall back to model memory",
+      verification.issues.some((issue) => issue.code === "FRESH_EXTERNAL_EVIDENCE_REQUIRED"),
+      JSON.stringify(verification.issues),
+    );
+  }
 }
 
 function runDirectReplyChecks() {
@@ -499,6 +568,7 @@ function runDataSourceAndCadenceContractChecks() {
 }
 
 runNormalizationChecks();
+runFreshExternalAnswerChecks();
 runDirectReplyChecks();
 runSemanticVerifierChecks();
 runMinimumCapabilityContractChecks();

@@ -4790,6 +4790,230 @@ function executeCaseDeliveryPackager(data = {}, input = {}) {
   };
 }
 
+function executeStructuredWorkProduct(data = {}, input = {}) {
+  const missionId = String(input.missionId || "").trim();
+  const workPackageId = String(input.workPackageId || "").trim();
+  const mission = (data.missions || []).find((item) => item.id === missionId);
+  const plan = mission ? getMissionPlanForExecution(mission) || {} : {};
+  const task = (plan.tasks || []).find((item) => String(item.id || "") === workPackageId);
+  if (!mission || !task || !workPackageId) {
+    throw createSkillAdapterError(
+      "Structured work-product recording requires an exact Mission and staffed work package.",
+      "STRUCTURED_WORK_PRODUCT_MISSION_SCOPE_REQUIRED",
+    );
+  }
+  const title = String(input.title || task.outputContract?.description || task.goal || "").trim();
+  const content = String(input.content || "").replace(/\r\n?/g, "\n").trim();
+  if (!title || Buffer.byteLength(content, "utf8") < 80) {
+    throw createSkillAdapterError(
+      "Structured work-product recording requires a title and substantive authored content.",
+      "STRUCTURED_WORK_PRODUCT_CONTENT_REQUIRED",
+    );
+  }
+  const maxContentBytes = Math.max(4096, Number(process.env.AGENT_WORK_PRODUCT_MAX_BYTES || 500_000));
+  if (Buffer.byteLength(content, "utf8") > maxContentBytes) {
+    throw createSkillAdapterError(
+      "Structured work-product content exceeds the Mission artifact size limit.",
+      "STRUCTURED_WORK_PRODUCT_CONTENT_TOO_LARGE",
+    );
+  }
+  const requestedName = path.basename(String(input.relativePath || `${workPackageId}.md`).replace(/\\/g, "/"));
+  const baseName = requestedName.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "work-product.md";
+  const markdownName = /\.md$/i.test(baseName) ? baseName : `${baseName}.md`;
+  const safeWorkPackageDir = workPackageId.replace(/[^a-zA-Z0-9._-]+/g, "-") || "work-package";
+  const relativePath = `${safeWorkPackageDir}/${markdownName}`;
+  const resolvedRefs = Array.isArray(input.resolvedInputRefs) ? input.resolvedInputRefs : [];
+  const citations = [...new Set([
+    ...normalizeList(input.citations),
+    ...resolvedRefs.map((item) => String(item?.ref || "")).filter(Boolean),
+  ])];
+  const acceptanceCriteria = normalizeList(input.acceptanceCriteria || task.acceptanceCriteria || task.acceptance_criteria);
+  const outputContract = task.outputContract || task.output_contract || {};
+  const executionMission = {
+    ...mission,
+    workPackageContext: {
+      id: workPackageId,
+      outputContract,
+      acceptanceContract: task.acceptanceContract || task.acceptance_contract || {
+        criteria: acceptanceCriteria,
+      },
+      dependencyArtifacts: [],
+    },
+  };
+  const artifact = materializeGeneratedFiles(executionMission, {
+    id: id("structured_work_product"),
+    title,
+    summary: String(input.summary || content.slice(0, 220)).trim(),
+    result: {
+      coveredFields: normalizeList(input.coveredFields),
+      citations,
+      acceptanceCriteria,
+      sourceReferenceCount: resolvedRefs.length,
+    },
+    generatedFiles: [{
+      relativePath,
+      content: `${content}\n`,
+      encoding: "utf8",
+      mediaType: "text/markdown",
+    }],
+    generatedAt: now(),
+  });
+  const workPackageArtifact = {
+    workPackageId,
+    artifact,
+    executionProtocol: "universal-agent.v1",
+    specialization: String(task.specialization || task.roleId || "general"),
+    status: "completed",
+    accepted: false,
+    createdAt: now(),
+    updatedAt: now(),
+  };
+  mission.workPackageArtifacts = [
+    workPackageArtifact,
+    ...(mission.workPackageArtifacts || []).filter((item) => item.workPackageId !== workPackageId),
+  ];
+  mission.updatedAt = now();
+  return {
+    result: "structured_work_product_recorded",
+    ownerVisibleSummary: `${title} was materialized and registered as an auditable Mission work product.`,
+    workPackageId,
+    manifestPath: artifact.manifestPath,
+    files: artifact.generatedFiles.map(({ content: _content, ...file }) => file),
+    citations,
+    validation: {
+      contentBytes: Buffer.byteLength(content, "utf8"),
+      sha256: artifact.generatedFiles[0]?.sha256 || "",
+      requiredFields: normalizeList(outputContract.requiredFields || outputContract.required_fields),
+      coveredFields: normalizeList(input.coveredFields),
+      acceptanceCriteria,
+      accepted: false,
+    },
+    status: "completed",
+  };
+}
+
+function materializeAgentTeamsQaReport(mission = {}, task = {}, verificationOutput = {}) {
+  const workPackageId = String(task.id || "").trim();
+  if (!mission?.id || !workPackageId) {
+    throw createSkillAdapterError(
+      "AgentTeams QA reporting requires an exact Mission and QA work package.",
+      "ARTIFACT_VERIFICATION_REPORT_SCOPE_REQUIRED",
+    );
+  }
+  const checks = Array.isArray(verificationOutput.checks) ? verificationOutput.checks : [];
+  const acceptanceCriteria = normalizeList(
+    verificationOutput.acceptanceCriteria
+    || task.acceptanceCriteria
+    || task.acceptance_criteria,
+  );
+  const outputContract = task.outputContract || task.output_contract || {};
+  const requestedFormats = normalizeList(outputContract.formats)
+    .map((value) => String(value || "").trim().toLowerCase().replace(/^\./, ""));
+  const reportData = {
+    missionId: mission.id,
+    workPackageId,
+    status: checks.length > 0 && checks.every((check) => check.passed === true) ? "passed" : "rejected",
+    sourceEvidenceRefs: normalizeList(verificationOutput.sourceEvidenceRefs),
+    acceptanceCriteria,
+    checks: checks.map((check) => ({
+      upstreamWorkPackageId: String(check.upstreamWorkPackageId || ""),
+      passed: check.passed === true,
+      sourceToolRunId: String(check.sourceToolRunId || ""),
+      result: String(check.result || ""),
+      citationCount: Number(check.citationCount || 0),
+    })),
+    generatedAt: now(),
+  };
+  const reportRevision = runtimeStableHash(JSON.stringify({
+    missionId: reportData.missionId,
+    workPackageId: reportData.workPackageId,
+    sourceEvidenceRefs: reportData.sourceEvidenceRefs,
+    generatedAt: reportData.generatedAt,
+  })).slice(0, 12);
+  const reportBaseName = `qa-verification-report-${reportRevision}`;
+  const markdown = [
+    "# AgentTeams 独立 QA 核验报告",
+    "",
+    `- Mission：\`${reportData.missionId}\``,
+    `- QA 工作包：\`${reportData.workPackageId}\``,
+    `- 核验结论：**${reportData.status === "passed" ? "通过" : "退回"}**`,
+    `- 上游证据：${reportData.checks.length} 个工作包`,
+    "",
+    "## 证据核验",
+    "",
+    "| 上游工作包 | ToolRun | 结果 | 引用数 |",
+    "| --- | --- | --- | ---: |",
+    ...reportData.checks.map((check) => (
+      `| ${check.upstreamWorkPackageId || "未标识"} | ${check.sourceToolRunId || "缺失"} | ${check.passed ? "通过" : "失败"} | ${check.citationCount} |`
+    )),
+    "",
+    "## 验收标准",
+    "",
+    ...(acceptanceCriteria.length
+      ? acceptanceCriteria.map((criterion) => `- ${criterion}`)
+      : ["- 上游工作包必须具有同 Mission、同工作包且可验证的 ToolRun。"]),
+    "",
+    "> 本报告由 lamboo QA Runtime 根据已持久化 ToolRun 确定性生成，不以 Worker 的自然语言完成声明替代证据。",
+    "",
+  ].join("\n");
+  const generatedFiles = [];
+  const wantsJson = requestedFormats.includes("json");
+  const wantsMarkdown = requestedFormats.length === 0
+    || requestedFormats.some((format) => ["md", "markdown"].includes(format));
+  if (wantsMarkdown || !wantsJson) {
+    generatedFiles.push({
+      relativePath: `${workPackageId.replace(/[^a-zA-Z0-9._-]+/g, "-") || "qa"}/${reportBaseName}.md`,
+      content: markdown,
+      encoding: "utf8",
+      mediaType: "text/markdown",
+    });
+  }
+  if (wantsJson) {
+    generatedFiles.push({
+      relativePath: `${workPackageId.replace(/[^a-zA-Z0-9._-]+/g, "-") || "qa"}/${reportBaseName}.json`,
+      content: `${JSON.stringify(reportData, null, 2)}\n`,
+      encoding: "utf8",
+      mediaType: "application/json",
+    });
+  }
+  const executionMission = {
+    ...mission,
+    workPackageContext: {
+      id: workPackageId,
+      outputContract,
+      acceptanceContract: task.acceptanceContract || task.acceptance_contract || {
+        criteria: acceptanceCriteria,
+      },
+      dependencyArtifacts: [],
+    },
+  };
+  const artifact = materializeGeneratedFiles(executionMission, {
+    id: id("agentteams_qa_report"),
+    title: "AgentTeams 独立 QA 核验报告",
+    summary: verificationOutput.ownerVisibleSummary
+      || `QA verified ${checks.length} upstream work packages against concrete Lamboo ToolRuns.`,
+    result: reportData,
+    generatedFiles,
+    generatedAt: reportData.generatedAt,
+  });
+  const workPackageArtifact = {
+    workPackageId,
+    artifact,
+    executionProtocol: "universal-agent.v1",
+    specialization: String(task.specialization || task.roleId || "quality_assurance"),
+    status: "completed",
+    accepted: false,
+    createdAt: now(),
+    updatedAt: now(),
+  };
+  mission.workPackageArtifacts = [
+    workPackageArtifact,
+    ...(mission.workPackageArtifacts || []).filter((item) => item.workPackageId !== workPackageId),
+  ];
+  mission.updatedAt = now();
+  return artifact;
+}
+
 function classifyCustomerServiceIntent(text = "") {
   const value = String(text || "");
   if (/logistics|shipping|tracking|delivery|parcel|courier/i.test(value)) return "logistics";
@@ -11801,6 +12025,12 @@ async function executeRealSkillCapability(data = {}, capability = {}, input = {}
         ...executeCaseDeliveryPackager(data, input),
       };
     }
+    case "structured_work_product": {
+      return {
+        ...base,
+        ...executeStructuredWorkProduct(data, input),
+      };
+    }
     case "document_office": {
       const action = String(
         input.action
@@ -13937,6 +14167,155 @@ function applyWebResearchRunToMission(mission = {}, run = {}, fallbackPlan = nul
   return mission;
 }
 
+function freshExternalAnswerSchema() {
+  return {
+    type: "object",
+    properties: {
+      ownerReply: { type: "string" },
+    },
+    required: ["ownerReply"],
+    additionalProperties: false,
+  };
+}
+
+function freshExternalAnswerSourceLines(research = {}) {
+  const sources = Array.isArray(research.sources) ? research.sources.slice(0, 5) : [];
+  if (!sources.length) return [];
+  return sources.map((source, index) => {
+    const title = String(source.title || source.url || `Source ${index + 1}`).trim();
+    const url = String(source.url || "").trim();
+    return `[${index + 1}] ${title}${url ? ` — ${url}` : ""}`;
+  });
+}
+
+function buildFreshExternalAnswerFallback(mission = {}, plan = {}) {
+  const research = mission.researchArtifact || mission.webResearchArtifact || {};
+  const sources = Array.isArray(research.sources) ? research.sources.slice(0, 5) : [];
+  const isChinese = plan.founderIntent?.userLanguage === "zh-CN";
+  if (!sources.length) {
+    return isChinese
+      ? "这次没有拿到可验证的公开信息，因此我不会猜测。请稍后重试；如果持续失败，请检查通用网页检索服务。"
+      : "I could not retrieve verifiable public information, so I will not guess. Please try again or check the general web research service.";
+  }
+  const summaries = sources
+    .map((source) => String(source.snippet || "").trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  if (isChinese) {
+    return summaries.length
+      ? `我查到的最新公开信息如下：\n${summaries.map((summary) => `- ${summary}`).join("\n")}`
+      : "我已经查到相关公开来源，下面附上可追溯链接供你核对。";
+  }
+  return summaries.length
+    ? `Here is the current public information I found:\n${summaries.map((summary) => `- ${summary}`).join("\n")}`
+    : "I found relevant public sources; the traceable links are included below.";
+}
+
+async function finalizeFreshExternalAnswer(data = {}, mission = {}, plan = {}, runs = [], options = {}) {
+  if (!founderIntentRequiresFreshExternalData(plan.founderIntent, plan.understanding || mission.goal || "")) {
+    return mission;
+  }
+  const researchRun = (runs || []).find((run) => run?.tool === "skill:web_research:execute") || null;
+  const research = mission.researchArtifact || mission.webResearchArtifact || null;
+  const sources = Array.isArray(research?.sources) ? research.sources.filter((source) => source?.url || source?.title) : [];
+  const isChinese = plan.founderIntent?.userLanguage === "zh-CN";
+  if (!researchRun || researchRun.status !== "completed" || !sources.length) {
+    const blockedReply = isChinese
+      ? "这次没有拿到可验证的公开信息，因此我不会猜测。请稍后重试；如果持续失败，请检查通用网页检索服务。"
+      : "I could not retrieve verifiable public information, so I will not guess. Please try again or check the general web research service.";
+    mission.ceoReply = blockedReply;
+    mission.status = "blocked";
+    mission.updatedAt = now();
+    plan.ceoReply = blockedReply;
+    plan.deliverables = (plan.deliverables || []).map((deliverable) => missionPlanIsResearchDeliverable(deliverable)
+      ? { ...deliverable, ownerVisibleResult: blockedReply, status: "blocked" }
+      : deliverable);
+    mission.missionPlan = plan;
+    if (mission.ceoDispatch?.missionPlan) mission.ceoDispatch.missionPlan = plan;
+    return mission;
+  }
+
+  const sourcePayload = sources.slice(0, 5).map((source, index) => ({
+    index: index + 1,
+    title: String(source.title || "").trim(),
+    url: String(source.url || "").trim(),
+    snippet: String(source.snippet || "").trim().slice(0, 1200),
+    updatedAt: String(source.updatedAt || source.attributes?.updated_at || "").trim(),
+  }));
+  let ownerReply = "";
+  if (String(options.mode || "").trim().toLowerCase() !== "mock" && deepSeekProviderIsConfigured()) {
+    try {
+      const system = [
+        "You are lamboo's CEO answering a founder after a completed read-only web_research ToolRun.",
+        "Use only the supplied source records. Do not add unsupported facts, forecasts, numbers, opening times, prices, or statuses.",
+        "Answer the exact question directly and concisely. For Chinese input, write natural Chinese.",
+        "Cite factual statements with source indexes such as [1] or [2].",
+        "If the sources conflict or do not establish the exact answer, say what is confirmed and what remains uncertain. Never claim that a domain-specific data source is not configured because the generic web research run has already completed.",
+        "Do not include a separate source list; the runtime appends traceable source URLs deterministically.",
+      ].join("\n");
+      const gatewayPayload = {
+        provider: "deepseek",
+        model: DEEPSEEK_MODEL,
+        label: "fresh_external_answer",
+        reason: "fresh_external_answer",
+        missionId: mission.id || "",
+        user: JSON.stringify({
+          question: plan.founderIntent?.requestedOutcome || plan.understanding || mission.goal || "",
+          capturedAt: research.generatedAt || now(),
+          sources: sourcePayload,
+        }),
+        schema: freshExternalAnswerSchema(),
+      };
+      const raw = await withModelGateway(
+        data,
+        gatewayPayload,
+        () => callDeepSeekJsonObject({
+          label: "fresh_external_answer",
+          schema: freshExternalAnswerSchema(),
+          system,
+          user: gatewayPayload.user,
+          timeoutMs: Math.min(AI_TIMEOUT_MS, 45000),
+          maxAttempts: 2,
+          maxTokens: Math.max(500, Number(process.env.CEO_FRESH_ANSWER_MAX_OUTPUT_TOKENS || 900)),
+        }),
+      );
+      ownerReply = String(raw.ownerReply || "").trim();
+    } catch (_error) {
+      ownerReply = "";
+    }
+  }
+  const invalidReply = !ownerReply
+    || /(?:未配置|没有配置).{0,16}(?:天气|汇率|新闻|交通|数据源)|无法提供实时|not configured|cannot access real[- ]?time/i.test(ownerReply);
+  if (invalidReply) ownerReply = buildFreshExternalAnswerFallback(mission, plan);
+  const sourceLines = freshExternalAnswerSourceLines(research);
+  const capturedAt = String(research.generatedAt || "").trim();
+  const sourceHeading = isChinese
+    ? `来源${capturedAt ? `（检索时间：${capturedAt}）` : ""}：`
+    : `Sources${capturedAt ? ` (retrieved ${capturedAt})` : ""}:`;
+  const finalReply = [ownerReply, sourceLines.length ? `${sourceHeading}\n${sourceLines.join("\n")}` : ""]
+    .filter(Boolean)
+    .join("\n\n");
+
+  mission.ceoReply = finalReply;
+  mission.status = "answered";
+  mission.updatedAt = now();
+  plan.ceoReply = finalReply;
+  plan.deliverables = (plan.deliverables || []).map((deliverable) => missionPlanIsResearchDeliverable(deliverable)
+    ? {
+        ...deliverable,
+        ownerVisibleResult: finalReply,
+        status: "completed",
+        citations: research.citations || sourcePayload.map((source) => source.url).filter(Boolean),
+      }
+    : deliverable);
+  mission.missionPlan = plan;
+  if (mission.ceoDispatch?.missionPlan) mission.ceoDispatch.missionPlan = plan;
+  if (mission.researchArtifact) mission.researchArtifact.ownerVisibleSummary = finalReply;
+  if (mission.webResearchArtifact) mission.webResearchArtifact.ownerVisibleSummary = finalReply;
+  if (mission.codeArtifact) mission.codeArtifact.summary = finalReply;
+  return mission;
+}
+
 function applySkillRunArtifactsToMission(mission = {}, runs = [], fallbackPlan = null) {
   if (!mission || typeof mission !== "object" || !Array.isArray(runs) || !runs.length) return mission;
   const webResearchRun = runs.find((run) => (
@@ -14191,6 +14570,7 @@ async function executeMissionPlanCapabilityAdapters(data = {}, mission = {}, pla
     }
     mission.skillExecutions = runs.map((run) => buildSkillExecutionAuditSummary(run, payloadsByRunId.get(run.id) || {}));
     applySkillRunArtifactsToMission(mission, runs, plan);
+    await finalizeFreshExternalAnswer(data, mission, plan, runs, options);
     mission.updatedAt = now();
   }
   return runs;
@@ -14723,6 +15103,7 @@ function founderIntentSchema() {
       },
       recurrenceExplicit: { type: "boolean" },
       requiresExternalAction: { type: "boolean" },
+      requiresFreshExternalData: { type: "boolean" },
       ownerReply: { type: "string" },
       reasoningSummary: { type: "string" },
       confidence: { type: "number" },
@@ -14739,6 +15120,7 @@ function founderIntentSchema() {
       "requestedDataSources",
       "recurrenceExplicit",
       "requiresExternalAction",
+      "requiresFreshExternalData",
       "ownerReply",
       "reasoningSummary",
       "confidence",
@@ -18995,22 +19377,24 @@ function verifyMissionPlan(plan = {}, contextMemory = {}, data = {}) {
     plan.understanding || "",
     ...tasks.map((task) => `${task.goal || ""} ${task.expectedOutput || ""}`),
   ].join(" ");
-  const requiresFreshExternalEvidence = /\b(current|latest|today|recent|real[- ]?time|up[- ]?to[- ]?date|as of)\b|当前|最新|今天|今日|实时|近期|截至/i.test(freshnessText);
+  const legacyFreshnessSignal = /\b(current|latest|today|recent|real[- ]?time|up[- ]?to[- ]?date|as of)\b|当前|最新|今天|今日|实时|近期|截至/i.test(freshnessText);
   const hasResearchIntent = /research|comparison|compare|ranking|benchmark|market|price|调研|研究|比较|排行|排名|价格/i.test(researchIntentText);
-  if (tasks.length && requiresFreshExternalEvidence && hasResearchIntent && !missionSkillIds.includes("web_research")) {
+  const requiresFreshExternalEvidence = founderIntent?.requiresFreshExternalData === true
+    || (legacyFreshnessSignal && hasResearchIntent);
+  if (requiresFreshExternalEvidence && !missionSkillIds.includes("web_research")) {
     issues.push(planIssue(
       "FRESH_EXTERNAL_EVIDENCE_REQUIRED",
-      "The owner requested current or time-sensitive research. Model memory is not acceptable evidence; require web_research and attach traceable sources to the deliverable.",
+      "The owner requested a current public fact. Model memory is not acceptable evidence; require web_research and attach traceable sources to the answer.",
       "replan",
       "requiredCapabilities",
     ));
   }
-  if (requiresFreshExternalEvidence && hasResearchIntent && missionSkillIds.includes("web_research")) {
+  if (requiresFreshExternalEvidence && missionSkillIds.includes("web_research")) {
     const researchDeliverable = missionPlanResearchDeliverableCandidates(plan)[0] || null;
     if (!researchDeliverable?.researchSpec?.query || !normalizeList(researchDeliverable.researchSpec?.requiredFields).length) {
       issues.push(planIssue(
         "FRESH_RESEARCH_CONTRACT_REQUIRED",
-        "Current research must declare deliverable.researchSpec.query and requiredFields so the runtime can select a compatible research adapter and QA can verify the evidence.",
+        "A current public-fact lookup must declare deliverable.researchSpec.query and requiredFields so the runtime can select a compatible research adapter and QA can verify the evidence.",
         "replan",
         "deliverables.researchSpec",
       ));
@@ -19400,24 +19784,42 @@ function normalizeFounderIntent(raw = {}, founderCommand = "") {
     "webhook",
     "configured",
   ]);
-  const outcomeMode = allowedOutcomeModes.has(String(source.outcomeMode || "").trim())
+  const declaredDataScope = allowedDataScopes.has(String(source.dataScope || "").trim())
+    ? String(source.dataScope).trim()
+    : "";
+  const declaredDataSources = [...new Set(normalizeList(source.requestedDataSources)
+    .map((item) => normalizePlanDataSourceType(item))
+    .filter((item) => allowedDataSources.has(item)))];
+  let outcomeMode = allowedOutcomeModes.has(String(source.outcomeMode || "").trim())
     ? String(source.outcomeMode).trim()
     : "clarify";
+  const requiresFreshExternalData = normalizePlanBoolean(source.requiresFreshExternalData, false)
+    || (
+      outcomeMode === "answer"
+      && ["external", "mixed"].includes(declaredDataScope)
+      && declaredDataSources.length > 0
+    );
+  // A current public-fact lookup still requires a real capability run even when
+  // its owner-visible result is a short conversational answer. Preserve the
+  // semantic contract instead of letting an `answer` label erase the declared
+  // external evidence dependency.
+  if (outcomeMode === "answer" && requiresFreshExternalData) outcomeMode = "execute";
   const recurrenceExplicit = normalizePlanBoolean(source.recurrenceExplicit, false);
   let executionMode = allowedExecutionModes.has(String(source.executionMode || "").trim())
     ? String(source.executionMode).trim()
     : outcomeMode === "execute" ? "one_time" : "none";
+  if (requiresFreshExternalData) executionMode = "one_time";
   if (outcomeMode !== "execute") executionMode = "none";
   if (executionMode === "recurring" && !recurrenceExplicit) executionMode = "one_time";
-  let dataScope = allowedDataScopes.has(String(source.dataScope || "").trim())
-    ? String(source.dataScope).trim()
+  let dataScope = declaredDataScope
+    ? declaredDataScope
     : outcomeMode === "execute" ? "unknown" : "none";
+  if (requiresFreshExternalData && !["external", "mixed"].includes(dataScope)) dataScope = "external";
   if (outcomeMode !== "execute") dataScope = "none";
-  const requestedDataSources = dataScope === "none"
+  let requestedDataSources = dataScope === "none"
     ? []
-    : [...new Set(normalizeList(source.requestedDataSources)
-      .map((item) => normalizePlanDataSourceType(item))
-      .filter((item) => allowedDataSources.has(item)))];
+    : declaredDataSources;
+  if (requiresFreshExternalData && !requestedDataSources.length) requestedDataSources = ["configured"];
   return {
     intentVersion: String(source.intentVersion || "founder-intent.v1"),
     outcomeMode,
@@ -19430,8 +19832,9 @@ function normalizeFounderIntent(raw = {}, founderCommand = "") {
     requestedDataSources,
     recurrenceExplicit,
     requiresExternalAction: outcomeMode === "execute"
-      ? normalizePlanBoolean(source.requiresExternalAction, true)
+      ? normalizePlanBoolean(source.requiresExternalAction, !requiresFreshExternalData)
       : false,
+    requiresFreshExternalData,
     ownerReply: String(source.ownerReply || "").trim(),
     reasoningSummary: String(source.reasoningSummary || "").trim(),
     confidence: Math.max(0, Math.min(1, Number(source.confidence || 0))),
@@ -19512,15 +19915,17 @@ async function interpretFounderIntent(founderCommand, contextMemory = {}, data =
   const system = [
     "You are the semantic intent interpreter before lamboo's CEO Mission Planner.",
     "Judge the desired outcome from the full meaning and conversation context. Never classify by matching isolated keywords.",
-    "Choose answer when the founder only needs a conversational response, explanation, advice, comparison, greeting, capability/status/date answer, or conceptual discussion and no real-world side effect or artifact is requested.",
+    "Choose answer only when the complete answer can be supported by runtime/account context or stable knowledge without retrieving current public information.",
+    "A short question can still require execution. If answering accurately requires fresh public facts from outside the current workspace, choose execute with executionMode=one_time, dataScope=external (or mixed when workspace data is also required), requestedDataSources=[configured], requiresExternalAction=false, and requiresFreshExternalData=true. This is a read-only evidence lookup, not a real-world side effect and not an artifact-generation request.",
+    "Use that fresh external contract semantically for questions such as current weather, exchange rates, breaking or recent news, live traffic or transport status, current prices or rankings, and present-day opening hours. Do not require those exact words: decide whether the requested fact can change over time and must be verified now. Static explanations, identity/capability questions, and runtime date/time available in contextMemory.runtimeClock remain answer with requiresFreshExternalData=false.",
     "Choose clarify when a real action appears intended but its target, scope, recipient, source, or required referent cannot be determined safely from context. Ask one concise grouped question that collects every material fact needed to start safely, rather than asking only the first missing field.",
     "For an interactive app or campaign with no defined content, the clarification should cover the subject, choices/content, participation rule, deadline, delivery channel, and exact target group when those facts are absent. Do not stop after asking only whether it should be a mini program or web page.",
-    "Choose execute only when the founder requests a concrete artifact, data change, external action, communication, publication, integration operation, or other work that must actually be carried out.",
+    "Choose execute when the founder requests a concrete artifact, data change, external action, communication, publication, integration operation, or a fresh external evidence lookup that must actually be carried out.",
     "For execute, use recurring only when repetition, a schedule, monitoring, or an ongoing cadence is explicitly part of the founder's requested outcome. Otherwise it is one_time.",
     "For execute, classify the information dependency semantically in dataScope: none means no observed data is consumed, including when all source content is supplied directly inside the founder command; workspace means only current-account missions/tickets/deliveries/inbox are consumed; external means an outside source is consumed; mixed means both; and unknown means the source cannot be determined safely.",
     "Fill requestedDataSources only from missions, tickets, deliveries, inbox, workspace, douyin, table, webhook, or configured. Use workspace only when several current-account workspace collections are intentionally combined. Never invent an external source or credential.",
     "A recurring schedule is not automatically external monitoring. For example, periodically summarizing current workspace missions is dataScope=workspace with requestedDataSources=[missions].",
-    "A capability being discussed is not permission to invoke it. Missing tool configuration is irrelevant to answer and clarify outcomes.",
+    "A capability being discussed is not permission to invoke it. Missing tool configuration is irrelevant to answer and clarify outcomes. Never invent a domain-specific missing source such as a weather source; a fresh public lookup uses the registered generic web_research capability and runtime readiness is checked after planning.",
     "Do not invent recipients, schedules, channels, artifacts, side effects, or configuration requirements.",
     "For answer and clarify, write the complete ownerReply now. Use contextMemory.runtimeClock as authoritative for current date/time and use the supplied runtime/account context for status questions.",
     "Match the founder's language. If the founder writes Chinese, ownerReply must be natural concise Chinese and must not expose internal error codes, environment variable names, provider diagnostics, or English fallback text.",
@@ -19613,6 +20018,93 @@ function buildFounderIntentDirectReplyPlan(founderCommand, founderIntent = {}, c
       checkedAt: now(),
     },
   };
+}
+
+function founderIntentRequiresFreshExternalData(founderIntent = {}, founderCommand = "") {
+  const intent = normalizeFounderIntent(founderIntent, founderCommand);
+  return intent.outcomeMode === "execute"
+    && intent.executionMode === "one_time"
+    && intent.requiresFreshExternalData === true
+    && ["external", "mixed"].includes(intent.dataScope);
+}
+
+function buildFreshExternalAnswerPlan(founderCommand, founderIntent = {}, contextMemory = {}, data = {}) {
+  const prompt = String(founderCommand || "").trim();
+  const intent = normalizeFounderIntent(founderIntent, prompt);
+  const isChinese = intent.userLanguage === "zh-CN";
+  const explicitLimit = explicitRequestedOutputLimit(prompt);
+  const sourceLimit = explicitLimit > 0 ? Math.min(50, explicitLimit) : 5;
+  const preparingReply = isChinese
+    ? "我先查询最新公开信息并核对来源，拿到可验证结果后直接告诉你。"
+    : "I will check current public sources and answer once the result is verified.";
+  const plan = normalizeMissionPlan({
+    id: id("plan"),
+    planVersion: "mission-plan.v2",
+    missionTitle: isChinese ? "最新公开信息查询" : "Current public information lookup",
+    missionType: "public_lookup",
+    understanding: intent.requestedOutcome || prompt,
+    relationToPrevious: "new_mission",
+    shouldCreateNewMission: true,
+    requiresUserInput: false,
+    priority: "normal",
+    ceoReply: preparingReply,
+    // A lightweight factual lookup is a CEO-to-Skill call. It does not need to
+    // assemble an Agent team, but it is still a real audited capability run.
+    requiredCapabilities: ["web_research"],
+    requiredTools: [],
+    requiredPermissions: [],
+    blockingConfig: [],
+    missingInformation: [],
+    contextUsed: {
+      currentMissionId: contextMemory.currentMission?.id || "",
+      artifactIds: [],
+      dataSourceIds: [],
+      recipients: [],
+      assumptions: [],
+    },
+    inputs: [{
+      name: isChinese ? "老板问题" : "Founder question",
+      source: "founder_input",
+      required: true,
+      status: "ready",
+    }],
+    tasks: [],
+    deliverables: [{
+      id: "fresh_external_answer",
+      type: "owner_reply",
+      title: isChinese ? "最新公开信息" : "Current public information",
+      ownerVisibleResult: isChinese ? "基于最新公开来源的简洁回答" : "A concise answer grounded in current public sources",
+      channel: "workspace",
+      recipient: "",
+      artifactId: "",
+      sourceType: "web",
+      outputLimit: sourceLimit,
+      researchSpec: {
+        query: prompt,
+        sourceType: "web",
+        requiredFields: ["title", "url", "snippet"],
+        sortBy: "",
+        sortOrder: "desc",
+        timeRange: "current",
+        updatedAfter: "",
+        limit: sourceLimit,
+      },
+      status: "planned",
+    }],
+    founderIntent: intent,
+    provider: "deepseek-intent",
+  }, prompt, { ...contextMemory, founderIntent: intent });
+  const verification = verifyMissionPlan(plan, {
+    ...contextMemory,
+    founderCommand: prompt,
+    founderIntent: intent,
+  }, data);
+  plan.founderIntent = intent;
+  plan.verification = verification;
+  if (!["ready", "passed"].includes(verification.status || "")) {
+    plan.ceoReply = missionPlanBlockedOwnerReply(plan, verification, preparingReply);
+  }
+  return plan;
 }
 
 function compactCeoContextForModel(contextMemory = {}) {
@@ -20427,9 +20919,11 @@ async function planCeoMission(prompt, context = {}, mode = "new", data = {}) {
   const contextMemory = buildCeoContextMemory(prompt, normalizedCurrentMission, data, mode, context);
   const founderIntent = await interpretFounderIntent(prompt, contextMemory, data);
   const plannedContextMemory = { ...contextMemory, founderIntent };
-  const missionPlan = ["answer", "clarify"].includes(founderIntent.outcomeMode)
-    ? buildFounderIntentDirectReplyPlan(prompt, founderIntent, plannedContextMemory)
-    : await generateMissionPlan(prompt, plannedContextMemory, data);
+  const missionPlan = founderIntentRequiresFreshExternalData(founderIntent, prompt)
+    ? buildFreshExternalAnswerPlan(prompt, founderIntent, plannedContextMemory, data)
+    : ["answer", "clarify"].includes(founderIntent.outcomeMode)
+      ? buildFounderIntentDirectReplyPlan(prompt, founderIntent, plannedContextMemory)
+      : await generateMissionPlan(prompt, plannedContextMemory, data);
   const dispatch = missionPlanToCeoDispatch(missionPlan, plannedContextMemory);
   dispatch.blueprint = buildCeoBlueprintFromMissionPlan(prompt, missionPlan, dispatch, plannedContextMemory);
   return {
@@ -27183,6 +27677,84 @@ function assertLocalOperatorLoginRequest(req = {}) {
   throw error;
 }
 
+function localPresentationLoginEnabled(env = process.env) {
+  return normalizeBoolean(env.LAMBOO_LOCAL_PRESENTATION)
+    && String(env.NODE_ENV || "").trim().toLowerCase() !== "production";
+}
+
+function localPresentationLoginConfig(env = process.env) {
+  return {
+    enabled: localPresentationLoginEnabled(env),
+    token: String(env.LAMBOO_LOCAL_PRESENTATION_TOKEN || "").trim(),
+    accountId: String(
+      env.LAMBOO_LOCAL_PRESENTATION_ACCOUNT_ID
+        || env.LAMBOO_AGENTTEAMS_MCP_ACCOUNT_ID
+        || "",
+    ).trim(),
+    email: String(env.LAMBOO_LOCAL_PRESENTATION_EMAIL || "agentteams-demo@local.runtime").trim(),
+    displayName: String(env.LAMBOO_LOCAL_PRESENTATION_DISPLAY_NAME || "lamboo 本地协作工作台").trim(),
+    workspaceName: String(env.LAMBOO_LOCAL_PRESENTATION_WORKSPACE_NAME || "lamboo 本地协作工作台").trim(),
+  };
+}
+
+function createLocalPresentationSession(rootData = {}, req = {}, input = {}, options = {}) {
+  const env = options.env || process.env;
+  const config = localPresentationLoginConfig(env);
+  if (!config.enabled) {
+    const error = new Error("Local presentation login is not enabled.");
+    error.statusCode = 404;
+    error.code = "LOCAL_PRESENTATION_DISABLED";
+    throw error;
+  }
+  if (!requestOriginatesFromLoopback(req)) {
+    const error = new Error("Local presentation login is only available from this computer.");
+    error.statusCode = 403;
+    error.code = "LOCAL_PRESENTATION_LOOPBACK_REQUIRED";
+    throw error;
+  }
+  if (!config.token || !constantTimeSecretEqual(config.token, input.token)) {
+    const error = new Error("Local presentation login token is invalid.");
+    error.statusCode = 403;
+    error.code = "LOCAL_PRESENTATION_TOKEN_INVALID";
+    throw error;
+  }
+  if (!config.accountId) {
+    const error = new Error("Local presentation account is not configured.");
+    error.statusCode = 503;
+    error.code = "LOCAL_PRESENTATION_ACCOUNT_REQUIRED";
+    throw error;
+  }
+
+  const sessionToken = crypto.randomBytes(32).toString("hex");
+  const secret = env.APP_AUTH_SECRET || env.DEEPSEEK_API_KEY || env.GEMINI_API_KEY || "lamboo-local-auth-secret";
+  const sessionHash = crypto.createHmac("sha256", secret).update(sessionToken).digest("hex");
+  const existingEmailUser = findEmailLoginUser(rootData, config.email);
+  const accountControl = loginAccount(rootData, {
+    accountId: config.accountId,
+    email: config.email,
+    displayName: config.displayName,
+    workspaceName: config.workspaceName,
+    loginMethod: "local_presentation",
+    sessionHash,
+    plan: "enterprise",
+    subscriptionStatus: "active",
+  }, { env });
+  const registration = upsertEmailLoginUser(rootData, config.email, existingEmailUser);
+  const workspaceResult = ensureAccountWorkspaceData(
+    rootData,
+    config.accountId,
+    accountControl,
+    registration.user,
+  );
+  saveData(rootData);
+  return {
+    sessionToken,
+    accountId: config.accountId,
+    accountControl,
+    workspace: workspaceResult.data || rootData,
+  };
+}
+
 function recordStep(data, runId, stepName, input, output, startedAt, modelCost = 0) {
   const endedAt = Date.now();
   const step = {
@@ -33804,26 +34376,67 @@ function agentTeamsMissionSkillAccess(data = {}, args = {}) {
     ...normalizeList(task.requiredCapabilities || task.required_capabilities),
     ...normalizeList(task.requiredTools || task.required_tools),
   ].map(normalizedCapabilityToken).filter(Boolean));
-  const allowedSkills = skillIdsFromMissionPlan(plan).map((skillId) => getSkillCapabilityById(data, skillId)).filter(Boolean).filter((capability) => {
+  const outputTokens = new Set([
+    task.outputContract?.type,
+    task.output_contract?.type,
+    ...(task.outputContract?.formats || task.output_contract?.formats || []),
+  ].map(normalizedCapabilityToken).filter(Boolean));
+  const planSkillIds = new Set(skillIdsFromMissionPlan(plan));
+  const rankedSkills = buildSkillCapabilityRegistry(data).map((capability, catalogIndex) => {
     const skillTokens = new Set([
       capability.id,
       capability.name,
       ...(capability.capabilities || []),
       ...(capability.deliverableTypes || []),
     ].map(normalizedCapabilityToken).filter(Boolean));
-    return [...skillTokens].some((token) => declaredTokens.has(token));
-  });
+    const capabilityMatches = [...declaredTokens].filter((token) => skillTokens.has(token));
+    const outputMatches = [...outputTokens].filter((token) => skillTokens.has(token));
+    const explicitlyDeclared = planSkillIds.has(capability.id);
+    return {
+      capability,
+      catalogIndex,
+      capabilityMatches,
+      outputMatches,
+      explicitlyDeclared,
+      score: (capabilityMatches.length * 10) + (outputMatches.length * 3) + (explicitlyDeclared ? 1 : 0),
+    };
+  }).filter((entry) => entry.capabilityMatches.length > 0);
+  const maxScore = Math.max(0, ...rankedSkills.map((entry) => entry.score));
+  const allowedSkills = rankedSkills
+    .filter((entry) => entry.score === maxScore)
+    .sort((left, right) => left.catalogIndex - right.catalogIndex)
+    .map((entry) => entry.capability);
   return { mission, plan, task, assignment, projectedTask, allowedSkills };
 }
 
 async function listAgentTeamsMissionSkills(data = {}, args = {}) {
   const access = agentTeamsMissionSkillAccess(data, args);
+  const resolvedContext = resolveAgentTeamsSkillInputReferences(data, access, {});
   return {
     status: "ready",
     code: "LAMBOO_MISSION_SKILLS_LISTED",
     missionId: access.mission.id,
     workPackageId: access.task.id,
     lambooAgentId: access.assignment.agentInstanceId,
+    inputRefs: resolvedContext.inputRefs || [],
+    resolvedInputRefs: (resolvedContext.resolvedInputRefs || []).map((item) => ({
+      ref: String(item?.ref || ""),
+      type: String(item?.type || ""),
+      ...(item?.type === "mission_request" ? { content: String(item.content || "") } : {}),
+      ...(item?.type === "work_package_tool_run" ? {
+        workPackageId: String(item.workPackageId || ""),
+        toolRunId: String(item.toolRunId || ""),
+        result: String(item.result || ""),
+      } : {}),
+      ...(item?.type === "work_package_pending" ? {
+        workPackageId: String(item.workPackageId || ""),
+      } : {}),
+      ...(item?.type === "document_source" ? {
+        documentSourceId: String(item.documentSourceId || ""),
+        attachmentId: String(item.attachmentId || ""),
+      } : {}),
+    })),
+    outputContract: access.task.outputContract || access.task.output_contract || {},
     acceptanceCriteria: normalizeList(access.task.acceptanceCriteria || access.task.acceptance_criteria),
     skills: access.allowedSkills.map((capability) => ({
       id: capability.id,
@@ -33991,6 +34604,13 @@ async function executeAgentTeamsMissionSkill(data = {}, args = {}) {
     missionTitle: access.mission.title,
     workPackageId: access.task.id,
     lambooAgentId: access.assignment.agentInstanceId,
+    taskGoal: String(access.task.goal || ""),
+    outputContract: access.task.outputContract || access.task.output_contract || {},
+    acceptanceCriteria: normalizeList(
+      resolvedInput.acceptanceCriteria
+      || access.task.acceptanceCriteria
+      || access.task.acceptance_criteria,
+    ),
     upstreamEvidenceFingerprint: upstreamEvidenceFingerprint || undefined,
     idempotencyKey: callerIdempotencyKey
       ? `${callerIdempotencyKey}${upstreamEvidenceFingerprint ? `:upstream:${upstreamEvidenceFingerprint.slice(0, 24)}` : ""}`
@@ -34007,6 +34627,12 @@ async function executeAgentTeamsMissionSkill(data = {}, args = {}) {
   const toolRun = executed.toolRun || {};
   recordAgentTeamsToolRunOnMission(access.mission, toolRun, access.task.id, toolRun.id ? [`toolrun://${toolRun.id}`] : []);
   if (toolRun.status === "completed" && capability.id === "artifact_verification") {
+    const reportArtifact = materializeAgentTeamsQaReport(access.mission, access.task, toolRun.output || {});
+    toolRun.output = {
+      ...(toolRun.output || {}),
+      manifestPath: reportArtifact.manifestPath,
+      files: (reportArtifact.generatedFiles || []).map(({ content: _content, ...file }) => file),
+    };
     const qaArtifact = {
       id: id("qa_agentteams"),
       missionId: access.mission.id,
@@ -34024,23 +34650,28 @@ async function executeAgentTeamsMissionSkill(data = {}, args = {}) {
       generatedAt: now(),
     };
     access.mission.qaArtifact = qaArtifact;
-    const hasMaterializedArtifact = (access.mission.workPackageArtifacts || [])
-      .some((entry) => entry?.artifact?.materialized === true || (entry?.artifact?.generatedFiles || []).length > 0);
-    if (hasMaterializedArtifact) {
-      const acceptanceReport = attachMissionAcceptanceReport(access.mission, data, qaArtifact);
-      toolRun.output.acceptanceReport = acceptanceReport;
-      if (!acceptanceReport.passed) {
-        toolRun.status = "blocked";
-        toolRun.error = "Final deliverable acceptance failed after concrete evidence verification.";
-        toolRun.output = {
-          ...toolRun.output,
-          result: "artifact_verification_failed",
-          status: "rejected",
-        };
-        if (toolRun.invocation) toolRun.invocation.outputSchemaValidated = false;
+    const acceptanceReport = attachMissionAcceptanceReport(access.mission, data, qaArtifact);
+    toolRun.output.acceptanceReport = acceptanceReport;
+    if (!acceptanceReport.passed) {
+      toolRun.status = "blocked";
+      toolRun.error = "Final deliverable acceptance failed after concrete evidence verification.";
+      toolRun.output = {
+        ...toolRun.output,
+        result: "artifact_verification_failed",
+        status: "rejected",
+      };
+      if (toolRun.invocation) toolRun.invocation.outputSchemaValidated = false;
+    } else {
+      const qaWorkProduct = (access.mission.workPackageArtifacts || [])
+        .find((entry) => entry.workPackageId === access.task.id);
+      if (qaWorkProduct) {
+        qaWorkProduct.accepted = true;
+        qaWorkProduct.status = "accepted";
+        qaWorkProduct.updatedAt = now();
       }
     }
   }
+  recordAgentTeamsToolRunOnMission(access.mission, toolRun, access.task.id, toolRun.id ? [`toolrun://${toolRun.id}`] : []);
   const completed = toolRun.status === "completed";
   return {
     status: completed ? "completed" : toolRun.status || "blocked",
@@ -34190,6 +34821,24 @@ async function handleApi(req, res, url) {
         role: WORKFLOW_RUNTIME_INSTANCE_ROLE,
         code: "RUNTIME_NOT_READY",
       }, { "X-Lamboo-Instance": WORKFLOW_EXECUTOR_INSTANCE_ID });
+    }
+  }
+
+  if (method === "POST" && pathname === "/api/auth/local-presentation") {
+    try {
+      const body = await parseJson(req);
+      const session = createLocalPresentationSession(rootData, req, body || {}, { env: process.env });
+      return sendJson(res, 200, {
+        authenticated: true,
+        accountId: session.accountId,
+        state: buildClientState(session.workspace),
+      }, {
+        "Set-Cookie": authCookieHeader(session.sessionToken, req),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 403, error.message || "Local presentation login failed", {
+        code: error.code || "LOCAL_PRESENTATION_LOGIN_FAILED",
+      });
     }
   }
 
@@ -37952,6 +38601,9 @@ module.exports = {
   applyFounderIntentDataSourceContract,
   interpretFounderIntent,
   buildFounderIntentDirectReplyPlan,
+  founderIntentRequiresFreshExternalData,
+  buildFreshExternalAnswerPlan,
+  finalizeFreshExternalAnswer,
   normalizeMissionPlan,
   normalizeMissionPlanCritique,
   reconcileMissionPlanDeterministicContracts,

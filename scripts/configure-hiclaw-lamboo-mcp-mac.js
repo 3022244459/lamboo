@@ -9,12 +9,15 @@ const { projectRoot } = require("./agentteams-runtime-env");
 
 const runtimeDir = path.join(projectRoot, "data", "runtime");
 const backendTokenFile = path.join(runtimeDir, "agentteams-mcp-backend.token");
+const localPresentationTokenFile = path.join(runtimeDir, "local-presentation.token");
 const consumerFile = path.join(runtimeDir, "hiclaw-mcp-extra-consumers.json");
 const runtimeEnvFile = path.join(runtimeDir, "agentteams.env");
+const localCollaborationStateDir = path.join(runtimeDir, "local-collaboration");
 const proxyScript = path.join(projectRoot, "scripts", "hiclaw-controller-proxy.py");
 const provisionScript = path.join(projectRoot, "scripts", "hiclaw-mcp-provision.py");
 const runtimeRef = "v1.1.2@a99457830fafb99c991bdb666aa8a1eef2f83b12";
 const backendUrl = String(process.env.LAMBOO_MCP_BACKEND_URL || "http://host.docker.internal:4179/api/mcp/agentteams").trim();
+const accountId = String(process.env.LAMBOO_AGENTTEAMS_MCP_ACCOUNT_ID || "acct_lamboo_agentteams").trim();
 
 function runDocker(args, options = {}) {
   const result = spawnSync("docker", args, {
@@ -81,6 +84,11 @@ function main() {
   } else {
     fs.chmodSync(backendTokenFile, 0o600);
   }
+  if (!fs.existsSync(localPresentationTokenFile) || process.argv.includes("--rotate-presentation-token")) {
+    writePrivate(localPresentationTokenFile, `${crypto.randomBytes(32).toString("hex")}\n`);
+  } else {
+    fs.chmodSync(localPresentationTokenFile, 0o600);
+  }
 
   const consoleProbe = runDocker(
     ["exec", "hiclaw-manager", "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:8001/"],
@@ -128,15 +136,24 @@ function main() {
   ], "manager Matrix access token");
   const backendToken = fs.readFileSync(backendTokenFile, "utf8").trim();
   if (!backendToken) throw Object.assign(new Error("MCP backend token file is empty"), { code: "MCP_BACKEND_TOKEN_EMPTY" });
+  const localPresentationToken = fs.readFileSync(localPresentationTokenFile, "utf8").trim();
+  if (!localPresentationToken) throw Object.assign(new Error("Local presentation token file is empty"), { code: "LOCAL_PRESENTATION_TOKEN_EMPTY" });
 
   writePrivate(runtimeEnvFile, [
     "# Generated locally by configure-hiclaw-lamboo-mcp-mac.js. Never commit.",
     envLine("HOST", "127.0.0.1"),
     envLine("PORT", process.env.PORT || "4179"),
+    envLine("NODE_ENV", "development"),
+    envLine("DESKTOP_RUNTIME", "1"),
+    envLine("CLOUD_CONTROL_PLANE_URL", ""),
+    envLine("LAMBOO_RUNTIME_STATE_DIR", localCollaborationStateDir),
+    envLine("LAMBOO_LOCAL_PRESENTATION", "1"),
+    envLine("LAMBOO_LOCAL_PRESENTATION_TOKEN", localPresentationToken),
+    envLine("LAMBOO_LOCAL_PRESENTATION_ACCOUNT_ID", accountId),
     envLine("LAMBOO_WORK_PACKAGE_EXECUTION_ENGINE", "agentteams"),
     envLine("HICLAW_CONTROLLER_URL", "http://127.0.0.1:18090"),
     envLine("HICLAW_AUTH_TOKEN", controllerToken),
-    envLine("HICLAW_MATRIX_URL", "http://matrix-local.hiclaw.io:18080"),
+    envLine("HICLAW_MATRIX_URL", "http://127.0.0.1:18080"),
     envLine("HICLAW_MATRIX_ACCESS_TOKEN", matrixToken),
     envLine("HICLAW_RUNTIME_REF", runtimeRef),
     envLine("HICLAW_DEFAULT_MODEL", process.env.HICLAW_DEFAULT_MODEL || "deepseek-v4-pro"),
@@ -145,7 +162,7 @@ function main() {
     envLine("LAMBOO_AGENTTEAMS_MCP_TOKEN", backendToken),
     envLine("LAMBOO_AGENTTEAMS_MCP_REQUIRE_GATEWAY_CONSUMER", "1"),
     envLine("LAMBOO_AGENTTEAMS_MCP_TRUST_HICLAW_TOKENS", "0"),
-    envLine("LAMBOO_AGENTTEAMS_MCP_ACCOUNT_ID", "acct_lamboo_agentteams"),
+    envLine("LAMBOO_AGENTTEAMS_MCP_ACCOUNT_ID", accountId),
     envLine("LAMBOO_AGENTTEAMS_MCP_PATH_DIAGNOSTICS", "0"),
     "",
   ].join("\n"));
@@ -160,6 +177,8 @@ function main() {
     dynamicWorkerAuthorization: "watching",
     runtimeEnvFile: path.relative(projectRoot, runtimeEnvFile).replace(/\\/g, "/"),
     runtimeEnvMode: "0600",
+    localStateDir: path.relative(projectRoot, localCollaborationStateDir).replace(/\\/g, "/"),
+    localPresentationAccountId: accountId,
     secretMaterialIncluded: false,
   }, null, 2));
 }

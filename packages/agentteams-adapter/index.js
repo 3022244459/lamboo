@@ -31,6 +31,15 @@ function unique(values = []) {
     .filter(Boolean))];
 }
 
+function canonicalMissionContextRef(value = "", missionId = "") {
+  const ref = String(value || "").trim();
+  if (!ref) return "";
+  if (/^founder_input(?:\(available\))?$/i.test(ref)) {
+    return missionId ? `request://${missionId}` : "request://founder-input";
+  }
+  return ref;
+}
+
 function objectValue(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
@@ -128,6 +137,9 @@ function buildAgentTeamsExecutionBundle(missionPlan = {}, options = {}) {
   const graph = staffedPlan.workPackageGraph;
   const missionId = String(options.missionId || staffedPlan.id || missionPlan.id || "").trim();
   const traceId = String(options.traceId || `trace_${missionId || "unassigned"}`).trim();
+  const sharedContextRefs = unique(options.contextRefs)
+    .map((value) => canonicalMissionContextRef(value, missionId))
+    .filter(Boolean);
   const sourceTasks = Array.isArray(missionPlan.tasks) ? missionPlan.tasks : [];
   const sourceById = new Map(sourceTasks.map((task, index) => [String(task.id || `work_package_${index + 1}`), task]));
   const assignmentByPackage = new Map((staffedPlan.staffing?.assignments || [])
@@ -158,6 +170,13 @@ function buildAgentTeamsExecutionBundle(missionPlan = {}, options = {}) {
       ));
     }
     const approval = normalizeApprovalPolicy(sourceTask, workPackage);
+    const declaredInputRefs = unique(workPackage.inputs)
+      .map((value) => canonicalMissionContextRef(value, missionId))
+      .filter(Boolean);
+    const inputRefs = unique([
+      ...declaredInputRefs,
+      ...(!declaredInputRefs.length && !workPackage.dependsOn.length ? sharedContextRefs : []),
+    ]);
     return {
       id: workPackage.id,
       missionId,
@@ -174,7 +193,7 @@ function buildAgentTeamsExecutionBundle(missionPlan = {}, options = {}) {
           ? "approval_blocked"
           : "ready",
       requiredCapabilities: clone(workPackage.requiredCapabilities),
-      inputRefs: clone(workPackage.inputs),
+      inputRefs,
       outputContract: clone(workPackage.outputContract),
       acceptanceContract: clone(workPackage.acceptanceContract),
       accessPolicy: clone(workPackage.accessPolicy),
@@ -252,7 +271,7 @@ function buildAgentTeamsExecutionBundle(missionPlan = {}, options = {}) {
       sharedContext: {
         namespace: `mission/${missionId || "unassigned"}`,
         policy: "references_only",
-        refs: unique(options.contextRefs),
+        refs: sharedContextRefs,
         writeAuditRequired: true,
       },
     },

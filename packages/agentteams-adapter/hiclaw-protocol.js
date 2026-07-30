@@ -66,6 +66,8 @@ function workerRules(agent = {}, assignedTasks = [], bundle = {}) {
     "- Never execute a task whose approval state is pending or whose dependencies are incomplete.",
     `- For every declared tool-backed capability, first read the built-in mcporter skill, then discover \`lamboo-skill-runtime\` from the Team CRD file with \`mcporter --config ${HICLAW_MCPORTER_CONFIG_PATH} list lamboo-skill-runtime --schema\`, and call \`lamboo_list_mission_skills\` with the exact mission/work-package/Agent scope below.`,
     "- Execute an allowed capability through `lamboo_execute_mission_skill`; pass the declared inputRefs in the Skill input and preserve the returned toolRunId/evidenceRefs. Do not search the container filesystem for Lamboo attachment or document-source IDs.",
+    "- The Skill listing returns only this work package's authorized inputRefs and resolved context. Use that scoped context; do not search shared storage for missing founder or customer facts.",
+    "- If requiredCapabilities is non-empty but the returned Skill list is empty, this is a blocker. Do not interpret an empty list as permission to finish locally.",
     "- Copy the exact toolRunId returned by Lamboo. Never invent, rewrite, summarize, or substitute a ToolRun id. A document runtime preflight result is not document evidence; document work must return a parsed document result with traceable citations.",
     "- If the MCP server, declared Skill, input reference, or permission is unavailable, report the exact blocker instead of substituting local or fabricated evidence.",
     "- Never report completion without concrete artifact, tool-run, or external-action evidence.",
