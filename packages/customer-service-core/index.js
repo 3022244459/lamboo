@@ -13,6 +13,8 @@ const CUSTOMER_SERVICE_PRODUCTION_TABLES = [
   "orders",
   "logistics",
   "tickets",
+  "highRiskApprovals",
+  "highRiskApprovalDecisions",
   "agentUsers",
   "conversationAssignments",
   "qualityReviews",
@@ -69,6 +71,14 @@ const TABLE_CONFIG = {
   },
   tickets: {
     columns: ["id", "store_id", "conversation_id", "status", "priority", "created_at", "updated_at", "data"],
+    conflict: ["id"],
+  },
+  highRiskApprovals: {
+    columns: ["id", "ticket_id", "conversation_id", "status", "risk_level", "requested_at", "decided_at", "data"],
+    conflict: ["id"],
+  },
+  highRiskApprovalDecisions: {
+    columns: ["id", "approval_id", "decision", "decided_by", "decided_at", "data"],
     conflict: ["id"],
   },
   agentUsers: {
@@ -296,6 +306,24 @@ function customerServiceSchemaStatements(tables = customerServiceTableNames()) {
       updated_at TIMESTAMPTZ NOT NULL,
       data JSONB NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS ${tables.highRiskApprovals} (
+      id TEXT PRIMARY KEY,
+      ticket_id TEXT NOT NULL,
+      conversation_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      risk_level TEXT NOT NULL,
+      requested_at TIMESTAMPTZ NOT NULL,
+      decided_at TIMESTAMPTZ,
+      data JSONB NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS ${tables.highRiskApprovalDecisions} (
+      id TEXT PRIMARY KEY,
+      approval_id TEXT NOT NULL,
+      decision TEXT NOT NULL,
+      decided_by TEXT NOT NULL,
+      decided_at TIMESTAMPTZ NOT NULL,
+      data JSONB NOT NULL
+    )`,
     `CREATE TABLE IF NOT EXISTS ${tables.agentUsers} (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -359,6 +387,8 @@ function customerServiceSchemaStatements(tables = customerServiceTableNames()) {
     `CREATE INDEX IF NOT EXISTS ${tables.conversations}_store_status_idx ON ${tables.conversations} (store_id, status)`,
     `CREATE INDEX IF NOT EXISTS ${tables.messages}_conversation_created_idx ON ${tables.messages} (conversation_id, created_at)`,
     `CREATE INDEX IF NOT EXISTS ${tables.tickets}_store_status_idx ON ${tables.tickets} (store_id, status)`,
+    `CREATE INDEX IF NOT EXISTS ${tables.highRiskApprovals}_ticket_status_idx ON ${tables.highRiskApprovals} (ticket_id, status)`,
+    `CREATE INDEX IF NOT EXISTS ${tables.highRiskApprovalDecisions}_approval_idx ON ${tables.highRiskApprovalDecisions} (approval_id, decided_at)`,
     `CREATE INDEX IF NOT EXISTS ${tables.webhookEvents}_external_idx ON ${tables.webhookEvents} (platform, external_event_id)`,
   ].map((statement) => statement.replace(/\s+/g, " ").trim());
 }
@@ -527,6 +557,26 @@ function buildCustomerServiceRelationalSnapshot(data) {
     data: redactSecretsDeep(ticket),
   }));
 
+  const highRiskApprovals = mapRows(customerService.highRiskApprovals, (approval) => ({
+    id: text(approval.id),
+    ticket_id: text(approval.ticketId || ""),
+    conversation_id: text(approval.conversationId || ""),
+    status: text(approval.status || "pending"),
+    risk_level: text(approval.riskLevel || "high"),
+    requested_at: iso(approval.requestedAt || approval.createdAt || ts),
+    decided_at: nullableIso(approval.decidedAt),
+    data: redactSecretsDeep(approval),
+  }));
+
+  const highRiskApprovalDecisions = mapRows(customerService.highRiskApprovalDecisions, (decision) => ({
+    id: text(decision.id),
+    approval_id: text(decision.approvalId || ""),
+    decision: text(decision.decision || decision.status || ""),
+    decided_by: text(decision.decidedBy || "workspace_owner"),
+    decided_at: iso(decision.decidedAt || decision.createdAt || ts),
+    data: redactSecretsDeep(decision),
+  }));
+
   const agentUsers = mapRows(customerService.agentUsers, (user) => ({
     id: text(user.id || stableId("agent", [user.email || user.name])),
     name: text(user.name || user.email || "客服"),
@@ -607,6 +657,8 @@ function buildCustomerServiceRelationalSnapshot(data) {
     orders,
     logistics,
     tickets,
+    highRiskApprovals,
+    highRiskApprovalDecisions,
     agentUsers,
     conversationAssignments,
     qualityReviews,

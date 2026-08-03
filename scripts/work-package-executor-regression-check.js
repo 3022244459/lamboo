@@ -12,6 +12,9 @@ const {
 const {
   createWorkflowExecutionMemoryJournal,
 } = require("../packages/workflow-postgres");
+const {
+  createExecutionGovernor,
+} = require("../packages/execution-governor");
 
 function task(id, stageKey, dependsOn = [], options = {}) {
   return {
@@ -91,6 +94,46 @@ async function runEmployeeMutexCheck() {
     acceptPackage: async () => ({ passed: true }),
   });
   assert.strictEqual(peak, 1, "one employee must not execute two packages concurrently");
+}
+
+async function runCrossMissionGovernorCheck() {
+  const governor = createExecutionGovernor({ globalLimit: 2, defaultAccountLimit: 1 });
+  const activeByAccount = new Map();
+  let active = 0;
+  let globalPeak = 0;
+  let accountPeak = 0;
+  const executeMission = (accountId, missionId) => executeWorkPackageGraph({
+    graph: buildWorkPackageGraph({ tasks: [task(`${missionId}_task`, "code")] }),
+    maxConcurrency: 2,
+    acquireExecutionSlot: ({ node }) => governor.acquire({
+      accountId,
+      missionId,
+      workPackageId: node.id,
+      timeoutMs: 1000,
+    }),
+    executePackage: async ({ node }) => {
+      active += 1;
+      const accountActive = (activeByAccount.get(accountId) || 0) + 1;
+      activeByAccount.set(accountId, accountActive);
+      globalPeak = Math.max(globalPeak, active);
+      accountPeak = Math.max(accountPeak, accountActive);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      active -= 1;
+      activeByAccount.set(accountId, accountActive - 1);
+      return { id: `artifact_${node.id}` };
+    },
+    acceptPackage: async () => ({ passed: true }),
+  });
+  const results = await Promise.all([
+    executeMission("account_a", "mission_a1"),
+    executeMission("account_a", "mission_a2"),
+    executeMission("account_b", "mission_b1"),
+  ]);
+  assert(results.every((result) => result.passed));
+  assert.strictEqual(globalPeak, 2, "global execution governor should cap work across Missions");
+  assert.strictEqual(accountPeak, 1, "one account should not monopolize concurrent execution slots");
+  assert.strictEqual(governor.snapshot().activeCount, 0, "all execution slots must be released");
+  assert(results.flatMap((result) => result.runs).every((run) => run.executionSlot?.acquiredAt));
 }
 
 async function runBoundedReworkCheck() {
@@ -503,6 +546,7 @@ async function runCrashRecoveryCheck() {
 async function main() {
   await runConcurrencyCheck();
   await runEmployeeMutexCheck();
+  await runCrossMissionGovernorCheck();
   await runBoundedReworkCheck();
   await runCrossPackageReworkCheck();
   await runBlockedDependencyCheck();

@@ -57,11 +57,44 @@ try {
   assert.deepEqual(state.knowledgeDocuments, []);
   assert.deepEqual(state.customerService.stores, []);
   assert.deepEqual(state.customerService.knowledgeArticles, []);
+
+  const knowledgeFixture = {
+    knowledgeDocuments: [
+      {
+        id: "kb_refund_policy",
+        title: "退款与售后政策",
+        type: "FAQ",
+        tags: ["退款", "售后"],
+        question: "开课后还能退款吗？",
+        answer: "请提交订单号，由人工按照合同和实际履约情况审核。",
+        content: "问题：开课后还能退款吗？\n答案：请提交订单号，由人工按照合同和实际履约情况审核。",
+        status: "active",
+      },
+      {
+        id: "kb_invoice_policy",
+        title: "企业发票与合同",
+        type: "FAQ",
+        tags: ["发票", "合同"],
+        content: "企业客户可以申请合同与合规发票。",
+        status: "active",
+      },
+    ],
+  };
+  const refundIntent = runtime.classifyIntent("课程开始后我想申请退款，该怎么办？");
+  assert.equal(refundIntent.intent, "refund", "Chinese refund requests must be classified correctly");
+  const refundResults = runtime.searchKnowledge(knowledgeFixture, "课程开始后如何退款？", refundIntent, 3);
+  assert.equal(refundResults[0]?.id, "kb_refund_policy", "Chinese knowledge search must rank the matching policy first");
+  assert.equal(
+    runtime.userVisibleValueHasMojibake(refundResults),
+    false,
+    "knowledge search results must remain free of mojibake",
+  );
   console.log(JSON.stringify({
     ok: true,
     checks: {
       freshWorkspaceIsBlank: true,
       knowledgeHasNoMojibake: true,
+      chineseKnowledgeSearchWorks: true,
       customerServiceHasNoMojibake: true,
       evaluationCasesHaveNoMojibake: true,
     },

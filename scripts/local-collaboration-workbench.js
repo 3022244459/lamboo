@@ -201,11 +201,67 @@ function filteredAdminControl(root = {}) {
   };
 }
 
+function currentUtcBillingCycle(now = new Date()) {
+  const cycleStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const cycleEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - 1);
+  return {
+    cycleStart: cycleStart.toISOString(),
+    cycleEnd: cycleEnd.toISOString(),
+  };
+}
+
+function renewLocalPresentationSubscription(root = {}, now = new Date()) {
+  const cycle = currentUtcBillingCycle(now);
+  let renewed = false;
+  const renewAccountControl = (accountControl = {}) => {
+    if (String(accountControl.account?.accountId || "").trim() !== accountId) return;
+    const expiresAt = Date.parse(String(accountControl.subscription?.cycleEnd || ""));
+    if (Number.isFinite(expiresAt) && expiresAt >= now.getTime()) return;
+    accountControl.subscription = {
+      ...(accountControl.subscription || {}),
+      status: "active",
+      cycleStart: cycle.cycleStart,
+      cycleEnd: cycle.cycleEnd,
+    };
+    accountControl.usage = {
+      ...(accountControl.usage || {}),
+      monthlyTokensUsed: 0,
+    };
+    renewed = true;
+  };
+
+  renewAccountControl(root.accountControl);
+  renewAccountControl(root.accountWorkspaces?.[accountId]?.accountControl);
+
+  for (const user of root.adminControl?.users || []) {
+    if (String(user.accountId || "").trim() !== accountId) continue;
+    user.subscriptionStatus = "active";
+    user.usedTokens = 0;
+    renewAccountControl(user.data?.accountControl);
+  }
+  for (const subscription of root.adminControl?.subscriptions || []) {
+    if (String(subscription.accountId || "").trim() !== accountId) continue;
+    const expiresAt = Date.parse(String(subscription.cycleEnd || ""));
+    if (!Number.isFinite(expiresAt) || expiresAt < now.getTime()) {
+      subscription.status = "active";
+      subscription.cycleStart = cycle.cycleStart;
+      subscription.cycleEnd = cycle.cycleEnd;
+      renewed = true;
+    }
+    renewAccountControl(subscription.data?.accountControl);
+  }
+
+  return { renewed, ...cycle };
+}
+
 function prepareIsolatedState(options = {}) {
   ensurePrivateDirectory(isolatedStateDir);
   if (fs.existsSync(isolatedStateFile) && !options.refresh) {
     fs.chmodSync(isolatedStateFile, 0o600);
-    return { created: false, importedHistory: false };
+    const isolated = JSON.parse(fs.readFileSync(isolatedStateFile, "utf8").replace(/^\uFEFF/, "") || "{}");
+    const subscriptionRenewal = renewLocalPresentationSubscription(isolated);
+    if (subscriptionRenewal.renewed) writeJsonAtomic(isolatedStateFile, isolated);
+    return { created: false, importedHistory: false, subscriptionRenewal };
   }
   let source = {};
   if (fs.existsSync(sourceStateFile)) {
@@ -238,8 +294,9 @@ function prepareIsolatedState(options = {}) {
       tickets: [],
     },
   };
+  const subscriptionRenewal = renewLocalPresentationSubscription(isolated);
   writeJsonAtomic(isolatedStateFile, isolated);
-  return { created: true, importedHistory: Boolean(workspace) };
+  return { created: true, importedHistory: Boolean(workspace), subscriptionRenewal };
 }
 
 function dockerReady() {

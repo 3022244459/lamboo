@@ -294,12 +294,19 @@ async function main() {
       understanding: "Search sources for current visual references before generating a reusable graphic.",
       ceoReply: "I will research sources first, then generate the asset.",
       requiredCapabilities: ["image_generation", "web_research"],
+      requiredTools: ["image_generation", "web_research"],
       tasks: [
         {
           stageKey: "code",
           worker: "Code Agent",
           goal: "Research references, then generate the image through registered capabilities.",
           requiredCapabilities: ["web_research", "image_generation"],
+          accessPolicy: {
+            allowedToolIds: ["web_research", "image_generation"],
+            deniedToolIds: [],
+            requiredPermissions: [],
+            dataClassifications: [],
+          },
         },
         {
           stageKey: "qa",

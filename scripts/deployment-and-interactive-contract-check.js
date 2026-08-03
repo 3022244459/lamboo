@@ -338,6 +338,21 @@ async function runRealWecomPayloadCheck() {
       webhookUrl: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test",
     },
   });
+  data.missions.push({
+    id: "mission-wecom-check",
+    missionPlan: {
+      requiredTools: ["courier_notifications"],
+      tasks: [{
+        id: "send-wecom-message",
+        accessPolicy: {
+          allowedToolIds: ["courier_notifications"],
+          deniedToolIds: [],
+          requiredPermissions: [],
+          dataClassifications: [],
+        },
+      }],
+    },
+  });
   const originalFetch = global.fetch;
   let captured = null;
   global.fetch = async (url, options = {}) => {
@@ -351,6 +366,7 @@ async function runRealWecomPayloadCheck() {
   try {
     const result = await executeSkillCapability(data, "courier_notifications", {
       missionId: "mission-wecom-check",
+      workPackageId: "send-wecom-message",
       body: "今晚吃什么？请打开 https://example.com/vote",
       approved: true,
     }, { mode: "real" });

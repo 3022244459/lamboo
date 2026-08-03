@@ -135,6 +135,7 @@ function runFreshExternalAnswerChecks() {
     const missingResearch = {
       ...plan,
       requiredCapabilities: [],
+      requiredTools: [],
       deliverables: plan.deliverables.map((deliverable) => ({
         ...deliverable,
         sourceType: "",

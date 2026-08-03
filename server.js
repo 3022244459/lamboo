@@ -60,6 +60,7 @@ const {
 } = require("./packages/local-secret-store");
 const {
   estimateModelCostCny,
+  preflightMissionCostBudget,
   preflightTaskCost,
   recordTaskCost,
 } = require("./packages/cost-control");
@@ -123,6 +124,17 @@ const {
   evaluateWorkPackageReadiness,
   executeWorkPackageGraph,
 } = require("./packages/work-package-runtime");
+const {
+  createExecutionGovernor,
+} = require("./packages/execution-governor");
+const {
+  CLASSIFICATION_ORDER,
+  applyKnowledgeRetentionPolicy,
+  assertKnowledgeWorkspaceAccess,
+  ensureKnowledgeGovernanceCollections,
+  governKnowledgeDocument,
+  recordKnowledgeMutation,
+} = require("./packages/knowledge-governance");
 const {
   HICLAW_RUNTIME_REF,
   applyHiClawExecutionBundle,
@@ -219,6 +231,11 @@ const DEEPSEEK_THINKING = process.env.DEEPSEEK_THINKING || "disabled";
 const DEEPSEEK_HTTP_CLIENT = String(process.env.DEEPSEEK_HTTP_CLIENT || "").toLowerCase();
 const DEEPSEEK_STRUCTURED_MAX_TOKENS = Math.max(512, Number(process.env.DEEPSEEK_STRUCTURED_MAX_TOKENS || 8192));
 const MODEL_GATEWAY_ENFORCEMENT = String(process.env.MODEL_GATEWAY_ENFORCEMENT || process.env.APP_MODEL_GATEWAY_ENFORCEMENT || "advisory").toLowerCase();
+const WORK_PACKAGE_EXECUTION_GOVERNOR = createExecutionGovernor({
+  globalLimit: process.env.WORK_PACKAGE_GLOBAL_CONCURRENCY || 4,
+  defaultAccountLimit: process.env.WORK_PACKAGE_ACCOUNT_CONCURRENCY || 2,
+  maxQueueSize: process.env.WORK_PACKAGE_GLOBAL_QUEUE_SIZE || 1000,
+});
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "";
 const CODEX_CLI_COMMAND = process.env.CODEX_CLI_COMMAND || "codex";
 const CODEX_HOME = process.env.CODEX_HOME || findCodexHome();
@@ -293,6 +310,8 @@ const seedData = {
     orders: [],
     logistics: [],
     tickets: [],
+    highRiskApprovals: [],
+    highRiskApprovalDecisions: [],
   },
 };
 
@@ -312,14 +331,34 @@ function ensureDataFile() {
   }
 }
 
+function applyKnowledgeRetentionAcrossWorkspaces(data = {}, options = {}) {
+  const targets = [data];
+  if (data.accountWorkspaces && typeof data.accountWorkspaces === "object") {
+    targets.push(...Object.values(data.accountWorkspaces).filter((workspace) => workspace && typeof workspace === "object"));
+  }
+  const results = targets.map((target) => applyKnowledgeRetentionPolicy(target, options));
+  return {
+    workspaceCount: results.length,
+    lastPurgedVersionCount: results.reduce((sum, result) => sum + Number(result.lastPurgedVersionCount || 0), 0),
+    lastPurgedAuditCount: results.reduce((sum, result) => sum + Number(result.lastPurgedAuditCount || 0), 0),
+    results,
+  };
+}
+
 function loadData() {
   ensureDataFile();
   const raw = fs.readFileSync(DATA_FILE, "utf8").replace(/^\uFEFF/, "");
   const normalized = normalizeRuntimeData(resolveSecrets(JSON.parse(raw), { baseDir: DATA_DIR }));
+  const knowledgeRetention = applyKnowledgeRetentionAcrossWorkspaces(normalized);
   const legacyMigration = ensureLegacyRootOwnerAccountRecord(normalized);
   const isolationRepair = repairInheritedWorkspaceData(normalized);
   repairInheritedEmailUserUsageRecords(normalized);
-  if (legacyMigration.created || isolationRepair.changed) {
+  if (
+    legacyMigration.created
+    || isolationRepair.changed
+    || knowledgeRetention.lastPurgedVersionCount > 0
+    || knowledgeRetention.lastPurgedAuditCount > 0
+  ) {
     writeJsonAtomicSync(DATA_FILE, protectSecrets(normalized, { baseDir: DATA_DIR, scope: "runtime-data" }));
   }
   rememberCustomerServiceSecrets(normalized);
@@ -1084,6 +1123,7 @@ function normalizeDataForPersistence(nextData, previousData = null) {
     normalizeRuntimeData(resolveSecrets(nextData, { baseDir: DATA_DIR })),
     persistedData,
   ));
+  applyKnowledgeRetentionAcrossWorkspaces(normalizedData);
   rememberCustomerServiceSecrets(normalizedData);
   return normalizedData;
 }
@@ -3865,6 +3905,161 @@ function createCustomerServiceTicket(customerService, { store, conversation, mes
   return ticket;
 }
 
+function createCustomerServiceHighRiskApproval(customerService, {
+  store,
+  conversation,
+  message,
+  decision,
+  decisionRecord,
+  ticket,
+  qualityReview,
+} = {}) {
+  if (!ticket?.id || decision?.riskLevel !== "high") return null;
+  const approvals = ensureCustomerServiceList(customerService, "highRiskApprovals");
+  const existing = approvals.find((item) => item.ticketId === ticket.id && item.status === "pending");
+  if (existing) return existing;
+  const requestedAt = now();
+  const evidenceRefs = [
+    message?.id ? `customer-service://messages/${encodeURIComponent(message.id)}` : "",
+    decisionRecord?.id ? `customer-service://decisions/${encodeURIComponent(decisionRecord.id)}` : "",
+    ticket.id ? `customer-service://tickets/${encodeURIComponent(ticket.id)}` : "",
+    qualityReview?.id ? `customer-service://quality-reviews/${encodeURIComponent(qualityReview.id)}` : "",
+    conversation?.id ? `customer-service://conversations/${encodeURIComponent(conversation.id)}` : "",
+  ].filter(Boolean);
+  const approval = {
+    id: id("cs_risk_approval"),
+    scope: "high_risk_ticket_supervision",
+    storeId: store?.id || ticket.storeId || "",
+    conversationId: conversation?.id || ticket.conversationId || "",
+    customerMessageId: message?.id || "",
+    decisionId: decisionRecord?.id || "",
+    ticketId: ticket.id,
+    qualityReviewId: qualityReview?.id || "",
+    status: "pending",
+    riskLevel: "high",
+    riskReasons: Array.isArray(decision?.riskReasons) ? [...decision.riskReasons] : [],
+    requestedBy: "AIReplyEngine",
+    requestedAt,
+    updatedAt: requestedAt,
+    authorizationScope: ["human_case_review", "reviewed_customer_reply"],
+    doesNotAuthorize: ["refund", "compensation", "payment_write", "account_or_order_mutation", "case_closure_without_evidence"],
+    financialActionRequiresSeparateApproval: true,
+    safeActionsAlreadyAllowed: ["guarded_acknowledgement", "evidence_collection", "ticket_escalation"],
+    evidenceRefs,
+    actionExecuted: false,
+  };
+  approvals.unshift(approval);
+  ticket.highRiskApprovalId = approval.id;
+  ticket.highRiskApprovalStatus = approval.status;
+  ticket.externalActionStatus = "not_executed";
+  if (message) message.highRiskApprovalId = approval.id;
+  if (decisionRecord) {
+    decisionRecord.approvalRequired = true;
+    decisionRecord.highRiskApprovalId = approval.id;
+  }
+  if (qualityReview) qualityReview.highRiskApprovalId = approval.id;
+  recordCustomerServiceMessageEvent(customerService, "high_risk.approval_requested", {
+    approvalId: approval.id,
+    ticketId: ticket.id,
+    storeId: approval.storeId,
+    conversationId: approval.conversationId,
+    evidenceRefs,
+    actionExecuted: false,
+  });
+  return approval;
+}
+
+function decideCustomerServiceHighRiskApproval(data = {}, approvalId = "", input = {}) {
+  const customerService = ensureCustomerServiceState(data);
+  const approval = ensureCustomerServiceList(customerService, "highRiskApprovals")
+    .find((item) => item.id === String(approvalId || ""));
+  if (!approval) {
+    const error = new Error("High-risk customer-service approval request not found.");
+    error.code = "CUSTOMER_SERVICE_HIGH_RISK_APPROVAL_NOT_FOUND";
+    error.statusCode = 404;
+    throw error;
+  }
+  const rawDecision = String(input.decision || input.action || "").trim().toLowerCase();
+  const decision = ["approve", "approved"].includes(rawDecision)
+    ? "approved"
+    : ["reject", "rejected"].includes(rawDecision) ? "rejected" : "";
+  if (!decision) {
+    const error = new Error("Approval decision must be approve or reject.");
+    error.code = "CUSTOMER_SERVICE_HIGH_RISK_APPROVAL_DECISION_INVALID";
+    error.statusCode = 400;
+    throw error;
+  }
+  const reason = String(input.reason || input.note || "").trim();
+  if (reason.length < 2) {
+    const error = new Error("A reason is required for every high-risk approval decision.");
+    error.code = "CUSTOMER_SERVICE_HIGH_RISK_APPROVAL_REASON_REQUIRED";
+    error.statusCode = 400;
+    throw error;
+  }
+  const priorDecision = ensureCustomerServiceList(customerService, "highRiskApprovalDecisions")
+    .find((item) => item.approvalId === approval.id);
+  if (approval.status !== "pending") {
+    if (approval.status === decision && priorDecision) {
+      return { customerService, approval, decisionRecord: priorDecision, idempotent: true, actionExecuted: false };
+    }
+    const error = new Error("This high-risk approval request has already been decided.");
+    error.code = "CUSTOMER_SERVICE_HIGH_RISK_APPROVAL_ALREADY_DECIDED";
+    error.statusCode = 409;
+    throw error;
+  }
+  const decidedAt = now();
+  const decidedBy = String(data.accountControl?.account?.email || data.accountControl?.account?.accountId || "workspace_owner");
+  const decisionRecord = {
+    id: id("cs_risk_decision"),
+    approvalId: approval.id,
+    ticketId: approval.ticketId,
+    decision,
+    reason,
+    decidedBy,
+    decidedAt,
+    source: "customer_service_high_risk_approval_api",
+    authorizationScope: [...(approval.authorizationScope || [])],
+    excludedActionScopes: [...(approval.doesNotAuthorize || [])],
+    evidenceRefs: [...(approval.evidenceRefs || [])],
+    actionExecuted: false,
+  };
+  decisionRecord.evidenceHash = crypto.createHash("sha256").update(JSON.stringify({
+    approvalId: approval.id,
+    decision,
+    reason,
+    decidedBy,
+    decidedAt,
+    evidenceRefs: decisionRecord.evidenceRefs,
+  })).digest("hex");
+  ensureCustomerServiceList(customerService, "highRiskApprovalDecisions").unshift(decisionRecord);
+  customerService.highRiskApprovalDecisions = customerService.highRiskApprovalDecisions.slice(0, 1000);
+  approval.status = decision;
+  approval.decidedAt = decidedAt;
+  approval.decidedBy = decidedBy;
+  approval.decisionRecordId = decisionRecord.id;
+  approval.decisionReason = reason;
+  approval.updatedAt = decidedAt;
+  approval.actionExecuted = false;
+  const ticket = ensureCustomerServiceList(customerService, "tickets").find((item) => item.id === approval.ticketId);
+  if (ticket) {
+    ticket.highRiskApprovalStatus = decision;
+    ticket.highRiskApprovalDecisionId = decisionRecord.id;
+    ticket.humanReviewStatus = decision === "approved" ? "authorized" : "rejected";
+    ticket.externalActionStatus = "not_executed";
+    ticket.updatedAt = decidedAt;
+  }
+  recordCustomerServiceMessageEvent(customerService, "high_risk.approval_decided", {
+    approvalId: approval.id,
+    decisionRecordId: decisionRecord.id,
+    ticketId: approval.ticketId,
+    decision,
+    decidedBy,
+    evidenceHash: decisionRecord.evidenceHash,
+    actionExecuted: false,
+  });
+  return { customerService, approval, decisionRecord, idempotent: false, actionExecuted: false };
+}
+
 function createCustomerServiceDraft(customerService, { store, conversation, message, decision } = {}) {
   const draft = {
     id: id("cs_draft"),
@@ -4120,6 +4315,8 @@ function normalizeCustomerServiceState(customerService = {}) {
     logistics: Array.isArray(customerService.logistics) ? customerService.logistics : [],
     complaintCases: Array.isArray(customerService.complaintCases) ? customerService.complaintCases.slice(0, 500) : [],
     actionApprovals: Array.isArray(customerService.actionApprovals) ? customerService.actionApprovals.slice(0, 500) : [],
+    highRiskApprovals: Array.isArray(customerService.highRiskApprovals) ? customerService.highRiskApprovals.slice(0, 500) : [],
+    highRiskApprovalDecisions: Array.isArray(customerService.highRiskApprovalDecisions) ? customerService.highRiskApprovalDecisions.slice(0, 1000) : [],
     businessActionRecords: Array.isArray(customerService.businessActionRecords) ? customerService.businessActionRecords.slice(0, 500) : [],
     knowledgeCases: Array.isArray(customerService.knowledgeCases) ? customerService.knowledgeCases.slice(0, 500) : [],
     policyRules: Array.isArray(customerService.policyRules) ? customerService.policyRules : [],
@@ -5258,16 +5455,16 @@ function customerServiceKnowledgeHits(text = "", customerService = {}) {
 }
 
 function buildCustomerServiceHandoffReply(decision = {}, store = {}) {
-  const storeName = store?.name || "the store";
+  const storeName = store?.name || "本店";
   if (decision.riskLevel === "high") {
-    return "Sorry for the poor experience. I have escalated this case to human customer service for priority review. Any compensation must be confirmed against platform rules, order details, and after-sales policy.";
+    return "非常抱歉给你带来不好的体验。我已将该问题升级给人工客服优先核查，请提供订单号和相关凭证。具体处理方案需结合平台规则、订单情况和售后政策确认，我们不会在核查前承诺赔付金额。";
   }
-  return `Hello, ${storeName} has received your question. I will check it against the knowledge base and order or logistics information first, and escalate to a human agent when confirmation is needed.`;
+  return `你好，${storeName}已收到你的问题。我会先结合知识库以及订单、物流信息进行核查；需要进一步确认时，会及时转交人工客服处理。`;
 }
 
 function customerServiceReplyHasUnsafePromise(reply = "") {
   const value = String(reply || "");
-  return /(immediately|guarantee|must|will pay|directly).{0,24}(compensat|refund|pay)|compensat\w*\s*\d+|refund\s*\d+|1000\s*(yuan|rmb)?/i.test(value);
+  return /(immediately|guarantee|must|will pay|directly).{0,24}(compensat|refund|pay)|compensat\w*\s*\d+|refund\s*\d+|(?:保证|一定|立刻|马上|直接|必须).{0,16}(?:赔偿|赔付|补偿|退款)|(?:赔偿|赔付|补偿|退款)\s*[¥￥]?\s*\d+/i.test(value);
 }
 
 function generateCustomerServiceAutoReply(text, store, customerService) {
@@ -5277,19 +5474,19 @@ function generateCustomerServiceAutoReply(text, store, customerService) {
   const categories = customerService.knowledgeCategories || defaultCustomerServiceKnowledgeCategories();
   const knowledge = categories.find((item) => item.id === intent || (intent === "logistics" && item.id === "logistics"));
   if (intent === "logistics") {
-    return "I can help check logistics, but I need an order number or logistics authorization before returning accurate shipment details.";
+    return "我可以帮你查询物流，但需要先提供订单号，并确认店铺已授权物流查询；在取得真实数据前，我不会编造发货或运输状态。";
   }
   if (intent === "refund") {
-    return `This can be handled. According to ${knowledge?.title || "after-sales"} policy, refunds and returns must be checked against order status, product condition, and platform rules.`;
+    return `这个问题可以处理。根据${knowledge?.title || "售后"}规则，退款或退货需要结合订单状态、商品情况和平台规则核查，请先提供订单号和相关凭证。`;
   }
   if (intent === "coupon") {
-    return "I can help check available promotions. If campaign data is not connected, I will not invent coupon amounts; please use the store page as the source of truth.";
+    return "我可以帮你查询当前可用优惠。如果活动数据尚未接入，我不会编造优惠金额，请以店铺活动页面展示为准。";
   }
   if (intent === "product") {
-    return "I can answer product parameters, stock, specifications, and recommendations from the store knowledge base. Connect the product catalog for more precise answers.";
+    return "我可以根据店铺知识库回答商品参数、库存、规格和选购建议；接入商品目录后可以提供更准确的信息。";
   }
   const today = new Date().toLocaleDateString("zh-CN", { timeZone: "Asia/Shanghai" });
-  return `Hello, welcome to ${store?.name || "the store"}. Today is ${today}. You can ask about orders, logistics, after-sales, products, or promotions.`;
+  return `你好，欢迎咨询${store?.name || "本店"}。今天是 ${today}，你可以询问订单、物流、售后、商品或优惠活动。`;
 }
 
 async function appendCustomerServiceMessage(data, input = {}) {
@@ -5582,6 +5779,7 @@ async function appendCustomerServiceInboundDecisionMessage(data, input = {}) {
   const messages = [customerMessage];
   let draft = null;
   let ticket = null;
+  let highRiskApproval = null;
   if (decision.action === "auto_reply") {
     const replyAt = now();
     const replyMessage = {
@@ -5663,6 +5861,17 @@ async function appendCustomerServiceInboundDecisionMessage(data, input = {}) {
 
   const qualityReview = createCustomerServiceQualityReview(customerService, decision, customerMessage, conversation);
   customerMessage.qualityReviewId = qualityReview.id;
+  if (ticket && decision.riskLevel === "high") {
+    highRiskApproval = createCustomerServiceHighRiskApproval(customerService, {
+      store,
+      conversation,
+      message: customerMessage,
+      decision,
+      decisionRecord,
+      ticket,
+      qualityReview,
+    });
+  }
   ensureCustomerServiceList(customerService, "sentimentEvents").unshift({
     id: id("cs_sentiment"),
     storeId: store.id,
@@ -5700,6 +5909,7 @@ async function appendCustomerServiceInboundDecisionMessage(data, input = {}) {
     decision: decisionRecord,
     draft,
     ticket,
+    highRiskApproval,
     qualityReview,
     customerService,
   };
@@ -8467,6 +8677,125 @@ function skillIdFromConfigKey(configKey = "") {
   if (/better_auth|auth|identity|2fa|permission|organization/.test(key)) return "better_auth_identity";
   if (/document|pdf|docx|xlsx|pptx|office/.test(key)) return "document_office";
   return "";
+}
+
+function toolPolicyIdMatchesSkill(value = "", skillId = "") {
+  const policyId = normalizeSkillId(value);
+  const targetId = normalizeSkillId(skillId);
+  if (!policyId || !targetId) return false;
+  return policyId === "*" || policyId === targetId || skillIdFromConfigKey(policyId) === targetId;
+}
+
+function missionTaskToolAccessDecision(task = {}, skillId = "") {
+  const accessPolicy = task.accessPolicy || task.access_policy || {};
+  const allowedToolIds = normalizeList(accessPolicy.allowedToolIds || accessPolicy.allowed_tool_ids);
+  const deniedToolIds = normalizeList(accessPolicy.deniedToolIds || accessPolicy.denied_tool_ids);
+  const denied = deniedToolIds.some((toolId) => toolPolicyIdMatchesSkill(toolId, skillId));
+  const allowed = allowedToolIds.some((toolId) => toolPolicyIdMatchesSkill(toolId, skillId));
+  return {
+    taskId: String(task.id || ""),
+    allowed: allowed && !denied,
+    denied,
+    allowedToolIds,
+    deniedToolIds,
+    accessPolicy,
+  };
+}
+
+function missionSkillAccessPolicy(data = {}, input = {}, skillId = "") {
+  const missionId = String(input.missionId || "").trim();
+  if (!missionId) return { scoped: false, passed: true, accessPolicy: {} };
+  const storedMission = (data.missions || []).find((mission) => String(mission.id || "") === missionId) || null;
+  const plan = (storedMission ? getMissionPlanForExecution(storedMission) : null) || input.missionPlan || null;
+  if (!plan || !Array.isArray(plan.tasks)) {
+    return {
+      scoped: true,
+      passed: false,
+      code: "MISSION_TOOL_POLICY_REQUIRED",
+      message: "Mission-scoped tool execution requires a stored MissionPlan access policy.",
+      accessPolicy: { allowedToolIds: [], deniedToolIds: [] },
+    };
+  }
+  const requestedWorkPackageId = String(input.workPackageId || "").trim();
+  const tasks = requestedWorkPackageId
+    ? plan.tasks.filter((task) => String(task.id || "") === requestedWorkPackageId)
+    : plan.tasks;
+  if (requestedWorkPackageId && !tasks.length) {
+    return {
+      scoped: true,
+      passed: false,
+      code: "MISSION_TOOL_WORK_PACKAGE_NOT_FOUND",
+      message: `Work package ${requestedWorkPackageId} is not part of Mission ${missionId}.`,
+      accessPolicy: { allowedToolIds: [], deniedToolIds: [] },
+    };
+  }
+  if (!tasks.length && !requestedWorkPackageId) {
+    const planAccessPolicy = plan.accessPolicy || plan.access_policy || {};
+    const allowedToolIds = normalizeList(
+      planAccessPolicy.allowedToolIds
+      || planAccessPolicy.allowed_tool_ids
+      || plan.requiredTools
+      || plan.required_tools,
+    );
+    const deniedToolIds = normalizeList(planAccessPolicy.deniedToolIds || planAccessPolicy.denied_tool_ids);
+    const denied = deniedToolIds.some((toolId) => toolPolicyIdMatchesSkill(toolId, skillId));
+    const allowed = allowedToolIds.some((toolId) => toolPolicyIdMatchesSkill(toolId, skillId));
+    if (!allowed || denied) {
+      return {
+        scoped: true,
+        passed: false,
+        code: denied ? "MISSION_TOOL_EXECUTION_DENIED" : "MISSION_TOOL_EXECUTION_NOT_ALLOWED",
+        message: denied
+          ? `Skill ${skillId} is denied by the MissionPlan policy.`
+          : `Skill ${skillId} is not allowlisted by the zero-work-package MissionPlan.`,
+        workPackageIds: [],
+        accessPolicy: { allowedToolIds, deniedToolIds },
+      };
+    }
+    return {
+      scoped: true,
+      passed: true,
+      workPackageIds: [],
+      authorizedTasks: [],
+      accessPolicy: {
+        allowedToolIds: [normalizeSkillId(skillId)],
+        deniedToolIds,
+        dataClassifications: normalizeList(planAccessPolicy.dataClassifications || planAccessPolicy.data_classifications),
+        requiredPermissions: Array.isArray(plan.requiredPermissions) ? plan.requiredPermissions : [],
+      },
+    };
+  }
+  const decisions = tasks.map((task) => missionTaskToolAccessDecision(task, skillId));
+  const authorized = decisions.filter((decision) => decision.allowed);
+  if (!authorized.length) {
+    const denied = decisions.find((decision) => decision.denied);
+    return {
+      scoped: true,
+      passed: false,
+      code: denied ? "MISSION_TOOL_EXECUTION_DENIED" : "MISSION_TOOL_EXECUTION_NOT_ALLOWED",
+      message: denied
+        ? `Skill ${skillId} is denied by the MissionPlan work-package policy.`
+        : `Skill ${skillId} is not allowlisted by any applicable MissionPlan work package.`,
+      workPackageIds: decisions.map((decision) => decision.taskId).filter(Boolean),
+      accessPolicy: {
+        allowedToolIds: decisions.flatMap((decision) => decision.allowedToolIds),
+        deniedToolIds: decisions.flatMap((decision) => decision.deniedToolIds),
+      },
+    };
+  }
+  const authorizedTasks = tasks.filter((task) => authorized.some((decision) => decision.taskId === String(task.id || "")));
+  return {
+    scoped: true,
+    passed: true,
+    workPackageIds: authorized.map((decision) => decision.taskId).filter(Boolean),
+    authorizedTasks,
+    accessPolicy: {
+      allowedToolIds: [normalizeSkillId(skillId)],
+      deniedToolIds: [...new Set(authorized.flatMap((decision) => decision.deniedToolIds))],
+      dataClassifications: [...new Set(authorizedTasks.flatMap((task) => normalizeList(task.accessPolicy?.dataClassifications || task.access_policy?.data_classifications)))],
+      requiredPermissions: authorizedTasks.flatMap((task) => normalizeList(task.accessPolicy?.requiredPermissions || task.access_policy?.required_permissions)),
+    },
+  };
 }
 
 function explicitSkillIdsFromMissionPlan(plan = {}) {
@@ -13059,6 +13388,22 @@ async function executeSkillCapability(data = {}, skillId = "", input = {}, optio
     status: "running",
     input: { skillId: capability.id, mode, payload: input || {} },
   });
+  const skillAccess = missionSkillAccessPolicy(data, input || {}, capability.id);
+  run.accessPolicy = skillAccess;
+  if (!skillAccess.passed) {
+    run.status = "blocked";
+    run.error = skillAccess.message || "Mission tool access policy blocked execution.";
+    run.output = {
+      adapterMode: mode,
+      code: skillAccess.code || "MISSION_TOOL_ACCESS_BLOCKED",
+      provider: capability.provider,
+      accessPolicy: skillAccess,
+    };
+    run.updatedAt = now();
+    data.toolRuns = data.toolRuns || [];
+    data.toolRuns.unshift(run);
+    return { capability, toolRun: run };
+  }
   try {
     const costPreflight = preflightTaskCost(data, {
       ...(input || {}),
@@ -13068,6 +13413,7 @@ async function executeSkillCapability(data = {}, skillId = "", input = {}, optio
       status: "planned",
     }, { env: process.env });
     run.costEstimate = costPreflight.estimate;
+    run.missionCostBudget = costPreflight.missionBudget;
   } catch (error) {
     run.status = "blocked";
     run.error = error.message || "High cost task requires confirmation.";
@@ -13076,6 +13422,7 @@ async function executeSkillCapability(data = {}, skillId = "", input = {}, optio
       code: error.code || "COST_CONTROL_BLOCKED",
       provider: capability.provider,
       costControl: error.details?.estimate || null,
+      missionCostBudget: error.details?.missionBudget || null,
     };
     run.updatedAt = now();
     data.toolRuns = data.toolRuns || [];
@@ -13102,6 +13449,7 @@ async function executeSkillCapability(data = {}, skillId = "", input = {}, optio
         permissions: capability.permissions || capability.runtime?.permissions || [],
       },
       input: input || {},
+      accessPolicy: skillAccess.accessPolicy,
       approval: input?.approval || input?.executionApproval || {},
       previousRuns: (data.toolRuns || []).map((item) => ({
         id: item.id,
@@ -13116,6 +13464,11 @@ async function executeSkillCapability(data = {}, skillId = "", input = {}, optio
         || 60000,
       ),
       maxAttempts: Number(input?.maxAttempts || process.env.SKILL_TOOL_MAX_ATTEMPTS || 2),
+      retryPolicy: {
+        baseDelayMs: Number(process.env.SKILL_TOOL_RETRY_BASE_DELAY_MS || 250),
+        maxDelayMs: Number(process.env.SKILL_TOOL_RETRY_MAX_DELAY_MS || 5000),
+        jitterRatio: Number(process.env.SKILL_TOOL_RETRY_JITTER_RATIO || 0.2),
+      },
       mode: "real",
       execute: () => executeRealSkillCapability(data, capability, input || {}),
     });
@@ -13920,13 +14273,7 @@ function skillExecutionModeForPlan(data = {}, skillId = "", options = {}) {
 }
 
 function buildMissionPlanSkillInput(mission = {}, plan = {}, skillId = "", options = {}) {
-  const ownedTasks = (plan.tasks || []).filter((task) => {
-    const worker = String(task.worker || task.stageKey || "").toLowerCase();
-    if (skillId === "webapp_testing") return /qa|test|validation/.test(worker);
-    if (["courier_notifications", "typefully_social"].includes(skillId)) return /cs|craft|customer|success/.test(worker);
-    if (["document_office", "azure_document_intelligence", "firecrawl_web_access", "cloudflare_runtime", "remotion_video", "better_auth_identity", "composio_external_apps"].includes(skillId)) return /code|implementation|tool/.test(worker);
-    return true;
-  });
+  const ownedTasks = (plan.tasks || []).filter((task) => missionTaskToolAccessDecision(task, skillId).allowed);
   const videoDurationSeconds = skillId === "remotion_video" ? resolveExpectedVideoDurationSeconds(mission, plan, options) : 0;
   const fps = Math.max(12, Math.min(60, Number(options.fps || 24)));
   const activePrompt = options.prompt || getActiveMissionPrompt(mission) || mission.founderInput || "";
@@ -13952,6 +14299,7 @@ function buildMissionPlanSkillInput(mission = {}, plan = {}, skillId = "", optio
     requiredPermissions: plan.requiredPermissions || [],
     blockingConfig: plan.blockingConfig || [],
     tasks: ownedTasks,
+    workPackageIds: ownedTasks.map((task) => String(task.id || "")).filter(Boolean),
     deliverables: plan.deliverables || [],
     contextUsed: plan.contextUsed || {},
     missionPlan: plan,
@@ -15954,6 +16302,10 @@ function preflightModelGateway(data, payload = {}, options = {}) {
         estimatedCostCny: accounting.estimatedCostCny,
         unitCostCnyPerMTok: 0,
       };
+  const missionBudget = preflightMissionCostBudget(data, {
+    ...payload,
+    incrementalCostCny: cost.estimatedCostCny,
+  });
   const highCostTokenThreshold = Math.max(1, Number(env.MODEL_GATEWAY_HIGH_COST_TOKEN_THRESHOLD || 80000));
   const highCostCnyThreshold = Math.max(0.01, Number(env.MODEL_GATEWAY_HIGH_COST_CNY_THRESHOLD || 5));
   const highCostReasons = [];
@@ -16002,6 +16354,7 @@ function preflightModelGateway(data, payload = {}, options = {}) {
     accounting,
     accountControl,
     blockers,
+    missionBudget,
   };
 }
 
@@ -17682,17 +18035,21 @@ function normalizePlannerMissionBudget(rawBudget = {}, tasks = [], founderComman
 
 function normalizeMissionPlanRequiredTools(rawTools = [], tasks = []) {
   const localPrimitiveToolIds = new Set(["file_system_read", "file_system_write"]);
+  const normalizedRawTools = [...new Set(normalizeList(rawTools)
+    .map(normalizeSkillId)
+    .filter((toolId) => toolId && !localPrimitiveToolIds.has(toolId)))];
+  // Zero-work-package plans are reserved for direct CEO-to-Skill calls such as
+  // a small public lookup. Their explicit top-level list is the sandbox boundary.
+  if (!(tasks || []).length) return normalizedRawTools;
   const allowedToolIds = new Set((tasks || []).flatMap((task) => (
     normalizeList(task.accessPolicy?.allowedToolIds || task.access_policy?.allowed_tool_ids)
       .map(normalizeSkillId)
       .filter(Boolean)
   )));
-  return [...new Set(normalizeList(rawTools)
-    .map(normalizeSkillId)
-    .filter((toolId) => toolId && !localPrimitiveToolIds.has(toolId) && (
+  return normalizedRawTools.filter((toolId) => (
       allowedToolIds.has(toolId)
       || [...allowedToolIds].some((allowedToolId) => skillIdFromConfigKey(allowedToolId) === toolId)
-    )))];
+    ));
 }
 
 function normalizeMissionPlanTask(raw = {}, index = 0) {
@@ -18633,6 +18990,48 @@ function reconcileMissionPlanDeterministicContracts(plan = {}, contextMemory = {
     reconciliations.push({ code: "EXPLICIT_MISSING_INPUT_BLOCKED", message: missingMessage });
   }
 
+  const declaredBlockingConfig = normalizeList(plan.blockingConfig).filter(Boolean);
+  const missingBusinessInformation = normalizeList(plan.missingInformation).filter(Boolean);
+  const hasSafePartialWork = (plan.tasks || []).some((task) => (
+    normalizeList(task.accessPolicy?.requiredPermissions).length === 0
+    && task.approvalPolicy?.required !== true
+    && !missionPlanTaskHasExternalSideEffect(task)
+  ));
+  if (
+    plan.requiresUserInput === true
+    && !explicitlyMissingReferencedInput
+    && declaredBlockingConfig.length === 0
+    && missingBusinessInformation.length > 0
+    && hasSafePartialWork
+  ) {
+    plan.requiresUserInput = false;
+    plan.assumptions = [...new Set(normalizeList([
+      ...normalizeList(plan.assumptions),
+      "缺失的业务事实必须在产物中标记为“待核验”，不得猜测；不依赖这些事实的只读调查、分析和草稿工作应先执行。",
+    ]))];
+    plan.tasks = (plan.tasks || []).map((task) => {
+      const safePartialTask = normalizeList(task.accessPolicy?.requiredPermissions).length === 0
+        && task.approvalPolicy?.required !== true
+        && !missionPlanTaskHasExternalSideEffect(task);
+      if (!safePartialTask) return task;
+      return {
+        ...task,
+        pendingInformation: [...new Set(normalizeList([
+          ...normalizeList(task.pendingInformation),
+          ...missingBusinessInformation,
+        ]))],
+        acceptanceCriteria: [...new Set(normalizeList([
+          ...normalizeList(task.acceptanceCriteria),
+          "所有缺失事实均明确标记为待核验，未使用猜测数据；已完成不依赖缺失事实的可验证部分。",
+        ]))],
+      };
+    });
+    reconciliations.push({
+      code: "NON_BLOCKING_BUSINESS_INFORMATION_DEFERRED",
+      missingInformation: missingBusinessInformation,
+    });
+  }
+
   if (explicitOutputLimit) {
     for (const deliverable of missionPlanResearchDeliverableCandidates(plan)) {
       const previousOutputLimit = Number(deliverable.outputLimit || 0);
@@ -18682,11 +19081,66 @@ function reconcileMissionPlanDeterministicContracts(plan = {}, contextMemory = {
       producerWorkPackageId: candidates[0].id,
     });
   }
+
+  const existingTaskIds = new Set((plan.tasks || []).map((task) => String(task.id || "")).filter(Boolean));
+  const reviewerByProducer = new Map();
+  for (const deliverable of Array.isArray(plan.deliverables) ? plan.deliverables : []) {
+    if (
+      missionPlanDeliverableFamilyFromType(deliverable.type) === "reply"
+      || missionPlanDeliverableIsAcceptanceEvidence(deliverable)
+    ) continue;
+    const producer = missionPlanDeliverableProducer(plan, deliverable);
+    if (!producer || missionPlanHasIndependentAcceptance(plan, producer)) continue;
+    let reviewer = reviewerByProducer.get(String(producer.id || ""));
+    if (!reviewer) {
+      const baseId = `qa_accept_${normalizeSkillId(producer.id || "deliverable") || "deliverable"}`;
+      let reviewerId = baseId;
+      let suffix = 2;
+      while (existingTaskIds.has(reviewerId)) reviewerId = `${baseId}_${suffix++}`;
+      existingTaskIds.add(reviewerId);
+      reviewer = normalizeMissionPlanTask({
+        id: reviewerId,
+        executionProtocol: "universal-agent.v1",
+        goal: `独立验收 ${producer.id} 生成的最终交付物；核对真实文件、内容完整性、事实边界和所有验收条件，未通过时退回生产任务。`,
+        requiredCapabilities: ["artifact_validation", "acceptance_testing", "quality_review"],
+        dependsOn: [producer.id],
+        inputs: [`work_package://${producer.id}`],
+        expectedOutput: `${producer.id} 的独立 QA 验收报告与明确通过/退回结论`,
+        acceptanceCriteria: [
+          "验收报告引用实际交付物证据并给出明确 passed 或 rework_required 结论",
+          "未通过验收的交付物不得进入最终交付状态",
+        ],
+        outputContract: {
+          type: "qa_report",
+          artifactRequired: true,
+          formats: ["json"],
+        },
+        acceptanceContract: {
+          reviewerCapabilities: ["artifact_validation", "acceptance_testing"],
+          evidenceRequired: true,
+        },
+        accessPolicy: { allowedToolIds: [], requiredPermissions: [] },
+        approvalPolicy: { required: false, riskLevel: "low" },
+        reworkTargets: [producer.id],
+      }, (plan.tasks || []).length + reviewerByProducer.size);
+      plan.tasks.push(reviewer);
+      reviewerByProducer.set(String(producer.id || ""), reviewer);
+      reconciliations.push({
+        code: "INDEPENDENT_FINAL_ACCEPTANCE_GATE_ADDED",
+        producerWorkPackageId: producer.id,
+        reviewerWorkPackageId: reviewer.id,
+      });
+    }
+  }
   if (reconciliations.length) {
     plan.contractReconciliations = [
       ...(Array.isArray(plan.contractReconciliations) ? plan.contractReconciliations : []),
       ...reconciliations,
     ];
+    // normalizeMissionPlan may already contain a staffing graph. Any
+    // deterministic task correction must invalidate that snapshot so the
+    // verifier and dispatcher see the exact revised DAG.
+    plan.workPackageGraph = buildWorkPackageGraph(plan);
   }
   return plan;
 }
@@ -18931,6 +19385,15 @@ function missionPlanTaskSupportsOutbound(task = {}) {
   return [...missionPlanTaskCapabilityIds(task)].some((capability) => (
     /email|notification|outbound|delivery|publishing|customer_success/.test(capability)
   ));
+}
+
+function missionPlanTaskHasExternalSideEffect(task = {}) {
+  const capabilities = [...missionPlanTaskCapabilityIds(task)].join(" ");
+  const allowedTools = normalizeList(task.accessPolicy?.allowedToolIds).map(normalizeSkillId).join(" ");
+  const permissions = normalizeList(task.accessPolicy?.requiredPermissions).join(" ");
+  return /payment|refund_write|money_write|email_delivery|notification|outbound|publishing|account_automation|browser_automation|filesystem_delete|network_write/.test(
+    `${capabilities} ${allowedTools} ${permissions}`,
+  );
 }
 
 function missionPlanDeliverableRequiredCapabilityIds(deliverable = {}) {
@@ -20051,7 +20514,7 @@ function buildFreshExternalAnswerPlan(founderCommand, founderIntent = {}, contex
     // A lightweight factual lookup is a CEO-to-Skill call. It does not need to
     // assemble an Agent team, but it is still a real audited capability run.
     requiredCapabilities: ["web_research"],
-    requiredTools: [],
+    requiredTools: ["web_research"],
     requiredPermissions: [],
     blockingConfig: [],
     missingInformation: [],
@@ -20311,7 +20774,9 @@ async function callDeepSeekMissionPlan(prompt, contextMemory = {}, verifierFeedb
     "For video, MP4, product promo, or Remotion deliverables: fill videoBrief with subject, audience, style, tone, mustInclude, mustNotInclude, and 4-8 storyboard scenes. Each scene must include kicker, title, body, cards, visualType, motion, imagePrompt, and accent. The renderer follows videoBrief; do not rely on hidden templates.",
     "For document reading, summarization, extraction, contract review, resume review, or Q&A over uploaded/email files, Code Agent must use Document Intelligence / DocReader first. It must cite parsed chunks from contextMemory.documentRetrieval or generated DocumentSource records; it must not invent a summary or leave placeholders.",
     "If an uploaded Word/PDF/Excel file has status failed, unsupported, or needs_ocr and no OCR/vision result is available, set requiresUserInput=true or block execution instead of pretending the document was read.",
-    "If required configuration or information is missing, set requiresUserInput=true, fill blockingConfig/missingInformation, and write a clear CEO reply instead of pretending it can run.",
+    "Separate hard configuration blockers from incomplete business facts. Use blockingConfig and requiresUserInput=true only when no meaningful task can run without a credential, connector, source file, recipient, safety approval, or other indispensable input.",
+    "When business details are incomplete but investigation, policy analysis, risk assessment, drafting, or an owner report can still proceed, keep the missing facts in missingInformation, mark them as pending verification, never guess them, and let safe read-only work packages run. Side-effect tasks remain approval-blocked until their exact facts are verified.",
+    "Do not request refund/payment/write permissions merely because a plan recommends a refund or compensation. Declare external write permissions only for a work package that will actually perform that side effect; drafts, analyses, and proposed approval workflows are read-only.",
     "At planning time, never claim that work has already been completed, sent, started, configured, or delivered. Use future/confirmation wording such as '鎴戝皢...' or '瀹屾垚鍚庝細...'.",
     "Do not block a watch mission only because exact thresholds are missing. Use practical default assumptions, record them in contextUsed.assumptions, and let QA validate false positives and false negatives.",
     "If a data source in contextMemory has status=connected and operational=true, treat it as executable. For csv_import sources, monitor the latest imported data and report staleness; do not demand an official API unless the founder explicitly asks for real-time API integration.",
@@ -20667,7 +21132,10 @@ async function generateMissionPlan(prompt, contextMemory = {}, data = {}) {
     };
   }
   let verification = combineMissionPlanVerification(deterministic, critique);
-  const maxRevisions = Math.max(0, Math.min(3, Number(process.env.CEO_PLAN_MAX_REVISIONS || 2)));
+  // One evidence-backed revision is enough for the default interactive path.
+  // Two full replan + critic rounds added several minutes before any worker
+  // could start, while the deterministic verifier still blocks unsafe plans.
+  const maxRevisions = Math.max(0, Math.min(3, Number(process.env.CEO_PLAN_MAX_REVISIONS || 1)));
   for (let attempt = 0; attempt < maxRevisions && (verification.replan.length || critique?.shouldReplan); attempt += 1) {
     const verifierFeedback = {
       previousPlan: compactMissionPlanForReview(plan),
@@ -23017,9 +23485,9 @@ function scoreDocumentChunkVector(query = "", chunk = {}) {
 }
 
 function scoreDocumentChunkTable(query = "", chunk = {}, source = {}) {
-  const tableIntent = /琛ㄦ牸|浠锋牸|閲戦|鎶ヤ环|璐圭敤|鏉℃|鏁伴噺|鍚堣|鎬讳环|鍗曚环|绋巪table|price|amount|fee|cost|total|row|column/i.test(query);
+  const tableIntent = /表格|价格|金额|报价|费用|条款|数量|合计|总价|单价|税|table|price|amount|fee|cost|total|row|column/i.test(query);
   if (!tableIntent) return 0;
-  const hasTable = (chunk.tableIds || []).length || /[,锛寍]\s*[^,锛寍]+[,锛寍]/.test(chunk.text || "");
+  const hasTable = (chunk.tableIds || []).length || /[,，]\s*[^,，]+[,，]/.test(chunk.text || "");
   if (!hasTable) return 0;
   const tableText = (source.tables || [])
     .filter((table) => (chunk.tableIds || []).includes(table.id))
@@ -27861,14 +28329,14 @@ function normalizeKnowledgeDocument(doc = {}) {
   const type = String(doc.type || "FAQ").trim() || "FAQ";
   const source =
     String(doc.source || "").trim() ||
-    (type === "Human Resolution" || tags.includes("浜哄伐娌夋穩") ? "human_resolution" : "manual");
+    (type === "Human Resolution" || tags.includes("人工沉淀") || tags.includes("浜哄伐娌夋穩") ? "human_resolution" : "manual");
   const status = String(doc.status || "active").trim() === "inactive" ? "inactive" : "active";
   let question = String(doc.question || "").trim();
   let answer = String(doc.answer || "").trim();
   let content = String(doc.content || "").trim();
 
   if ((!question || !answer) && type === "Human Resolution") {
-    const legacyMatch = content.match(/customer question[:：]\s*([\s\S]*?)\s*human reply[:：]\s*([\s\S]*)/i);
+    const legacyMatch = content.match(/(?:customer question|客户问题)[:：]\s*([\s\S]*?)\s*(?:human reply|人工回复)[:：]\s*([\s\S]*)/i);
     if (legacyMatch) {
       question = question || legacyMatch[1].trim();
       answer = answer || legacyMatch[2].trim();
@@ -27876,15 +28344,15 @@ function normalizeKnowledgeDocument(doc = {}) {
   }
 
   if (!content && question && answer) {
-    content = `闂${question}\n绛旀${answer}`;
+    content = `问题：${question}\n答案：${answer}`;
   }
   if (!title && question) {
-    title = `FAQ${question.slice(0, 20)}`;
+    title = `FAQ：${question.slice(0, 20)}`;
   }
 
   return {
     ...doc,
-    title: title || "鏈懡鍚嶇煡锟?",
+    title: title || "未命名知识",
     type,
     source,
     status,
@@ -27893,13 +28361,69 @@ function normalizeKnowledgeDocument(doc = {}) {
     question,
     answer,
     content,
+    workspaceAccountId: String(doc.workspaceAccountId || doc.accountId || "").trim(),
+    version: Math.max(1, Math.floor(Number(doc.version || 1))),
+    dataClassification: ["public", "internal", "confidential", "restricted"].includes(String(doc.dataClassification || "").toLowerCase())
+      ? String(doc.dataClassification).toLowerCase()
+      : "internal",
+    securityFindings: normalizeList(doc.securityFindings),
+    contentHash: String(doc.contentHash || "").trim(),
+    createdAt: doc.createdAt || doc.updatedAt || now(),
+    createdBy: String(doc.createdBy || "legacy_system"),
+    updatedBy: String(doc.updatedBy || doc.createdBy || "legacy_system"),
     updatedAt: doc.updatedAt || now(),
   };
 }
 
+function activeKnowledgeWorkspaceAccountId(data = {}) {
+  return workspaceAccountId(data)
+    || String(data.accountControl?.account?.accountId || "").trim()
+    || "local_account";
+}
+
+function activeKnowledgeActorId(data = {}) {
+  return String(
+    data.accountControl?.account?.email
+      || data.accountControl?.account?.accountId
+      || activeKnowledgeWorkspaceAccountId(data),
+  ).trim() || "workspace_owner";
+}
+
+function knowledgeDocumentAccessibleToWorkspace(data = {}, document = {}) {
+  try {
+    assertKnowledgeWorkspaceAccess(document, activeKnowledgeWorkspaceAccountId(data));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function createGovernedKnowledgeMutation(data = {}, document = {}, options = {}) {
+  ensureKnowledgeGovernanceCollections(data);
+  const existing = options.existing ? normalizeKnowledgeDocument(options.existing) : null;
+  if (existing) assertKnowledgeWorkspaceAccess(existing, activeKnowledgeWorkspaceAccountId(data));
+  const normalized = normalizeKnowledgeDocument(document);
+  let governed = governKnowledgeDocument(normalized, {
+    accountId: activeKnowledgeWorkspaceAccountId(data),
+    actorId: activeKnowledgeActorId(data),
+    version: existing ? existing.version + 1 : Math.max(1, normalized.version || 1),
+    updatedAt: options.updatedAt || now(),
+  });
+  if (existing && CLASSIFICATION_ORDER.indexOf(existing.dataClassification) > CLASSIFICATION_ORDER.indexOf(governed.dataClassification)) {
+    governed = { ...governed, dataClassification: existing.dataClassification };
+  }
+  recordKnowledgeMutation(data, governed, {
+    action: options.action || (existing ? "update" : "create"),
+    accountId: governed.workspaceAccountId,
+    actorId: governed.updatedBy,
+    createdAt: governed.updatedAt,
+  });
+  return normalizeKnowledgeDocument(governed);
+}
+
 function splitSentences(text, fallback = []) {
   const sentences = String(text || "")
-    .split(/[銆傦紒锟??锟?\n]/)
+    .split(/[。！？?!\n]/)
     .map((item) => item.trim())
     .filter(Boolean);
   return sentences.length ? sentences : fallback;
@@ -31227,6 +31751,142 @@ async function syncMissionAgentTeamsExecution(data = {}, missionIndex = -1, opti
   return { mission, sync: synced, events: acceptedEvents };
 }
 
+async function acquireWorkPackageExecutionSlot({
+  executionJournal,
+  accountId,
+  missionId,
+  workPackageId,
+  accountLimit,
+  globalLimit,
+  timeoutMs,
+  ownerId,
+} = {}) {
+  const startedAtMs = Date.now();
+  const boundedTimeoutMs = Math.max(1000, Math.min(30 * 60 * 1000, Number(timeoutMs || 120000)));
+  const deadline = startedAtMs + boundedTimeoutMs;
+  const distributedTtlMs = Math.max(15000, Math.min(10 * 60 * 1000, Number(process.env.WORK_PACKAGE_DISTRIBUTED_SLOT_TTL_MS || 90000)));
+  const slotId = `distributed_slot_${crypto.createHash("sha256").update(`${ownerId}:${missionId}:${workPackageId}:${crypto.randomUUID()}`).digest("hex").slice(0, 32)}`;
+  let retryDelayMs = 100;
+  let lastDistributedState = null;
+  while (Date.now() < deadline) {
+    const remainingMs = Math.max(1, deadline - Date.now());
+    const localLease = await WORK_PACKAGE_EXECUTION_GOVERNOR.acquire({
+      accountId,
+      missionId,
+      workPackageId,
+      accountLimit,
+      timeoutMs: remainingMs,
+    });
+    let distributedLease;
+    try {
+      distributedLease = typeof executionJournal?.acquireExecutionSlot === "function"
+        ? await executionJournal.acquireExecutionSlot({
+            slotId,
+            accountId,
+            missionId,
+            workPackageId,
+            ownerId,
+            globalLimit,
+            accountLimit,
+            ttlMs: distributedTtlMs,
+            data: { runtimeInstanceId: WORKFLOW_EXECUTOR_INSTANCE_ID },
+          })
+        : { enabled: false, acquired: true, leaseToken: "" };
+    } catch (error) {
+      localLease.release();
+      throw error;
+    }
+    lastDistributedState = distributedLease;
+    if (distributedLease.acquired) {
+      let leaseFailure = null;
+      const heartbeatEveryMs = Math.min(30000, Math.max(5000, Math.floor(distributedTtlMs / 3)));
+      const heartbeatTimer = distributedLease.enabled === false || typeof executionJournal?.heartbeatExecutionSlot !== "function"
+        ? null
+        : setInterval(() => {
+            executionJournal.heartbeatExecutionSlot({
+              slotId,
+              accountId,
+              missionId,
+              workPackageId,
+              ownerId,
+              leaseToken: distributedLease.leaseToken,
+              ttlMs: distributedTtlMs,
+            }).then((heartbeat) => {
+              if (heartbeat.renewed) return;
+              leaseFailure = Object.assign(new Error("Distributed execution slot lease was lost."), {
+                code: "WORKFLOW_DISTRIBUTED_SLOT_LOST",
+                statusCode: 409,
+              });
+            }).catch((error) => {
+              leaseFailure = Object.assign(error, {
+                code: error.code || "WORKFLOW_DISTRIBUTED_SLOT_HEARTBEAT_FAILED",
+              });
+            });
+          }, heartbeatEveryMs);
+      heartbeatTimer?.unref?.();
+      let released = false;
+      return {
+        ...localLease,
+        distributed: distributedLease.enabled !== false,
+        distributedSlotId: slotId,
+        distributedLeaseExpiresAt: distributedLease.row?.lease_expires_at || distributedLease.row?.leaseExpiresAt || null,
+        waitMs: Math.max(Number(localLease.waitMs || 0), Date.now() - startedAtMs),
+        assertValid() {
+          if (leaseFailure) throw leaseFailure;
+        },
+        async release() {
+          if (released) return false;
+          released = true;
+          if (heartbeatTimer) clearInterval(heartbeatTimer);
+          let distributedReleased = true;
+          try {
+            if (distributedLease.enabled !== false && typeof executionJournal?.releaseExecutionSlot === "function") {
+              await executionJournal.releaseExecutionSlot({
+                slotId,
+                accountId,
+                missionId,
+                workPackageId,
+                ownerId,
+                leaseToken: distributedLease.leaseToken,
+              });
+            }
+          } catch (error) {
+            distributedReleased = false;
+            console.warn("Distributed execution slot release failed; lease expiry will recover it.", {
+              code: error.code || "WORKFLOW_DISTRIBUTED_SLOT_RELEASE_FAILED",
+              slotId,
+              missionId,
+              workPackageId,
+            });
+          } finally {
+            localLease.release();
+          }
+          return distributedReleased;
+        },
+      };
+    }
+    localLease.release();
+    const remainingAfterAttempt = deadline - Date.now();
+    if (remainingAfterAttempt <= 0) break;
+    const delayMs = Math.min(retryDelayMs, remainingAfterAttempt);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    retryDelayMs = Math.min(2000, retryDelayMs * 2);
+  }
+  const error = new Error("Timed out waiting for a distributed execution slot.");
+  error.code = "WORKFLOW_DISTRIBUTED_SLOT_TIMEOUT";
+  error.statusCode = 429;
+  error.details = {
+    accountId,
+    missionId,
+    workPackageId,
+    globalLimit,
+    accountLimit,
+    timeoutMs: boundedTimeoutMs,
+    lastDistributedState,
+  };
+  throw error;
+}
+
 async function executeMissionWorkPackages(data = {}, missionIndex = -1, options = {}) {
   if (resolveWorkPackageExecutionEngine(options) === "agentteams") {
     return dispatchMissionWorkPackagesToAgentTeams(data, missionIndex, options);
@@ -31271,6 +31931,7 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
   restoreMissionExecutionProjection(data, mission, graph, projection);
   ensureOrganizationWorkUnitsForMission(data, mission);
   mission.status = "running";
+  const executionGovernorState = WORK_PACKAGE_EXECUTION_GOVERNOR.snapshot();
   mission.workPackageExecution = {
     ...mission.workPackageExecution,
     version: "work-package-execution.v2",
@@ -31279,6 +31940,14 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
     leaseOwner,
     startedAt: mission.workPackageExecution?.startedAt || now(),
     maxConcurrency: Math.max(1, Math.min(8, Number(options.maxConcurrency || process.env.WORK_PACKAGE_MAX_CONCURRENCY || 2))),
+    concurrencyControl: {
+      version: executionGovernorState.version,
+      globalLimit: executionGovernorState.globalLimit,
+      accountLimit: Math.max(1, Number(process.env.WORK_PACKAGE_ACCOUNT_CONCURRENCY || executionGovernorState.defaultAccountLimit)),
+      queueTimeoutMs: Math.max(1000, Number(process.env.WORK_PACKAGE_QUEUE_TIMEOUT_MS || 120000)),
+      distributed: executionJournal.enabled !== false && typeof executionJournal.acquireExecutionSlot === "function",
+      distributedLeaseTtlMs: Math.max(15000, Number(process.env.WORK_PACKAGE_DISTRIBUTED_SLOT_TTL_MS || 90000)),
+    },
   };
   data.missions[missionIndex] = mission;
 
@@ -31314,6 +31983,16 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
     assignments: staffedPlan.staffing?.assignments || [],
     initialRuns: (data.organizationRuns || []).filter((run) => run.missionId === mission.id),
     maxConcurrency: mission.workPackageExecution.maxConcurrency,
+    acquireExecutionSlot: ({ node }) => acquireWorkPackageExecutionSlot({
+      executionJournal,
+      accountId: executionIdentity.accountId,
+      missionId: mission.id,
+      workPackageId: node.id,
+      ownerId: leaseOwner,
+      globalLimit: mission.workPackageExecution.concurrencyControl.globalLimit,
+      accountLimit: mission.workPackageExecution.concurrencyControl.accountLimit,
+      timeoutMs: mission.workPackageExecution.concurrencyControl.queueTimeoutMs,
+    }),
     onTransition: async ({ node, run, status, details }) => {
       assertExecutionLease();
       const assignment = (staffedPlan.staffing?.assignments || []).find((candidate) => candidate.workPackageId === node.id) || null;
@@ -32107,6 +32786,8 @@ function normalizeRuntimeData(data) {
     workflowRuns: Array.isArray(data.workflowRuns) ? data.workflowRuns : [],
     workflowSteps: Array.isArray(data.workflowSteps) ? data.workflowSteps : [],
     knowledgeDocuments: (data.knowledgeDocuments || []).map(normalizeKnowledgeDocument),
+    knowledgeDocumentVersions: Array.isArray(data.knowledgeDocumentVersions) ? data.knowledgeDocumentVersions : [],
+    knowledgeAuditEvents: Array.isArray(data.knowledgeAuditEvents) ? data.knowledgeAuditEvents : [],
     missions: (data.missions || []).map(normalizeMission),
     agentRuns: (data.agentRuns || []).map(normalizeAgentRun),
     organizationRuns: (data.organizationRuns || []).map(normalizeOrganizationWorkUnit),
@@ -32191,7 +32872,7 @@ function findHumanResolutionMatch(query, docs) {
 
 function isGreeting(text) {
   const normalized = normalizeMatchText(text);
-  return ["浣犲ソ", "鎮ㄥソ", "鍝堝柦", "鍝堝暟", "hello", "hi", "hey"].includes(normalized);
+  return ["你好", "您好", "哈喽", "嗨", "hello", "hi", "hey"].includes(normalized);
 }
 
 function getIntentName(intent) {
@@ -32201,13 +32882,13 @@ function getIntentName(intent) {
 function expandQueryByIntent(query, intent) {
   const intentName = getIntentName(intent);
   const expansions = {
-    pricing: "浠锋牸 澶氬皯閽?瀛﹁垂 璐圭敤 浼樻儬 鎶ュ悕璐?瀹氶噾 灏炬 鎷煎洟 2999 鍏?鎶?鍑?",
-    schedule: "寮€璇?鏃堕棿 浠€涔堟椂鍊?姣忓懆 鍛ㄥ叚 鐩存挱璇?璇剧▼鍛ㄦ湡 鍛ㄦ湡",
-    trial: "璇曞惉 浣撻獙璇?浣撻獙 棰勭害 濮撳悕 鎵嬫満鍙?鐩存挱闂撮摼鎺?",
-    refund: "閫€娆?閫€璐?杞彮 娌℃椂闂?寮€璇惧墠 寮€璇惧悗 鍞悗",
-    invoice_contract: "鍙戠エ 鍚堝悓 瀵瑰叕浠樻 璐㈠姟 浼佷笟瀹㈡埛",
-    teacher: "鑰佸笀 甯堣祫 璁插笀 椤圭洰缁忛獙 鍔╂暀",
-    risk_sensitive: "淇濊瘉 鍖呰繃 鏈堣柂 鎵胯 鎶曡瘔 璧斿伩 椋庨櫓",
+    pricing: "价格 多少钱 学费 费用 优惠 报名费 定金 尾款 拼团 折扣",
+    schedule: "开课 时间 什么时候 每周 周六 直播课 课程周期 周期",
+    trial: "试听 体验课 体验 预约 姓名 手机号 直播间链接",
+    refund: "退款 退费 转班 没时间 开课前 开课后 售后",
+    invoice_contract: "发票 合同 对公付款 财务 企业客户",
+    teacher: "老师 师资 讲师 项目经验 助教",
+    risk_sensitive: "保证 包过 月薪 承诺 投诉 赔偿 风险",
   };
   return `${query} ${expansions[intentName] || ""}`;
 }
@@ -32215,13 +32896,13 @@ function expandQueryByIntent(query, intent) {
 function scoreIntentFit(doc, intent) {
   const intentName = getIntentName(intent);
   const keywordMap = {
-    pricing: ["浠锋牸", "澶氬皯閽?", "澶氬皯", "瀛﹁垂", "璐圭敤", "浼樻儬", "鎶ュ悕", "鎶ュ悕璐?", "瀹氶噾", "灏炬", "鎷煎洟", "2999", "鍏?"],
-    schedule: ["寮€璇?", "鏃堕棿", "姣忓懆", "鍛ㄥ叚", "鐩存挱璇?", "璇剧▼鍛ㄦ湡", "鍛ㄦ湡"],
-    trial: ["璇曞惉", "浣撻獙璇?", "浣撻獙", "棰勭害", "鐩存挱闂撮摼鎺?"],
-    refund: ["閫€娆?", "閫€璐?", "杞彮", "娌℃椂闂?", "寮€璇惧墠", "寮€璇惧悗", "鍞悗"],
-    invoice_contract: ["鍙戠エ", "鍚堝悓", "瀵瑰叕", "璐㈠姟", "浼佷笟瀹㈡埛"],
-    teacher: ["鑰佸笀", "甯堣祫", "璁插笀", "椤圭洰缁忛獙", "鍔╂暀"],
-    risk_sensitive: ["淇濊瘉", "鍖呰繃", "鏈堣柂", "鎵胯", "鎶曡瘔", "璧斿伩"],
+    pricing: ["价格", "多少钱", "学费", "费用", "优惠", "报名", "报名费", "定金", "尾款", "拼团", "折扣"],
+    schedule: ["开课", "时间", "每周", "周六", "直播课", "课程周期", "周期"],
+    trial: ["试听", "体验课", "体验", "预约", "直播间链接"],
+    refund: ["退款", "退费", "转班", "没时间", "开课前", "开课后", "售后"],
+    invoice_contract: ["发票", "合同", "对公", "财务", "企业客户"],
+    teacher: ["老师", "师资", "讲师", "项目经验", "助教"],
+    risk_sensitive: ["保证", "包过", "月薪", "承诺", "投诉", "赔偿"],
   };
   const keywords = keywordMap[intentName] || [];
   if (!keywords.length) return 0;
@@ -32237,7 +32918,7 @@ function scoreIntentFit(doc, intent) {
 
 function classifyIntent(content) {
   const text = String(content || "").toLowerCase();
-  if (/鐢佃瘽|鎵嬫満鍙穦鑱旂郴鏂瑰紡|鑱旂郴/.test(text)) {
+  if (/电话|手机号|联系方式|联系/.test(text)) {
     return {
       intent: "general",
       confidence: 0.42,
@@ -32245,13 +32926,13 @@ function classifyIntent(content) {
     };
   }
   const rules = [
-    ["risk_sensitive", ["淇濊瘉", "鍖呰繃", "鏈堣柂", "鎵胯", "鎶曡瘔", "璧斿伩"]],
-    ["invoice_contract", ["鍙戠エ", "鍚堝悓", "瀵瑰叕", "璐㈠姟", "鍥㈡姤", "浼佷笟"]],
-    ["refund", ["閫€娆?", "閫€璐?", "涓嶆兂瀛?", "娌℃椂闂?", "杞彮", "鍞悗"]],
-    ["trial", ["璇曞惉", "浣撻獙璇?", "浣撻獙", "棰勭害"]],
-    ["pricing", ["浠锋牸", "澶氬皯閽?", "澶氬皯", "瀛﹁垂", "璐圭敤", "浼樻儬", "鎶ュ悕璐?", "鎶ュ悕", "瀹氶噾", "鎷煎洟"]],
-    ["schedule", ["寮€璇?", "鏃堕棿", "姣忓懆", "浠€涔堟椂鍊?", "鍑犵偣", "鍛ㄦ湡"]],
-    ["teacher", ["鑰佸笀", "甯堣祫", "璁插笀", "椤圭洰缁忛獙", "鍔╂暀"]],
+    ["risk_sensitive", ["保证", "包过", "月薪", "承诺", "投诉", "赔偿"]],
+    ["invoice_contract", ["发票", "合同", "对公", "财务", "团报", "企业"]],
+    ["refund", ["退款", "退费", "不想学", "没时间", "转班", "售后"]],
+    ["trial", ["试听", "体验课", "体验", "预约"]],
+    ["pricing", ["价格", "多少钱", "学费", "费用", "优惠", "报名费", "报名", "定金", "拼团"]],
+    ["schedule", ["开课", "时间", "每周", "什么时候", "几点", "周期"]],
+    ["teacher", ["老师", "师资", "讲师", "项目经验", "助教"]],
   ];
   const matched = rules.find(([, keywords]) => keywords.some((keyword) => text.includes(keyword)));
   return {
@@ -32268,7 +32949,8 @@ function searchKnowledge(data, query, intent = "general", limit = 3) {
   }
   const terms = extractTerms(expandQueryByIntent(query, intent));
   const normalizedQuery = normalizeMatchText(query);
-  return data.knowledgeDocuments
+  return (data.knowledgeDocuments || [])
+    .filter((doc) => knowledgeDocumentAccessibleToWorkspace(data, doc))
     .map(normalizeKnowledgeDocument)
     .filter((doc) => doc.status !== "inactive")
     .map((doc) => {
@@ -33804,8 +34486,28 @@ async function dispatchInboxItemToCeo(data, inboxItemId) {
 
 function buildClientState(data) {
   const normalizedData = normalizeRuntimeData(data);
+  const knowledgeAccountId = activeKnowledgeWorkspaceAccountId(normalizedData);
+  normalizedData.knowledgeDocuments = (normalizedData.knowledgeDocuments || [])
+    .filter((doc) => knowledgeDocumentAccessibleToWorkspace(normalizedData, doc));
   const redactedData = redactSecrets(normalizedData);
   const clientState = { ...redactedData, summary: summarize(normalizedData), evalCases: getEvaluationCases(normalizedData) };
+  delete clientState.knowledgeDocumentVersions;
+  delete clientState.knowledgeAuditEvents;
+  clientState.knowledgeGovernance = {
+    version: "knowledge-governance.v2",
+    workspaceAccountId: knowledgeAccountId,
+    documentCount: normalizedData.knowledgeDocuments.length,
+    versionCount: (normalizedData.knowledgeDocumentVersions || [])
+      .filter((entry) => !entry.workspaceAccountId || entry.workspaceAccountId === knowledgeAccountId).length,
+    classifications: normalizedData.knowledgeDocuments.reduce((counts, doc) => ({
+      ...counts,
+      [doc.dataClassification || "internal"]: (counts[doc.dataClassification || "internal"] || 0) + 1,
+    }), {}),
+    recentAuditEvents: (normalizedData.knowledgeAuditEvents || [])
+      .filter((entry) => !entry.workspaceAccountId || entry.workspaceAccountId === knowledgeAccountId)
+      .slice(0, 20),
+    retention: normalizedData.knowledgeRetention || applyKnowledgeRetentionPolicy(normalizedData),
+  };
   if (clientState.customerService) {
     clientState.customerService.connectionSessions = (normalizedData.customerService?.connectionSessions || []).map((session) => (
       publicCustomerServiceConnectionSession(session)
@@ -34375,6 +35077,7 @@ function agentTeamsMissionSkillAccess(data = {}, args = {}) {
   const declaredTokens = new Set([
     ...normalizeList(task.requiredCapabilities || task.required_capabilities),
     ...normalizeList(task.requiredTools || task.required_tools),
+    ...normalizeList(task.accessPolicy?.allowedToolIds || task.access_policy?.allowed_tool_ids),
   ].map(normalizedCapabilityToken).filter(Boolean));
   const outputTokens = new Set([
     task.outputContract?.type,
@@ -34392,19 +35095,19 @@ function agentTeamsMissionSkillAccess(data = {}, args = {}) {
     const capabilityMatches = [...declaredTokens].filter((token) => skillTokens.has(token));
     const outputMatches = [...outputTokens].filter((token) => skillTokens.has(token));
     const explicitlyDeclared = planSkillIds.has(capability.id);
+    const policyDecision = missionTaskToolAccessDecision(task, capability.id);
     return {
       capability,
       catalogIndex,
       capabilityMatches,
       outputMatches,
       explicitlyDeclared,
+      policyDecision,
       score: (capabilityMatches.length * 10) + (outputMatches.length * 3) + (explicitlyDeclared ? 1 : 0),
     };
-  }).filter((entry) => entry.capabilityMatches.length > 0);
-  const maxScore = Math.max(0, ...rankedSkills.map((entry) => entry.score));
+  }).filter((entry) => entry.policyDecision.allowed);
   const allowedSkills = rankedSkills
-    .filter((entry) => entry.score === maxScore)
-    .sort((left, right) => left.catalogIndex - right.catalogIndex)
+    .sort((left, right) => right.score - left.score || left.catalogIndex - right.catalogIndex)
     .map((entry) => entry.capability);
   return { mission, plan, task, assignment, projectedTask, allowedSkills };
 }
@@ -34801,7 +35504,10 @@ async function handleApi(req, res, url) {
 
   if (method === "GET" && pathname === "/api/health/ready") {
     try {
-      const postgres = await workflowPostgresMirror.readiness();
+      const [postgres, distributedExecutionSlots] = await Promise.all([
+        workflowPostgresMirror.readiness(),
+        workflowPostgresMirror.executionSlotHealth(),
+      ]);
       const customerServiceReady = !customerServicePersistence.enabled || customerServicePersistenceReady;
       const ready = !workflowServerShuttingDown && customerServiceReady && postgres.ok;
       return sendJson(res, ready ? 200 : 503, {
@@ -34810,6 +35516,13 @@ async function handleApi(req, res, url) {
         instanceId: WORKFLOW_EXECUTOR_INSTANCE_ID,
         role: WORKFLOW_RUNTIME_INSTANCE_ROLE,
         postgres: { ok: Boolean(postgres.ok), enabled: Boolean(postgres.enabled) },
+        executionGovernor: WORK_PACKAGE_EXECUTION_GOVERNOR.snapshot(),
+        distributedExecutionSlots: {
+          enabled: Boolean(distributedExecutionSlots.enabled),
+          mode: distributedExecutionSlots.mode || "off",
+          activeCount: Number(distributedExecutionSlots.activeCount || distributedExecutionSlots.globalActiveCount || 0),
+          expiredReclaimedCount: Number(distributedExecutionSlots.expiredReclaimedCount || 0),
+        },
         customerServicePersistenceReady: customerServiceReady,
         draining: workflowServerShuttingDown,
       }, { "X-Lamboo-Instance": WORKFLOW_EXECUTOR_INSTANCE_ID });
@@ -34992,9 +35705,10 @@ async function handleApi(req, res, url) {
   if (method === "GET" && pathname === "/api/admin/workflow-health") {
     try {
       assertAdminRequest(req);
-      const [health, runtimeInstances] = await Promise.all([
+      const [health, runtimeInstances, distributedExecutionSlots] = await Promise.all([
         workflowPostgresMirror.health(),
         workflowPostgresMirror.listRuntimeInstances({ staleAfterMs: 30000 }),
+        workflowPostgresMirror.executionSlotHealth(),
       ]);
       return sendJson(res, 200, {
         workflow: health,
@@ -35006,6 +35720,8 @@ async function handleApi(req, res, url) {
         },
         instanceId: WORKFLOW_EXECUTOR_INSTANCE_ID,
         instanceRole: WORKFLOW_RUNTIME_INSTANCE_ROLE,
+        executionGovernor: WORK_PACKAGE_EXECUTION_GOVERNOR.snapshot(),
+        distributedExecutionSlots,
         runtimeStateIsolated: RUNTIME_STATE_DIR !== DATA_DIR,
         instances: runtimeInstances.instances || [],
       });
@@ -36484,6 +37200,43 @@ async function handleApi(req, res, url) {
     }
   }
 
+  const customerServiceHighRiskApprovalMatch = pathname.match(/^\/api\/customer-service\/approvals\/([^/]+)\/decision$/);
+  if (method === "POST" && customerServiceHighRiskApprovalMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = decideCustomerServiceHighRiskApproval(
+        data,
+        decodeURIComponent(customerServiceHighRiskApprovalMatch[1]),
+        body || {},
+      );
+      const event = recordCustomerServiceEvent(data, "high_risk_approval_decided", {
+        approvalId: result.approval.id,
+        ticketId: result.approval.ticketId,
+        decisionRecordId: result.decisionRecord.id,
+        decision: result.decisionRecord.decision,
+        evidenceHash: result.decisionRecord.evidenceHash,
+        actionExecuted: false,
+        idempotent: result.idempotent,
+      });
+      saveData(data);
+      await persistCustomerServiceProduction(data, "high_risk_approval_decided");
+      broadcastCustomerServiceEvent(data, event);
+      const safeCustomerService = sanitizeCustomerServiceForClient(result.customerService);
+      return sendJson(res, 200, {
+        approval: result.approval,
+        decisionRecord: result.decisionRecord,
+        idempotent: result.idempotent,
+        actionExecuted: false,
+        customerService: safeCustomerService,
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "High-risk customer-service approval failed", {
+        code: error.code || "CUSTOMER_SERVICE_HIGH_RISK_APPROVAL_FAILED",
+      });
+    }
+  }
+
   if ((method === "GET" || method === "POST") && pathname === "/api/customer-service/wecom/callback") {
     try {
       const customerService = ensureCustomerServiceState(data);
@@ -37357,7 +38110,7 @@ async function handleApi(req, res, url) {
       return sendError(res, 400, "闇€姹傛枃鏈紪鐮佸紓甯革紝璇烽噸鏂拌緭鍏ヤ腑鏂囪窡杩涢渶姹傘€?");
     }
     const index = data.missions.findIndex((mission) => mission.id === missionFollowUpMatch[1]);
-    if (index === -1) return sendError(res, 404, "Mission 涓嶅瓨锟?");
+    if (index === -1) return sendError(res, 404, "Mission 不存在");
     try {
       const result = await executeCeoCommand(data, {
         prompt,
@@ -37397,6 +38150,7 @@ async function handleApi(req, res, url) {
   const missionWorkPackagesMatch = pathname.match(/^\/api\/missions\/([^/]+)\/work-packages\/run$/);
   const missionWorkPackageApprovalMatch = pathname.match(/^\/api\/missions\/([^/]+)\/work-packages\/([^/]+)\/approval$/);
   const missionAgentTeamsSyncMatch = pathname.match(/^\/api\/missions\/([^/]+)\/agentteams\/sync$/);
+  const missionAgentTeamsRetryMatch = pathname.match(/^\/api\/missions\/([^/]+)\/agentteams\/retry$/);
   if (method === "POST" && missionWorkPackageApprovalMatch) {
     try {
       const body = await parseJson(req);
@@ -37444,6 +38198,34 @@ async function handleApi(req, res, url) {
       saveData(data);
       return sendError(res, error.statusCode || 500, error.message || "AgentTeams event sync failed", {
         code: error.code || "AGENTTEAMS_EVENT_SYNC_FAILED",
+        details: error.details || [],
+        state: buildClientState(data),
+      });
+    }
+  }
+  if (method === "POST" && missionAgentTeamsRetryMatch) {
+    const index = data.missions.findIndex((mission) => mission.id === missionAgentTeamsRetryMatch[1]);
+    if (index === -1) return sendError(res, 404, "Mission not found");
+    try {
+      const result = await dispatchMissionWorkPackagesToAgentTeams(data, index, {
+        traceId: data.missions[index]?.agentTeamsExecution?.traceId || `trace_${data.missions[index].id}`,
+        transportOptions: {
+          reuseExistingReadyTeam: true,
+          matrixEventBudgetBytes: 24_000,
+          matrixChunkPayloadBytes: 12_000,
+          forceChunkRetry: true,
+        },
+      });
+      saveData(data);
+      return sendJson(res, 200, {
+        mission: result.mission,
+        agentTeamsExecution: result.agentTeamsExecution,
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      saveData(data);
+      return sendError(res, error.statusCode || 500, error.message || "AgentTeams dispatch retry failed", {
+        code: error.code || "AGENTTEAMS_DISPATCH_RETRY_FAILED",
         details: error.details || [],
         state: buildClientState(data),
       });
@@ -37582,47 +38364,85 @@ async function handleApi(req, res, url) {
     const hasContent = String(body.content || "").trim();
     const hasStructuredFaq = String(body.question || "").trim() && String(body.answer || "").trim();
     if (!hasContent && !hasStructuredFaq) {
-      return sendError(res, 400, "鐭ヨ瘑鏉＄洰闇€瑕佸唴瀹癸紝鎴栧～鍐欏鎴烽棶棰樺拰鏍囧噯鍥炲");
+      return sendError(res, 400, "知识条目需要填写内容，或同时填写客户问题和标准回复");
     }
-    const doc = normalizeKnowledgeDocument({
-      id: id("doc"),
-      title: String(body.title || "").trim(),
-      type: body.type || "FAQ",
-      source: body.source || "manual",
-      status: body.status || "active",
-      tags: body.tags,
-      aliases: body.aliases,
-      question: body.question,
-      answer: body.answer,
-      content: body.content,
-      updatedAt: now(),
-    });
+    let doc;
+    try {
+      doc = createGovernedKnowledgeMutation(data, {
+        id: id("doc"),
+        title: String(body.title || "").trim(),
+        type: body.type || "FAQ",
+        source: body.source || "manual",
+        status: body.status || "active",
+        tags: body.tags,
+        aliases: body.aliases,
+        question: body.question,
+        answer: body.answer,
+        content: body.content,
+        dataClassification: body.dataClassification,
+        updatedAt: now(),
+      }, { action: "create" });
+    } catch (error) {
+      return sendError(res, error.statusCode || 400, error.message || "知识条目安全校验失败", {
+        code: error.code || "KNOWLEDGE_GOVERNANCE_BLOCKED",
+        details: error.details || null,
+      });
+    }
     data.knowledgeDocuments.unshift(doc);
     saveData(data);
     return sendJson(res, 201, { doc, state: buildClientState(data) });
   }
 
   const knowledgeMatch = pathname.match(/^\/api\/knowledge\/([^/]+)$/);
+  const knowledgeVersionsMatch = pathname.match(/^\/api\/knowledge\/([^/]+)\/versions$/);
+  if (method === "GET" && knowledgeVersionsMatch) {
+    const documentId = knowledgeVersionsMatch[1];
+    const document = data.knowledgeDocuments.find((item) => item.id === documentId);
+    if (!document) return sendError(res, 404, "知识条目不存在");
+    try {
+      assertKnowledgeWorkspaceAccess(document, activeKnowledgeWorkspaceAccountId(data));
+    } catch (error) {
+      return sendError(res, error.statusCode || 403, error.message, { code: error.code });
+    }
+    const accountId = activeKnowledgeWorkspaceAccountId(data);
+    return sendJson(res, 200, {
+      documentId,
+      versions: redactSecrets((data.knowledgeDocumentVersions || [])
+        .filter((entry) => entry.documentId === documentId && (!entry.workspaceAccountId || entry.workspaceAccountId === accountId))
+        .sort((left, right) => Number(right.version || 0) - Number(left.version || 0))),
+      auditEvents: (data.knowledgeAuditEvents || [])
+        .filter((entry) => entry.documentId === documentId && (!entry.workspaceAccountId || entry.workspaceAccountId === accountId)),
+    });
+  }
   if (method === "PUT" && knowledgeMatch) {
     const body = await parseJson(req);
     const index = data.knowledgeDocuments.findIndex((item) => item.id === knowledgeMatch[1]);
-    if (index === -1) return sendError(res, 404, "鐭ヨ瘑鏉＄洰涓嶅瓨锟?");
+    if (index === -1) return sendError(res, 404, "知识条目不存在");
     const existing = normalizeKnowledgeDocument(data.knowledgeDocuments[index]);
-    const doc = normalizeKnowledgeDocument({
-      ...existing,
-      title: body.title,
-      type: body.type,
-      source: body.source,
-      status: body.status,
-      tags: body.tags,
-      aliases: body.aliases,
-      question: body.question,
-      answer: body.answer,
-      content: body.content,
-      updatedAt: now(),
-    });
+    let doc;
+    try {
+      doc = createGovernedKnowledgeMutation(data, {
+        ...existing,
+        title: body.title,
+        type: body.type,
+        source: body.source,
+        status: body.status,
+        tags: body.tags,
+        aliases: body.aliases,
+        question: body.question,
+        answer: body.answer,
+        content: body.content,
+        dataClassification: body.dataClassification || existing.dataClassification,
+        updatedAt: now(),
+      }, { existing, action: "update" });
+    } catch (error) {
+      return sendError(res, error.statusCode || 400, error.message || "知识条目安全校验失败", {
+        code: error.code || "KNOWLEDGE_GOVERNANCE_BLOCKED",
+        details: error.details || null,
+      });
+    }
     if (!doc.content && (!doc.question || !doc.answer)) {
-      return sendError(res, 400, "鐭ヨ瘑鏉＄洰闇€瑕佸唴瀹癸紝鎴栧～鍐欏鎴烽棶棰樺拰鏍囧噯鍥炲");
+      return sendError(res, 400, "知识条目需要填写内容，或同时填写客户问题和标准回复");
     }
     data.knowledgeDocuments[index] = doc;
     saveData(data);
@@ -37633,13 +38453,21 @@ async function handleApi(req, res, url) {
   if (method === "PATCH" && knowledgeStatusMatch) {
     const body = await parseJson(req);
     const index = data.knowledgeDocuments.findIndex((item) => item.id === knowledgeStatusMatch[1]);
-    if (index === -1) return sendError(res, 404, "鐭ヨ瘑鏉＄洰涓嶅瓨锟?");
+    if (index === -1) return sendError(res, 404, "知识条目不存在");
     const nextStatus = body.status === "inactive" ? "inactive" : "active";
-    const doc = normalizeKnowledgeDocument({
-      ...data.knowledgeDocuments[index],
-      status: nextStatus,
-      updatedAt: now(),
-    });
+    const existing = normalizeKnowledgeDocument(data.knowledgeDocuments[index]);
+    let doc;
+    try {
+      doc = createGovernedKnowledgeMutation(data, {
+        ...existing,
+        status: nextStatus,
+        updatedAt: now(),
+      }, { existing, action: "status_change" });
+    } catch (error) {
+      return sendError(res, error.statusCode || 403, error.message || "知识条目权限校验失败", {
+        code: error.code || "KNOWLEDGE_GOVERNANCE_BLOCKED",
+      });
+    }
     data.knowledgeDocuments[index] = doc;
     saveData(data);
     return sendJson(res, 200, { doc, state: buildClientState(data) });
@@ -37649,25 +38477,33 @@ async function handleApi(req, res, url) {
   if (method === "POST" && ticketMatch) {
     const body = await parseJson(req);
     const ticket = data.tickets.find((item) => item.id === ticketMatch[1]);
-    if (!ticket) return sendError(res, 404, "宸ュ崟涓嶅瓨锟?");
+    if (!ticket) return sendError(res, 404, "工单不存在");
     ticket.status = "resolved";
-    ticket.resolution = String(body.resolution || "浜哄伐宸插锟?").trim();
+    ticket.resolution = String(body.resolution || "人工已处理").trim();
     ticket.updatedAt = now();
     appendMessage(data, ticket.conversationId, "human", ticket.resolution, { ticketId: ticket.id });
     if (body.saveToKnowledge) {
-      data.knowledgeDocuments.unshift(normalizeKnowledgeDocument({
-        id: id("doc"),
-        title: `浜哄伐娌夋穩${ticket.title}`,
-        type: "FAQ",
-        source: "human_resolution",
-        status: "active",
-        tags: ["浜哄伐娌夋穩", "宸ュ崟"],
-        question: ticket.customerMessage,
-        answer: ticket.resolution,
-        aliases: [],
-        content: `闂${ticket.customerMessage}\n绛旀${ticket.resolution}`,
-        updatedAt: now(),
-      }));
+      try {
+        data.knowledgeDocuments.unshift(createGovernedKnowledgeMutation(data, {
+          id: id("doc"),
+          title: `人工沉淀：${ticket.title}`,
+          type: "Human Resolution",
+          source: "human_resolution",
+          status: "active",
+          tags: ["人工沉淀", "工单"],
+          question: ticket.customerMessage,
+          answer: ticket.resolution,
+          aliases: [],
+          content: `客户问题：${ticket.customerMessage}\n人工回复：${ticket.resolution}`,
+          dataClassification: "internal",
+          updatedAt: now(),
+        }, { action: "ticket_resolution_create" }));
+      } catch (error) {
+        return sendError(res, error.statusCode || 400, error.message || "工单知识沉淀安全校验失败", {
+          code: error.code || "KNOWLEDGE_GOVERNANCE_BLOCKED",
+          details: error.details || null,
+        });
+      }
     }
     saveData(data);
     return sendJson(res, 200, { ticket, state: buildClientState(data) });

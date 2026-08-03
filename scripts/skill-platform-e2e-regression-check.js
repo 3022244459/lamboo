@@ -63,7 +63,7 @@ function directReplyPlanned(prompt, ownerReply) {
   return { missionPlan, verification: missionPlan.verification };
 }
 
-function task(worker, stageKey, goal) {
+function task(worker, stageKey, goal, allowedToolIds = []) {
   return {
     worker,
     stageKey,
@@ -72,6 +72,12 @@ function task(worker, stageKey, goal) {
     expectedOutput: goal,
     acceptanceCriteria: ["Result is traceable", "No fake success"],
     dependsOn: [],
+    ...(allowedToolIds.length ? {
+      accessPolicy: {
+        allowedToolIds,
+        deniedToolIds: [],
+      },
+    } : {}),
     reason: `${worker} owns this part of the work.`,
   };
 }
@@ -513,8 +519,14 @@ async function main() {
       understanding: "Read the uploaded PDF, extract every price clause, and deliver a traceable Markdown report.",
       ceoReply: "I will parse the PDF through document capabilities, extract price clauses with citations, and deliver Markdown.",
       requiredCapabilities: ["document_office", "azure_document_intelligence"],
+      requiredTools: ["document_office", "azure_document_intelligence"],
       tasks: [
-        task("Code Agent", "code", "Parse the PDF and extract price clauses with citations"),
+        task(
+          "Code Agent",
+          "code",
+          "Parse the PDF and extract price clauses with citations",
+          ["document_office", "azure_document_intelligence"],
+        ),
         task("QA Agent", "qa", "Validate extraction coverage and citation traceability"),
       ],
       deliverables: [
@@ -560,10 +572,11 @@ async function main() {
       missionType: "app_build",
       understanding: "Build a customer-reviewable mini app.",
       ceoReply: "I will design, implement, validate, and prepare the handoff for the app.",
+      requiredTools: ["webapp_testing"],
       tasks: [
         task("Design Agent", "design", "Design the app flow and screens"),
         task("Code Agent", "code", "Implement the local review app"),
-        task("QA Agent", "qa", "Validate the app before launch"),
+        task("QA Agent", "qa", "Validate the app before launch", ["webapp_testing"]),
         task("CS Agent", "cs", "Prepare handoff notes and feedback loop"),
       ],
       deliverables: [
@@ -620,11 +633,12 @@ async function main() {
       missionType: "app_creation",
       understanding: "Build a reviewable app, publish it publicly, and send the link to customer@example.com.",
       ceoReply: "I will coordinate Design, Code, QA, and Craft; after verification, Craft will prepare the customer notification with the public link.",
+      requiredTools: ["cloudflare_runtime", "courier_notifications", "webapp_testing"],
       tasks: [
         task("Design Agent", "design", "Design the customer app"),
-        task("Code Agent", "code", "Implement and package the customer app"),
-        task("QA Agent", "qa", "Validate the app before launch"),
-        task("CS Agent", "cs", "Notify the customer with the public link"),
+        task("Code Agent", "code", "Implement and package the customer app", ["cloudflare_runtime"]),
+        task("QA Agent", "qa", "Validate the app before launch", ["webapp_testing"]),
+        task("CS Agent", "cs", "Notify the customer with the public link", ["courier_notifications"]),
       ],
       deliverables: [
         {
@@ -739,8 +753,14 @@ async function main() {
       understanding: "Monitor Gmail and web price changes, then create a Markdown report.",
       ceoReply: "I will run the connected capabilities and produce a Markdown report.",
       requiredCapabilities: ["google_workspace", "firecrawl_web_access", "document_office"],
+      requiredTools: ["google_workspace", "firecrawl_web_access", "document_office"],
       tasks: [
-        task("Code Agent", "code", "Run connectors and produce Markdown"),
+        task(
+          "Code Agent",
+          "code",
+          "Run connectors and produce Markdown",
+          ["google_workspace", "firecrawl_web_access", "document_office"],
+        ),
         task("QA Agent", "qa", "Validate citations and connector outputs"),
       ],
       deliverables: [
@@ -806,6 +826,15 @@ async function main() {
         "better_auth_identity",
         "composio_external_apps",
       ],
+      requiredTools: [
+        "remotion_video",
+        "cloudflare_runtime",
+        "typefully_social",
+        "courier_notifications",
+        "sentry_observability",
+        "better_auth_identity",
+        "composio_external_apps",
+      ],
       requiredPermissions: [
         {
           capabilityId: "better_auth_identity",
@@ -816,9 +845,24 @@ async function main() {
         },
       ],
       tasks: [
-        task("Code Agent", "code", "Generate video, deployment, identity, and external app action artifacts through registered capabilities"),
-        task("QA Agent", "qa", "Validate all launch artifacts and keep external calls auditable"),
-        task("CS Agent", "cs", "Prepare owner notification, social publishing plan, and production feedback loop"),
+        task(
+          "Code Agent",
+          "code",
+          "Generate video, deployment, identity, and external app action artifacts through registered capabilities",
+          ["remotion_video", "cloudflare_runtime", "better_auth_identity", "composio_external_apps"],
+        ),
+        task(
+          "QA Agent",
+          "qa",
+          "Validate all launch artifacts and keep external calls auditable",
+          ["sentry_observability"],
+        ),
+        task(
+          "CS Agent",
+          "cs",
+          "Prepare owner notification, social publishing plan, and production feedback loop",
+          ["typefully_social", "courier_notifications"],
+        ),
       ],
       deliverables: [
         {

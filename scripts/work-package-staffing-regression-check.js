@@ -109,7 +109,7 @@ const permissionPlan = staffMissionPlan({
     departmentId: "operations",
     accessPolicy: { requiredPermissions: ["notification:send"] },
   }],
-}, { enforceRolePermissions: true });
+});
 assert.strictEqual(permissionPlan.tasks[0].roleId, "content_operator", "staffing should enforce the role access policy");
 
 const blockedPlan = staffMissionPlan({
@@ -122,6 +122,22 @@ const blockedPlan = staffMissionPlan({
 }, { enforceRolePermissions: true });
 assert.strictEqual(blockedPlan.staffing.status, "blocked");
 assert.strictEqual(blockedPlan.staffing.blocked[0].workPackageId, "forbidden");
+
+const defaultBlockedPlan = staffMissionPlan({
+  tasks: [{
+    ...task("default_forbidden", "code", ["frontend_development"]),
+    accessPolicy: { requiredPermissions: ["permission_that_no_role_has"] },
+  }],
+});
+assert.strictEqual(defaultBlockedPlan.staffing.status, "blocked", "role permissions must be fail-closed without an opt-in flag");
+
+const toolPolicyConflict = buildWorkPackageGraph({
+  tasks: [{
+    ...task("conflicting_tools", "code", ["backend_development"]),
+    accessPolicy: { allowedToolIds: ["document_office"], deniedToolIds: ["document-office"] },
+  }],
+});
+assert(toolPolicyConflict.validation.blocking.some((entry) => entry.code === "WORK_PACKAGE_TOOL_POLICY_CONFLICT"));
 
 const budgetGraph = buildWorkPackageGraph({
   tasks: [{

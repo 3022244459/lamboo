@@ -22,6 +22,7 @@ const ENTITY_TABLE_KEYS = {
   organizationAssignments: "organization_assignments",
   organizationEvents: "organization_events",
   executionRuns: "execution_runs",
+  executionSlots: "execution_slots",
   workPackages: "work_packages",
   executionEvents: "execution_events",
   artifactRelations: "artifact_relations",
@@ -403,6 +404,19 @@ function workflowPostgresSchemaStatements(tables = workflowPostgresTableNames())
       state JSONB NOT NULL DEFAULT '{}'::jsonb,
       PRIMARY KEY (account_id, execution_id)
     )`,
+    `CREATE TABLE IF NOT EXISTS ${tables.executionSlots} (
+      slot_id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL,
+      mission_id TEXT NOT NULL DEFAULT '',
+      work_package_id TEXT NOT NULL DEFAULT '',
+      lease_owner TEXT NOT NULL,
+      lease_token TEXT NOT NULL,
+      lease_expires_at TIMESTAMPTZ NOT NULL,
+      heartbeat_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      acquired_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      data JSONB NOT NULL DEFAULT '{}'::jsonb
+    )`,
     `CREATE TABLE IF NOT EXISTS ${tables.workPackages} (
       account_id TEXT NOT NULL,
       execution_id TEXT NOT NULL,
@@ -507,6 +521,8 @@ function workflowPostgresSchemaStatements(tables = workflowPostgresTableNames())
     `CREATE INDEX IF NOT EXISTS ${tables.organizationEvents}_mission_idx ON ${tables.organizationEvents} (account_id, mission_id, occurred_at DESC)`,
     `CREATE INDEX IF NOT EXISTS ${tables.executionRuns}_recover_idx ON ${tables.executionRuns} (status, lease_expires_at, updated_at)`,
     `CREATE INDEX IF NOT EXISTS ${tables.executionRuns}_mission_idx ON ${tables.executionRuns} (account_id, mission_id, updated_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS ${tables.executionSlots}_account_idx ON ${tables.executionSlots} (account_id, lease_expires_at)`,
+    `CREATE INDEX IF NOT EXISTS ${tables.executionSlots}_expiry_idx ON ${tables.executionSlots} (lease_expires_at)`,
     `CREATE INDEX IF NOT EXISTS ${tables.workPackages}_mission_idx ON ${tables.workPackages} (account_id, mission_id, status, updated_at DESC)`,
     `CREATE INDEX IF NOT EXISTS ${tables.executionEvents}_stream_idx ON ${tables.executionEvents} (account_id, execution_id, sequence ASC)`,
     `CREATE INDEX IF NOT EXISTS ${tables.artifactRelations}_package_idx ON ${tables.artifactRelations} (account_id, execution_id, work_package_id)`,
@@ -531,6 +547,24 @@ function normalizeExecutionIdentity(input = {}) {
     throw error;
   }
   return { accountId, missionId, executionId };
+}
+
+function normalizeExecutionSlotIdentity(input = {}) {
+  const accountId = text(input.accountId);
+  const slotId = text(input.slotId);
+  const ownerId = text(input.ownerId);
+  if (!accountId || !slotId || !ownerId) {
+    const error = new Error("Distributed execution slot requires accountId, slotId, and ownerId.");
+    error.code = "WORKFLOW_EXECUTION_SLOT_IDENTITY_REQUIRED";
+    throw error;
+  }
+  return {
+    accountId,
+    slotId,
+    ownerId,
+    missionId: text(input.missionId),
+    workPackageId: text(input.workPackageId),
+  };
 }
 
 function normalizeExecutionTransition(input = {}) {
@@ -619,6 +653,7 @@ function workflowWorkspaceContentHash(value = {}) {
 function createWorkflowExecutionMemoryJournal(options = {}) {
   const clock = typeof options.clock === "function" ? options.clock : () => Date.now();
   const executions = new Map();
+  const executionSlots = new Map();
   const workPackages = new Map();
   const events = new Map();
   const artifacts = new Map();
@@ -634,6 +669,114 @@ function createWorkflowExecutionMemoryJournal(options = {}) {
   };
   const iso = (value = nowMs()) => new Date(value).toISOString();
   const copy = (value) => value ? cloneJson(value) : null;
+
+  function removeExpiredExecutionSlots(timestamp = nowMs()) {
+    let removed = 0;
+    for (const [slotId, slot] of executionSlots.entries()) {
+      if (slot.leaseExpiresAt > timestamp) continue;
+      executionSlots.delete(slotId);
+      removed += 1;
+    }
+    return removed;
+  }
+
+  async function acquireExecutionSlot(input = {}) {
+    const identity = normalizeExecutionSlotIdentity(input);
+    const timestamp = nowMs();
+    removeExpiredExecutionSlots(timestamp);
+    const globalLimit = Math.max(1, Math.min(128, Math.floor(number(input.globalLimit, 4))));
+    const accountLimit = Math.max(1, Math.min(globalLimit, Math.floor(number(input.accountLimit, 2))));
+    const ttlMs = Math.max(15000, Math.min(10 * 60 * 1000, number(input.ttlMs, 90000)));
+    const current = executionSlots.get(identity.slotId);
+    if (current && current.ownerId !== identity.ownerId && current.leaseExpiresAt > timestamp) {
+      return { ok: true, enabled: true, acquired: false, ...identity, conflict: "slot_owned_by_other_runtime" };
+    }
+    const active = [...executionSlots.values()];
+    const activeExcludingCurrent = current ? active.filter((slot) => slot.slotId !== identity.slotId) : active;
+    const globalActiveCount = activeExcludingCurrent.length;
+    const accountActiveCount = activeExcludingCurrent.filter((slot) => slot.accountId === identity.accountId).length;
+    if (globalActiveCount >= globalLimit || accountActiveCount >= accountLimit) {
+      return {
+        ok: true,
+        enabled: true,
+        acquired: false,
+        ...identity,
+        globalLimit,
+        accountLimit,
+        globalActiveCount,
+        accountActiveCount,
+      };
+    }
+    const leaseToken = text(input.leaseToken || crypto.randomUUID());
+    const row = {
+      ...identity,
+      leaseToken,
+      leaseExpiresAt: timestamp + ttlMs,
+      heartbeatAt: iso(timestamp),
+      acquiredAt: current?.acquiredAt || iso(timestamp),
+      updatedAt: iso(timestamp),
+      data: safeData(input.data || {}),
+    };
+    executionSlots.set(identity.slotId, row);
+    return {
+      ok: true,
+      enabled: true,
+      acquired: true,
+      ...identity,
+      leaseToken,
+      ttlMs,
+      globalLimit,
+      accountLimit,
+      globalActiveCount: globalActiveCount + 1,
+      accountActiveCount: accountActiveCount + 1,
+      row: copy(row),
+    };
+  }
+
+  async function heartbeatExecutionSlot(input = {}) {
+    const identity = normalizeExecutionSlotIdentity(input);
+    const slot = executionSlots.get(identity.slotId);
+    const timestamp = nowMs();
+    const ttlMs = Math.max(15000, Math.min(10 * 60 * 1000, number(input.ttlMs, 90000)));
+    if (!slot || slot.leaseToken !== text(input.leaseToken) || slot.leaseExpiresAt <= timestamp) {
+      return { ok: true, enabled: true, renewed: false, ...identity };
+    }
+    slot.heartbeatAt = iso(timestamp);
+    slot.leaseExpiresAt = timestamp + ttlMs;
+    slot.updatedAt = iso(timestamp);
+    return { ok: true, enabled: true, renewed: true, ...identity, row: copy(slot) };
+  }
+
+  async function releaseExecutionSlot(input = {}) {
+    const identity = normalizeExecutionSlotIdentity(input);
+    const slot = executionSlots.get(identity.slotId);
+    if (!slot || (text(input.leaseToken) && slot.leaseToken !== text(input.leaseToken))) {
+      return { ok: true, enabled: true, released: false, ...identity };
+    }
+    executionSlots.delete(identity.slotId);
+    return { ok: true, enabled: true, released: true, ...identity };
+  }
+
+  async function executionSlotHealth(input = {}) {
+    const timestamp = nowMs();
+    const expiredCount = [...executionSlots.values()].filter((slot) => slot.leaseExpiresAt <= timestamp).length;
+    removeExpiredExecutionSlots(timestamp);
+    const active = [...executionSlots.values()];
+    const accountId = text(input.accountId);
+    const scoped = accountId ? active.filter((slot) => slot.accountId === accountId) : active;
+    return {
+      ok: true,
+      enabled: true,
+      mode: "memory",
+      activeCount: scoped.length,
+      globalActiveCount: active.length,
+      expiredReclaimedCount: expiredCount,
+      activeByAccount: Object.fromEntries([...new Set(active.map((slot) => slot.accountId))].sort().map((id) => [
+        id,
+        active.filter((slot) => slot.accountId === id).length,
+      ])),
+    };
+  }
 
   async function acquireExecutionLease(input = {}) {
     const identity = normalizeExecutionIdentity(input);
@@ -850,6 +993,10 @@ function createWorkflowExecutionMemoryJournal(options = {}) {
   return {
     enabled: true,
     mode: "memory",
+    acquireExecutionSlot,
+    heartbeatExecutionSlot,
+    releaseExecutionSlot,
+    executionSlotHealth,
     acquireExecutionLease,
     heartbeatExecutionLease,
     appendExecutionTransition,
@@ -864,8 +1011,9 @@ function createWorkflowExecutionMemoryJournal(options = {}) {
         ok: true,
         enabled: true,
         mode: "memory",
-        counts: { executions: executions.size, workPackages: workPackages.size, events: events.size },
+        counts: { executions: executions.size, executionSlots: executionSlots.size, workPackages: workPackages.size, events: events.size },
         executions: await executionHealth(),
+        executionSlots: await executionSlotHealth(),
       };
     },
     async close() {},
@@ -2023,6 +2171,138 @@ function createWorkflowPostgresMirror({ env = process.env, logger = console } = 
     flushScheduledWrites();
   }
 
+  async function acquireExecutionSlot(input = {}) {
+    const identity = normalizeExecutionSlotIdentity(input);
+    const globalLimit = Math.max(1, Math.min(128, Math.floor(number(input.globalLimit, 4))));
+    const accountLimit = Math.max(1, Math.min(globalLimit, Math.floor(number(input.accountLimit, 2))));
+    const ttlMs = Math.max(15000, Math.min(10 * 60 * 1000, number(input.ttlMs, 90000)));
+    const leaseToken = text(input.leaseToken || crypto.randomUUID());
+    if (!enabled) return { ok: true, enabled: false, acquired: true, ...identity, leaseToken, ttlMs, globalLimit, accountLimit };
+    await ensureSchema();
+    const client = await getPool().connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`${tables.executionSlots}:quota`]);
+      await client.query(`DELETE FROM ${tables.executionSlots} WHERE lease_expires_at <= NOW()`);
+      await client.query(
+        `DELETE FROM ${tables.executionSlots} WHERE slot_id=$1 AND lease_owner=$2`,
+        [identity.slotId, identity.ownerId],
+      );
+      const counts = await client.query(
+        `SELECT COUNT(*)::int AS global_active_count,
+                COUNT(*) FILTER (WHERE account_id=$1)::int AS account_active_count
+         FROM ${tables.executionSlots}
+         WHERE lease_expires_at > NOW()`,
+        [identity.accountId],
+      );
+      const globalActiveCount = number(counts.rows[0]?.global_active_count, 0);
+      const accountActiveCount = number(counts.rows[0]?.account_active_count, 0);
+      if (globalActiveCount >= globalLimit || accountActiveCount >= accountLimit) {
+        await client.query("COMMIT");
+        return {
+          ok: true,
+          enabled: true,
+          acquired: false,
+          ...identity,
+          globalLimit,
+          accountLimit,
+          globalActiveCount,
+          accountActiveCount,
+        };
+      }
+      const inserted = await client.query(
+        `INSERT INTO ${tables.executionSlots}
+         (slot_id, account_id, mission_id, work_package_id, lease_owner, lease_token, lease_expires_at, heartbeat_at, acquired_at, updated_at, data)
+         VALUES ($1,$2,$3,$4,$5,$6,NOW() + ($7 * INTERVAL '1 millisecond'),NOW(),NOW(),NOW(),$8::jsonb)
+         ON CONFLICT (slot_id) DO NOTHING
+         RETURNING slot_id, account_id, mission_id, work_package_id, lease_owner, lease_token, lease_expires_at, heartbeat_at, acquired_at`,
+        [identity.slotId, identity.accountId, identity.missionId, identity.workPackageId, identity.ownerId, leaseToken, ttlMs, JSON.stringify(safeData(input.data || {}))],
+      );
+      await client.query("COMMIT");
+      return {
+        ok: true,
+        enabled: true,
+        acquired: inserted.rows.length === 1,
+        ...identity,
+        leaseToken,
+        ttlMs,
+        globalLimit,
+        accountLimit,
+        globalActiveCount: globalActiveCount + (inserted.rows.length ? 1 : 0),
+        accountActiveCount: accountActiveCount + (inserted.rows.length ? 1 : 0),
+        row: inserted.rows[0] || null,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function heartbeatExecutionSlot(input = {}) {
+    const identity = normalizeExecutionSlotIdentity(input);
+    const ttlMs = Math.max(15000, Math.min(10 * 60 * 1000, number(input.ttlMs, 90000)));
+    if (!enabled) return { ok: true, enabled: false, renewed: true, ...identity };
+    await ensureSchema();
+    const result = await getPool().query(
+      `UPDATE ${tables.executionSlots}
+       SET heartbeat_at=NOW(), lease_expires_at=NOW() + ($5 * INTERVAL '1 millisecond'), updated_at=NOW()
+       WHERE slot_id=$1 AND account_id=$2 AND lease_owner=$3 AND lease_token=$4 AND lease_expires_at > NOW()
+       RETURNING lease_expires_at, heartbeat_at`,
+      [identity.slotId, identity.accountId, identity.ownerId, text(input.leaseToken), ttlMs],
+    );
+    return { ok: true, enabled: true, renewed: result.rows.length === 1, ...identity, row: result.rows[0] || null };
+  }
+
+  async function releaseExecutionSlot(input = {}) {
+    const identity = normalizeExecutionSlotIdentity(input);
+    if (!enabled) return { ok: true, enabled: false, released: true, ...identity };
+    await ensureSchema();
+    const result = await getPool().query(
+      `DELETE FROM ${tables.executionSlots}
+       WHERE slot_id=$1 AND account_id=$2 AND lease_owner=$3 AND ($4='' OR lease_token=$4)
+       RETURNING slot_id`,
+      [identity.slotId, identity.accountId, identity.ownerId, text(input.leaseToken)],
+    );
+    return { ok: true, enabled: true, released: result.rows.length === 1, ...identity };
+  }
+
+  async function executionSlotHealth(input = {}) {
+    if (!enabled) return { ok: true, enabled: false, mode: "off", activeCount: 0, globalActiveCount: 0, expiredReclaimedCount: 0, activeByAccount: {} };
+    await ensureSchema();
+    const accountId = text(input.accountId);
+    const client = await getPool().connect();
+    try {
+      await client.query("BEGIN");
+      const reclaimed = await client.query(`DELETE FROM ${tables.executionSlots} WHERE lease_expires_at <= NOW() RETURNING slot_id`);
+      const counts = await client.query(
+        `SELECT account_id, COUNT(*)::int AS active_count
+         FROM ${tables.executionSlots}
+         WHERE lease_expires_at > NOW()
+         GROUP BY account_id
+         ORDER BY account_id`,
+      );
+      await client.query("COMMIT");
+      const activeByAccount = Object.fromEntries(counts.rows.map((row) => [text(row.account_id), number(row.active_count, 0)]));
+      const globalActiveCount = Object.values(activeByAccount).reduce((sum, count) => sum + number(count, 0), 0);
+      return {
+        ok: true,
+        enabled: true,
+        mode: "postgres",
+        activeCount: accountId ? number(activeByAccount[accountId], 0) : globalActiveCount,
+        globalActiveCount,
+        expiredReclaimedCount: reclaimed.rows.length,
+        activeByAccount,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async function acquireExecutionLease(input = {}) {
     const identity = normalizeExecutionIdentity(input);
     const ownerId = text(input.ownerId);
@@ -2508,7 +2788,14 @@ function createWorkflowPostgresMirror({ env = process.env, logger = console } = 
       const result = await getPool().query(`SELECT COUNT(*)::int AS count FROM ${table}`);
       counts[key] = Number(result.rows[0]?.count || 0);
     }
-    return { ok: true, enabled: true, mode, counts, executions: await executionHealth() };
+    return {
+      ok: true,
+      enabled: true,
+      mode,
+      counts,
+      executions: await executionHealth(),
+      executionSlots: await executionSlotHealth(),
+    };
   }
 
   async function close() {
@@ -2536,6 +2823,10 @@ function createWorkflowPostgresMirror({ env = process.env, logger = console } = 
     listAccountWorkspaces,
     schedule,
     scheduleAccountWorkspace,
+    acquireExecutionSlot,
+    heartbeatExecutionSlot,
+    releaseExecutionSlot,
+    executionSlotHealth,
     acquireExecutionLease,
     heartbeatExecutionLease,
     appendExecutionTransition,

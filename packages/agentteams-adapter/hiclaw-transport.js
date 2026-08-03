@@ -3,6 +3,7 @@ const {
   buildHiClawTaskHandoff,
   runtimeLock,
 } = require("./hiclaw-protocol");
+const crypto = require("crypto");
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -212,8 +213,11 @@ function matrixMessageContent(leaderMatrixUserId, handoff = {}) {
   return {
     msgtype: "m.text",
     body: plainBody,
-    format: "org.matrix.custom.html",
-    formatted_body: `<p><a href="https://matrix.to/#/${encodeURIComponent(mention)}">${escapeHtml(mention)}</a></p><pre>${escapeHtml(handoff.body)}</pre>`,
+    // Do not duplicate the complete Mission contract into formatted_body.
+    // Matrix homeservers commonly cap event bodies at 64 KiB; the HTML copy
+    // made a valid 30 KiB handoff become a 66 KiB request and fail with 413.
+    // The plain body still contains both the human-readable DAG and the exact
+    // machine-readable contract consumed by the HiClaw Team Leader.
     "m.mentions": { user_ids: mention ? [mention] : [] },
     "com.lamboo.mission": {
       mission_id: handoff.missionId,
@@ -221,6 +225,163 @@ function matrixMessageContent(leaderMatrixUserId, handoff = {}) {
       contract_version: handoff.contract?.version,
     },
   };
+}
+
+function sha256(value = "") {
+  return crypto.createHash("sha256").update(String(value || ""), "utf8").digest("hex");
+}
+
+function splitUtf8ByByteLength(value = "", maxBytes = 20_000) {
+  const limit = Math.max(1024, Number(maxBytes || 20_000));
+  const chunks = [];
+  let chunk = "";
+  let chunkBytes = 0;
+  for (const character of String(value || "")) {
+    const characterBytes = Buffer.byteLength(character, "utf8");
+    if (chunk && chunkBytes + characterBytes > limit) {
+      chunks.push(chunk);
+      chunk = "";
+      chunkBytes = 0;
+    }
+    chunk += character;
+    chunkBytes += characterBytes;
+  }
+  if (chunk || !chunks.length) chunks.push(chunk);
+  return chunks;
+}
+
+function matrixHandoffChunkContent(leaderMatrixUserId, handoff = {}, chunk = "", index = 0, total = 1, digest = "") {
+  const mention = String(leaderMatrixUserId || "").trim();
+  const chunkNumber = index + 1;
+  const header = [
+    mention,
+    `[LAMBOO_HANDOFF_CHUNK ${chunkNumber}/${total}]`,
+    `mission=${handoff.missionId}`,
+    `trace=${handoff.traceId}`,
+    `sha256=${digest}`,
+    `contract=${handoff.contract?.version || ""}`,
+  ].filter(Boolean).join(" ");
+  const instruction = chunkNumber === total
+    ? "\n[LAMBOO_HANDOFF_COMMIT] Reassemble all chunks in ascending order, verify the SHA-256 digest, then execute the exact contract. Do not execute a partial handoff."
+    : "";
+  return {
+    msgtype: "m.text",
+    body: `${header}\n${chunk}${instruction}`,
+    "m.mentions": { user_ids: mention ? [mention] : [] },
+    "com.lamboo.mission": {
+      mission_id: handoff.missionId,
+      trace_id: handoff.traceId,
+      contract_version: handoff.contract?.version,
+      transport_mode: "matrix_chunks",
+      chunk_index: chunkNumber,
+      chunk_count: total,
+      sha256: digest,
+      commit: chunkNumber === total,
+    },
+  };
+}
+
+function buildMatrixHandoffFrames(leaderMatrixUserId, handoff = {}, options = {}) {
+  const eventBudgetBytes = Math.max(8192, Number(options.matrixEventBudgetBytes || 48_000));
+  const chunkPayloadBytes = Math.max(4096, Math.min(
+    Number(options.matrixChunkPayloadBytes || 20_000),
+    eventBudgetBytes - 4096,
+  ));
+  const directContent = matrixMessageContent(leaderMatrixUserId, handoff);
+  const directBytes = Buffer.byteLength(JSON.stringify(directContent), "utf8");
+  const digest = sha256(handoff.body);
+  if (options.forceChunkRetry !== true && directBytes <= eventBudgetBytes) {
+    return [{
+      mode: "matrix_single",
+      index: 0,
+      total: 1,
+      digest,
+      byteLength: directBytes,
+      transactionId: handoff.transactionId,
+      content: directContent,
+    }];
+  }
+  const chunks = splitUtf8ByByteLength(handoff.body, chunkPayloadBytes);
+  return chunks.map((chunk, index) => {
+    const content = matrixHandoffChunkContent(
+      leaderMatrixUserId,
+      handoff,
+      chunk,
+      index,
+      chunks.length,
+      digest,
+    );
+    const byteLength = Buffer.byteLength(JSON.stringify(content), "utf8");
+    if (byteLength > eventBudgetBytes) {
+      const error = new Error(`Matrix handoff chunk ${index + 1} exceeds the configured event byte budget.`);
+      error.code = "HICLAW_MATRIX_CHUNK_BUDGET_EXCEEDED";
+      error.status = 413;
+      throw error;
+    }
+    return {
+      mode: "matrix_chunks",
+      index,
+      total: chunks.length,
+      digest,
+      payload: chunk,
+      byteLength,
+      transactionId: `${handoff.transactionId}-chunk-${String(index + 1).padStart(4, "0")}`,
+      content,
+    };
+  });
+}
+
+async function sendMatrixHandoffFrames(fetchImpl, matrixUrl, leaderRoomId, config = {}, handoff = {}, leaderMatrixUserId = "", options = {}) {
+  let frames = buildMatrixHandoffFrames(leaderMatrixUserId, handoff, options);
+  const sentFrames = [];
+  for (const frame of frames) {
+    const eventPath = `/_matrix/client/v3/rooms/${encodeURIComponent(leaderRoomId)}/send/${encodeURIComponent(handoff.eventType)}/${encodeURIComponent(frame.transactionId)}`;
+    try {
+      const sent = await requestWithRetry(fetchImpl, `${matrixUrl}${eventPath}`, {
+        method: "PUT",
+        headers: authHeaders(config.matrixAccessToken, true),
+        body: frame.content,
+        timeoutMs: options.timeoutMs,
+      }, [], {
+        attempts: options.matrixSendAttempts || 6,
+        intervalMs: options.matrixSendRetryIntervalMs ?? 1000,
+      });
+      const eventId = String(sent.data?.event_id || "").trim();
+      if (!eventId) {
+        const error = new Error("Matrix accepted no traceable event id.");
+        error.code = "HICLAW_MATRIX_EVENT_ID_REQUIRED";
+        throw error;
+      }
+      sentFrames.push({ ...frame, eventId, httpStatus: sent.status, retryAttempts: sent.retryAttempts });
+    } catch (error) {
+      // A homeserver can enforce a smaller limit than the advertised/default
+      // budget. Retry only the transport stage with smaller frames; do not
+      // recreate the Team or rebuild the MissionPlan.
+      if (Number(error.status || 0) === 413 && frame.mode === "matrix_single" && !sentFrames.length) {
+        frames = buildMatrixHandoffFrames(leaderMatrixUserId, handoff, {
+          ...options,
+          matrixEventBudgetBytes: Math.min(Number(options.matrixEventBudgetBytes || 48_000), 24_000),
+          matrixChunkPayloadBytes: Math.min(Number(options.matrixChunkPayloadBytes || 20_000), 12_000),
+        });
+        return sendMatrixHandoffFrames(fetchImpl, matrixUrl, leaderRoomId, config, handoff, leaderMatrixUserId, {
+          ...options,
+          matrixEventBudgetBytes: Math.min(Number(options.matrixEventBudgetBytes || 48_000), 24_000),
+          matrixChunkPayloadBytes: Math.min(Number(options.matrixChunkPayloadBytes || 20_000), 12_000),
+          forceChunkRetry: true,
+        });
+      }
+      error.details = {
+        ...(error.details || {}),
+        transportMode: frame.mode,
+        chunkIndex: frame.index + 1,
+        chunkCount: frame.total,
+        sha256: frame.digest,
+        sentChunkCount: sentFrames.length,
+      };
+      throw error;
+    }
+  }
+  return sentFrames;
 }
 
 async function applyHiClawExecutionBundle(bundle = {}, config = {}, options = {}) {
@@ -266,13 +427,17 @@ async function applyHiClawExecutionBundle(bundle = {}, config = {}, options = {}
           actualLeader: existing.data.leaderName,
         });
       }
-      const updated = await request(fetchImpl, `${controllerUrl}${teamPath}`, {
-        method: "PUT",
-        headers: controllerHeaders,
-        body: updateTeamBody(teamResource),
-        timeoutMs: options.timeoutMs,
-      });
-      receipts.push({ operation: "update_team", httpStatus: updated.status, teamName });
+      if (!(options.reuseExistingReadyTeam === true && teamReady(existing.data))) {
+        const updated = await request(fetchImpl, `${controllerUrl}${teamPath}`, {
+          method: "PUT",
+          headers: controllerHeaders,
+          body: updateTeamBody(teamResource),
+          timeoutMs: options.timeoutMs,
+        });
+        receipts.push({ operation: "update_team", httpStatus: updated.status, teamName });
+      } else {
+        receipts.push({ operation: "reuse_ready_team", httpStatus: existing.status, teamName });
+      }
     }
 
     const maxPollAttempts = Math.max(1, Number(options.maxPollAttempts || 30));
@@ -371,29 +536,32 @@ async function applyHiClawExecutionBundle(bundle = {}, config = {}, options = {}
     }
 
     const handoff = teamProjection.taskHandoff || buildHiClawTaskHandoff(bundle, teamProjection);
-    const eventPath = `/_matrix/client/v3/rooms/${encodeURIComponent(leaderRoomId)}/send/${encodeURIComponent(handoff.eventType)}/${encodeURIComponent(handoff.transactionId)}`;
-    const sent = await requestWithRetry(fetchImpl, `${matrixUrl}${eventPath}`, {
-      method: "PUT",
-      headers: authHeaders(config.matrixAccessToken, true),
-      body: matrixMessageContent(leaderMatrixUserId, handoff),
-      timeoutMs: options.timeoutMs,
-    }, [], {
-      attempts: options.matrixSendAttempts || 6,
-      intervalMs: options.matrixSendRetryIntervalMs ?? 1000,
-    });
-    const eventId = String(sent.data?.event_id || "").trim();
-    if (!eventId) {
-      return safeFailure("HICLAW_MATRIX_EVENT_ID_REQUIRED", "Matrix accepted no traceable event id.", { teamName, leaderRoomId });
-    }
+    const sentFrames = await sendMatrixHandoffFrames(
+      fetchImpl,
+      matrixUrl,
+      leaderRoomId,
+      config,
+      handoff,
+      leaderMatrixUserId,
+      options,
+    );
+    const eventId = sentFrames[sentFrames.length - 1]?.eventId || "";
+    const transportMode = sentFrames[0]?.mode || "matrix_single";
+    const contractSha256 = sentFrames[0]?.digest || sha256(handoff.body);
     receipts.push({
       operation: "dispatch_task_handoff",
-      httpStatus: sent.status,
+      httpStatus: sentFrames[sentFrames.length - 1]?.httpStatus || 0,
       teamName,
       leaderName,
       leaderRoomId,
       matrixEventId: eventId,
       transactionId: handoff.transactionId,
-      retryAttempts: sent.retryAttempts,
+      retryAttempts: sentFrames.reduce((sum, frame) => sum + Number(frame.retryAttempts || 0), 0),
+      transportMode,
+      chunkCount: sentFrames.length,
+      byteLength: Buffer.byteLength(handoff.body, "utf8"),
+      sha256: contractSha256,
+      matrixEventIds: sentFrames.map((frame) => frame.eventId),
     });
     return {
       status: "dispatched",
@@ -411,8 +579,13 @@ async function applyHiClawExecutionBundle(bundle = {}, config = {}, options = {}
       },
       handoff: {
         matrixEventId: eventId,
+        matrixEventIds: sentFrames.map((frame) => frame.eventId),
         transactionId: handoff.transactionId,
         contractVersion: handoff.contract?.version,
+        transportMode,
+        chunkCount: sentFrames.length,
+        byteLength: Buffer.byteLength(handoff.body, "utf8"),
+        sha256: contractSha256,
       },
       receipts,
       eventualConsistencyMisses,
@@ -421,7 +594,11 @@ async function applyHiClawExecutionBundle(bundle = {}, config = {}, options = {}
     };
   } catch (error) {
     return {
-      ...safeFailure("HICLAW_APPLY_FAILED", error, { teamName, leaderName }),
+      ...safeFailure("HICLAW_APPLY_FAILED", error, {
+        teamName,
+        leaderName,
+        ...(error?.details || {}),
+      }),
       receipts,
     };
   }
@@ -552,9 +729,11 @@ async function sendHiClawLeaderMessage(config = {}, options = {}) {
 
 module.exports = {
   applyHiClawExecutionBundle,
+  buildMatrixHandoffFrames,
   createTeamBody,
   extractLambooMatrixEvents,
   matrixMessageContent,
+  matrixHandoffChunkContent,
   preflightHiClawRuntime,
   sendHiClawLeaderMessage,
   syncHiClawEvents,

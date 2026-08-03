@@ -200,6 +200,14 @@ assert(serverSource.includes("organizationRuns"), "each staffed MissionPlan task
 assert(serverSource.includes("setOrganizationWorkUnitsStageStatus"), "compatibility engine lifecycle must update specialist work units");
 assert(appSource.includes('new EventSource("/api/organization/events")'), "the office must subscribe to authoritative organization events");
 assert(appSource.includes('runtime?.employeeStates?.[employee.id]'), "the office must prefer server-owned employee state");
+assert(
+  appSource.includes("const status = officeAgentStatus(mission, employee, assignment);"),
+  "employee cards and the inspector must share the Mission-aware status resolver",
+);
+assert(
+  appSource.includes('background-position:0 0 !important; background-size:600% 100% !important;'),
+  "non-cycling blocked and done activity sheets must display one complete frame instead of two half frames",
+);
 
 const {
   buildClientState,

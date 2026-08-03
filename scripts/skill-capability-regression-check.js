@@ -232,6 +232,7 @@ function makeWatchPlan(requiredCapabilities = []) {
       priority: "normal",
       ceoReply: "I will create the watch mission and report blockers before running it.",
       requiredCapabilities,
+      requiredTools: requiredCapabilities,
       blockingConfig: [],
       missingInformation: [],
       contextUsed: {
@@ -653,7 +654,11 @@ async function main() {
       steps: [{ action: "click", selector: "#run" }],
       assertions: [{ type: "text", value: "Clicked and verified" }],
     }, { mode: "real" });
-    assert.equal(webappQaReal.toolRun.status, "completed", "Playwright real adapter should open a local page and pass assertions");
+    assert.equal(
+      webappQaReal.toolRun.status,
+      "completed",
+      `Playwright real adapter should open a local page and pass assertions: ${JSON.stringify(webappQaReal.toolRun.error || webappQaReal.toolRun.output || {})}`,
+    );
     assert.equal(webappQaReal.toolRun.output.result, "playwright_qa_passed", "Playwright real adapter should report a completed QA run");
     assert.ok(webappQaReal.toolRun.output.qa.assertions.every((item) => item.status === "passed"), "Playwright real adapter should return passed assertions");
     const webappQaFailure = await executeSkillCapability(makeData(), "webapp_testing", {
@@ -760,6 +765,7 @@ async function main() {
       priority: "normal",
       ceoReply: "I will generate a 3 second MP4 and expose it in deliverables.",
       requiredCapabilities: ["remotion_video"],
+      requiredTools: ["remotion_video"],
       blockingConfig: [],
       missingInformation: [],
       contextUsed: {},
@@ -772,6 +778,12 @@ async function main() {
           goal: "Render the MP4 through the Remotion capability.",
           expectedOutput: "Local MP4 file",
           acceptanceCriteria: ["MP4 exists", "Mission delivery points to the MP4"],
+          accessPolicy: {
+            allowedToolIds: ["remotion_video"],
+            deniedToolIds: [],
+            requiredPermissions: [],
+            dataClassifications: [],
+          },
           status: "planned",
         },
       ],
@@ -1176,6 +1188,7 @@ async function main() {
         understanding: "Monitor Gmail and a public web page, then generate a Markdown report.",
         ceoReply: "I will run the configured capabilities and report results.",
         requiredCapabilities: ["gmail", "firecrawl", "document_office"],
+        requiredTools: ["google_workspace", "firecrawl_web_access", "document_office"],
         tasks: [
           {
             worker: "Code Agent",
@@ -1186,6 +1199,12 @@ async function main() {
             acceptanceCriteria: ["Contains citations", "Includes changed prices"],
             dependsOn: [],
             reason: "Code Agent owns connectors and document output",
+            accessPolicy: {
+              allowedToolIds: ["google_workspace", "firecrawl_web_access", "document_office"],
+              deniedToolIds: [],
+              requiredPermissions: [],
+              dataClassifications: [],
+            },
           },
           {
             worker: "QA Agent",

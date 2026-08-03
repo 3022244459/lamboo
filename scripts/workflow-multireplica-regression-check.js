@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { createWorkflowExecutionMemoryJournal } = require("../packages/workflow-postgres");
 
 const root = path.resolve(__dirname, "..");
 const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), "utf8");
@@ -72,6 +73,11 @@ assert.match(postgres, /async function readiness\(/);
 assert.match(postgres, /async function heartbeatRuntimeInstance\(/);
 assert.match(postgres, /async function markRuntimeInstanceDraining\(/);
 assert.match(postgres, /async function listRuntimeInstances\(/);
+assert.match(postgres, /executionSlots:\s*"execution_slots"/);
+assert.match(postgres, /pg_advisory_xact_lock/);
+assert.match(postgres, /async function acquireExecutionSlot\(/);
+assert.match(postgres, /async function heartbeatExecutionSlot\(/);
+assert.match(postgres, /async function releaseExecutionSlot\(/);
 
 assert.match(outbox, /function reclaimStaleClaims\(/);
 assert.match(outbox, /function claim\(intent, claimerId\)/);
@@ -82,11 +88,93 @@ assert.match(outbox, /inFlightCount/);
 assert.match(admin, /runtime-instance-row/);
 assert.match(admin, /heartbeatAgeMs/);
 
-console.log(JSON.stringify({
-  ok: true,
-  replicas: ["app-primary", "app-replica"],
-  privateRuntimeState: true,
-  sharedOutboxClaiming: true,
-  stickyHealthCheckedProxy: true,
-  runtimeRegistry: true,
-}));
+async function main() {
+  let clock = Date.parse("2026-08-02T00:00:00.000Z");
+  const journal = createWorkflowExecutionMemoryJournal({ clock: () => clock });
+  const first = await journal.acquireExecutionSlot({
+    slotId: "slot_a1",
+    accountId: "account_a",
+    ownerId: "app-primary",
+    missionId: "mission_a1",
+    workPackageId: "package_a1",
+    globalLimit: 2,
+    accountLimit: 1,
+    ttlMs: 15000,
+  });
+  assert.equal(first.acquired, true);
+  const sameAccountBlocked = await journal.acquireExecutionSlot({
+    slotId: "slot_a2",
+    accountId: "account_a",
+    ownerId: "app-replica",
+    missionId: "mission_a2",
+    globalLimit: 2,
+    accountLimit: 1,
+  });
+  assert.equal(sameAccountBlocked.acquired, false);
+  assert.equal(sameAccountBlocked.accountActiveCount, 1);
+  const otherAccount = await journal.acquireExecutionSlot({
+    slotId: "slot_b1",
+    accountId: "account_b",
+    ownerId: "app-replica",
+    missionId: "mission_b1",
+    globalLimit: 2,
+    accountLimit: 1,
+    ttlMs: 15000,
+  });
+  assert.equal(otherAccount.acquired, true);
+  const globalBlocked = await journal.acquireExecutionSlot({
+    slotId: "slot_c1",
+    accountId: "account_c",
+    ownerId: "app-third",
+    missionId: "mission_c1",
+    globalLimit: 2,
+    accountLimit: 1,
+  });
+  assert.equal(globalBlocked.acquired, false);
+  assert.equal(globalBlocked.globalActiveCount, 2);
+  const renewed = await journal.heartbeatExecutionSlot({
+    slotId: first.slotId,
+    accountId: first.accountId,
+    ownerId: first.ownerId,
+    leaseToken: first.leaseToken,
+    ttlMs: 15000,
+  });
+  assert.equal(renewed.renewed, true);
+  const released = await journal.releaseExecutionSlot({
+    slotId: first.slotId,
+    accountId: first.accountId,
+    ownerId: first.ownerId,
+    leaseToken: first.leaseToken,
+  });
+  assert.equal(released.released, true);
+  const promoted = await journal.acquireExecutionSlot({
+    slotId: "slot_a2",
+    accountId: "account_a",
+    ownerId: "app-replica",
+    missionId: "mission_a2",
+    globalLimit: 2,
+    accountLimit: 1,
+    ttlMs: 15000,
+  });
+  assert.equal(promoted.acquired, true);
+  clock += 15001;
+  const health = await journal.executionSlotHealth();
+  assert.equal(health.globalActiveCount, 0);
+  assert.equal(health.expiredReclaimedCount, 2);
+
+  console.log(JSON.stringify({
+    ok: true,
+    replicas: ["app-primary", "app-replica"],
+    privateRuntimeState: true,
+    sharedOutboxClaiming: true,
+    stickyHealthCheckedProxy: true,
+    runtimeRegistry: true,
+    distributedExecutionSlots: true,
+    expiredSlotRecovery: true,
+  }));
+}
+
+main().catch((error) => {
+  console.error(error.stack || error.message || error);
+  process.exitCode = 1;
+});

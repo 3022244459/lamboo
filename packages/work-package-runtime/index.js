@@ -103,6 +103,17 @@ function normalizeAccessPolicy(raw = {}, task = {}) {
   };
 }
 
+function normalizedToolPolicyId(value = "") {
+  return String(value || "").trim().toLowerCase().replace(/[^a-z0-9_*]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+function conflictingToolPolicyIds(accessPolicy = {}) {
+  const allowed = new Set(unique(accessPolicy.allowedToolIds).map(normalizedToolPolicyId).filter(Boolean));
+  const denied = new Set(unique(accessPolicy.deniedToolIds).map(normalizedToolPolicyId).filter(Boolean));
+  if (denied.has("*")) return [...allowed];
+  return [...allowed].filter((toolId) => denied.has(toolId));
+}
+
 function normalizeModelRequirements(raw = {}) {
   const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   return {
@@ -248,6 +259,14 @@ function buildWorkPackageGraph(plan = {}, options = {}) {
     if (!node.acceptanceContract.criteria.length) {
       issues.push(issue("WORK_PACKAGE_ACCEPTANCE_CONTRACT_REQUIRED", `Work package ${node.id} must declare acceptance criteria.`, node.id));
     }
+    const toolPolicyConflicts = conflictingToolPolicyIds(node.accessPolicy);
+    if (toolPolicyConflicts.length) {
+      issues.push(issue(
+        "WORK_PACKAGE_TOOL_POLICY_CONFLICT",
+        `Work package ${node.id} allows and denies the same tool(s): ${toolPolicyConflicts.join(", ")}.`,
+        node.id,
+      ));
+    }
     if (node.budget.maxTokens && node.budget.estimatedTokens > node.budget.maxTokens) {
       issues.push(issue(
         "WORK_PACKAGE_TOKEN_BUDGET_EXCEEDED",
@@ -291,6 +310,7 @@ function buildWorkPackageGraph(plan = {}, options = {}) {
     "WORK_PACKAGE_GOAL_REQUIRED",
     "WORK_PACKAGE_OUTPUT_CONTRACT_REQUIRED",
     "WORK_PACKAGE_ACCEPTANCE_CONTRACT_REQUIRED",
+    "WORK_PACKAGE_TOOL_POLICY_CONFLICT",
     "WORK_PACKAGE_TOKEN_BUDGET_EXCEEDED",
     "WORK_PACKAGE_COST_BUDGET_EXCEEDED",
     "MISSION_TOKEN_BUDGET_EXCEEDED",
@@ -372,6 +392,7 @@ async function executeWorkPackageGraph({
   executePackage,
   acceptPackage,
   onTransition = null,
+  acquireExecutionSlot = null,
   maxConcurrency = 2,
 } = {}) {
   if (graph.validation?.status !== "ready") {
@@ -432,10 +453,34 @@ async function executeWorkPackageGraph({
     const outcomes = await Promise.all(selected.map(async (node) => {
       const previous = runs.get(node.id) || schedulerRunRecord(node);
       const attempt = previous.attempts + 1;
-      await emit(node, "running", { attempts: attempt, error: null });
+      let executionSlot = null;
       try {
+        executionSlot = typeof acquireExecutionSlot === "function"
+          ? await acquireExecutionSlot({
+              node,
+              assignment: assignmentById.get(node.id) || null,
+              attempt,
+              runs: clone([...runs.values()]),
+            })
+          : null;
+        await emit(node, "running", {
+          attempts: attempt,
+          error: null,
+          executionSlot: executionSlot ? {
+            id: executionSlot.id,
+            queuedAt: executionSlot.queuedAt,
+            acquiredAt: executionSlot.acquiredAt,
+            waitMs: executionSlot.waitMs,
+            distributed: Boolean(executionSlot.distributed),
+            distributedSlotId: executionSlot.distributedSlotId || "",
+            distributedLeaseExpiresAt: executionSlot.distributedLeaseExpiresAt || null,
+          } : null,
+        });
+        executionSlot?.assertValid?.();
         const artifact = await executePackage({ node, assignment: assignmentById.get(node.id) || null, attempt, runs: clone([...runs.values()]) });
+        executionSlot?.assertValid?.();
         const acceptanceReport = await acceptPackage({ node, assignment: assignmentById.get(node.id) || null, attempt, artifact, runs: clone([...runs.values()]) });
+        executionSlot?.assertValid?.();
         return { node, attempt, artifact, acceptanceReport: acceptanceReport || { passed: true, status: "accepted", failed: [] } };
       } catch (error) {
         return {
@@ -450,6 +495,8 @@ async function executeWorkPackageGraph({
             reworkTargetIds: [node.id],
           },
         };
+      } finally {
+        if (executionSlot?.release) await executionSlot.release();
       }
     }));
 

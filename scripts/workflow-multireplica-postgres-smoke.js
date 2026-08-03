@@ -79,6 +79,20 @@ async function expireLease(prefix, accountId, executionId) {
   }
 }
 
+async function expireExecutionSlots(prefix) {
+  const { Pool } = require("pg");
+  const pool = new Pool({ connectionString });
+  const tables = workflowPostgresTableNames({ WORKFLOW_POSTGRES_TABLE_PREFIX: prefix });
+  try {
+    await pool.query(
+      `UPDATE ${tables.executionSlots}
+       SET lease_expires_at=NOW() - INTERVAL '1 second', heartbeat_at=NOW() - INTERVAL '20 seconds'`,
+    );
+  } finally {
+    await pool.end();
+  }
+}
+
 async function run() {
   assert(connectionString, "A PostgreSQL URL is required for the multi-replica smoke test.");
   const prefix = `lamboo_ha_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
@@ -214,6 +228,90 @@ async function run() {
     );
     await takeoverMirror.completeExecutionLease({ ...execution, leaseToken: takeover.leaseToken, status: "completed" });
 
+    const slotRace = await Promise.all([
+      mirrorA.acquireExecutionSlot({
+        slotId: "slot-account-a-primary",
+        accountId: "acct_slot_a",
+        missionId: "mission_slot_a",
+        workPackageId: "package_slot_a",
+        ownerId: "app-primary",
+        globalLimit: 2,
+        accountLimit: 1,
+        ttlMs: 15000,
+      }),
+      mirrorB.acquireExecutionSlot({
+        slotId: "slot-account-a-replica",
+        accountId: "acct_slot_a",
+        missionId: "mission_slot_a_other",
+        workPackageId: "package_slot_a_other",
+        ownerId: "app-replica",
+        globalLimit: 2,
+        accountLimit: 1,
+        ttlMs: 15000,
+      }),
+    ]);
+    assert.equal(slotRace.filter((slot) => slot.acquired).length, 1, "the account quota must be shared across replicas");
+    const accountSlot = slotRace.find((slot) => slot.acquired);
+    const accountSlotMirror = accountSlot.ownerId === "app-primary" ? mirrorA : mirrorB;
+    const accountSlotStandby = accountSlot.ownerId === "app-primary" ? mirrorB : mirrorA;
+    const secondAccountSlot = await accountSlotStandby.acquireExecutionSlot({
+      slotId: "slot-account-b",
+      accountId: "acct_slot_b",
+      missionId: "mission_slot_b",
+      workPackageId: "package_slot_b",
+      ownerId: accountSlot.ownerId === "app-primary" ? "app-replica" : "app-primary",
+      globalLimit: 2,
+      accountLimit: 1,
+      ttlMs: 15000,
+    });
+    assert.equal(secondAccountSlot.acquired, true);
+    const globalQuotaBlocked = await mirrorA.acquireExecutionSlot({
+      slotId: "slot-account-c",
+      accountId: "acct_slot_c",
+      missionId: "mission_slot_c",
+      workPackageId: "package_slot_c",
+      ownerId: "app-primary",
+      globalLimit: 2,
+      accountLimit: 1,
+      ttlMs: 15000,
+    });
+    assert.equal(globalQuotaBlocked.acquired, false, "the global quota must be shared across replicas");
+    assert.equal(globalQuotaBlocked.globalActiveCount, 2);
+    const slotHeartbeat = await accountSlotMirror.heartbeatExecutionSlot({
+      slotId: accountSlot.slotId,
+      accountId: accountSlot.accountId,
+      missionId: accountSlot.missionId,
+      workPackageId: accountSlot.workPackageId,
+      ownerId: accountSlot.ownerId,
+      leaseToken: accountSlot.leaseToken,
+      ttlMs: 15000,
+    });
+    assert.equal(slotHeartbeat.renewed, true);
+    const slotRelease = await accountSlotMirror.releaseExecutionSlot({
+      slotId: accountSlot.slotId,
+      accountId: accountSlot.accountId,
+      missionId: accountSlot.missionId,
+      workPackageId: accountSlot.workPackageId,
+      ownerId: accountSlot.ownerId,
+      leaseToken: accountSlot.leaseToken,
+    });
+    assert.equal(slotRelease.released, true);
+    const promotedAccountSlot = await accountSlotStandby.acquireExecutionSlot({
+      slotId: "slot-account-a-promoted",
+      accountId: "acct_slot_a",
+      missionId: "mission_slot_a_promoted",
+      workPackageId: "package_slot_a_promoted",
+      ownerId: accountSlot.ownerId === "app-primary" ? "app-replica" : "app-primary",
+      globalLimit: 2,
+      accountLimit: 1,
+      ttlMs: 15000,
+    });
+    assert.equal(promotedAccountSlot.acquired, true);
+    await expireExecutionSlots(prefix);
+    const recoveredSlots = await mirrorA.executionSlotHealth();
+    assert.equal(recoveredSlots.globalActiveCount, 0);
+    assert.equal(recoveredSlots.expiredReclaimedCount, 2);
+
     const notifications = [];
     unsubscribe = await mirrorB.subscribeWorkspaceUpdates((event) => notifications.push(event));
     await mirrorA.publishWorkspaceUpdate({
@@ -262,6 +360,8 @@ async function run() {
       leaseOwner: firstLease.ownerId,
       takeoverOwner,
       staleExecutorFenced: true,
+      distributedSlotQuota: { globalLimit: 2, accountLimit: 1 },
+      expiredSlotsReclaimed: 2,
       notificationReceived: true,
       runtimeInstances: ["app-primary:active", "app-replica:draining"],
     }));

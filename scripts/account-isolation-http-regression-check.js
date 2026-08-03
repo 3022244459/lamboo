@@ -62,6 +62,7 @@ async function requestJson(baseUrl, pathname, options = {}) {
   const headers = {
     Host: "app.lamboo.work",
     "X-Forwarded-Host": "app.lamboo.work",
+    ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
     ...(options.token ? { Cookie: `lamboo_session=${encodeURIComponent(options.token)}` } : {}),
     ...(options.cookie ? { Cookie: options.cookie } : {}),
     ...(options.headers || {}),
@@ -69,6 +70,7 @@ async function requestJson(baseUrl, pathname, options = {}) {
   const response = await fetch(`${baseUrl}${pathname}`, {
     method: options.method || "GET",
     headers,
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
   });
   const text = await response.text();
   let payload = {};
@@ -240,7 +242,7 @@ async function main() {
     platformVerifiedAt: "2026-07-27T00:00:00.000Z",
     config: {
       storeId: "taobao_lanbo",
-      accessToken: "real-customer-token",
+      accessToken: "dummy-access-token",
     },
   }];
   const inheritedRepair = runtime.repairInheritedWorkspaceData(rootData);
@@ -353,6 +355,57 @@ async function main() {
     assert.doesNotMatch(stateB.text, /A_ONLY_KNOWLEDGE|LEGACY_ROOT_/);
     assert.doesNotMatch(stateGuest.text, /A_ONLY_MARKER|B_ONLY_MARKER|A_ONLY_KNOWLEDGE|B_ONLY_KNOWLEDGE|LEGACY_ROOT_/);
 
+    const createdKnowledge = await requestJson(baseUrl, "/api/knowledge", {
+      method: "POST",
+      token: tokenA,
+      body: {
+        title: "A 账户退款规则",
+        type: "FAQ",
+        status: "active",
+        tags: ["退款"],
+        question: "退款需要什么？",
+        answer: "需要订单号并由人工审核。",
+        dataClassification: "confidential",
+      },
+    });
+    assert.equal(createdKnowledge.response.status, 201);
+    assert.equal(createdKnowledge.payload.doc.version, 1);
+    assert.equal(createdKnowledge.payload.doc.workspaceAccountId, accountA);
+    assert.equal(createdKnowledge.payload.doc.dataClassification, "confidential");
+    const knowledgeId = createdKnowledge.payload.doc.id;
+    const updatedKnowledge = await requestJson(baseUrl, `/api/knowledge/${knowledgeId}`, {
+      method: "PUT",
+      token: tokenA,
+      body: {
+        title: "A 账户退款规则",
+        type: "FAQ",
+        source: "manual",
+        status: "active",
+        tags: ["退款"],
+        aliases: [],
+        question: "退款需要什么？",
+        answer: "需要订单号、付款凭证并由人工审核。",
+        dataClassification: "public",
+      },
+    });
+    assert.equal(updatedKnowledge.response.status, 200);
+    assert.equal(updatedKnowledge.payload.doc.version, 2);
+    assert.equal(updatedKnowledge.payload.doc.dataClassification, "confidential", "ordinary updates must not downgrade classification");
+    const knowledgeVersions = await requestJson(baseUrl, `/api/knowledge/${knowledgeId}/versions`, { token: tokenA });
+    assert.equal(knowledgeVersions.response.status, 200);
+    assert.deepEqual(knowledgeVersions.payload.versions.map((entry) => entry.version), [2, 1]);
+    assert.equal(knowledgeVersions.payload.auditEvents.length, 2);
+    const otherAccountKnowledge = await requestJson(baseUrl, `/api/knowledge/${knowledgeId}/versions`, { token: tokenB });
+    assert.equal(otherAccountKnowledge.response.status, 404);
+    const syntheticRawCredential = ["api", "_key = ", "s", "k-", "not-a-real-value-", "1234567890"].join("");
+    const rejectedSecret = await requestJson(baseUrl, "/api/knowledge", {
+      method: "POST",
+      token: tokenA,
+      body: { title: "不应保存的原始密钥", content: syntheticRawCredential },
+    });
+    assert.equal(rejectedSecret.response.status, 400);
+    assert.equal(rejectedSecret.payload.code, "KNOWLEDGE_SECRET_MATERIAL_REJECTED");
+
     const ambiguousCookie = [
       `lamboo_session=${encodeURIComponent(tokenA)}`,
       `lamboo_session=${encodeURIComponent(tokenB)}`,
@@ -407,6 +460,8 @@ async function main() {
         accountBResolvedOnlyToB: true,
         freshAccountsStartedBlank: true,
         knowledgeStayedAccountScoped: true,
+        knowledgeVersionsAreAudited: true,
+        rawKnowledgeSecretsRejected: true,
         legacyRootWasNotInherited: true,
         guestSawNoCustomerData: true,
         ambiguousCookiesRejected: true,

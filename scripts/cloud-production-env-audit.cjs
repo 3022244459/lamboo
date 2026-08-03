@@ -52,7 +52,11 @@ function main() {
   const issues = [];
 
   try {
-    assertProductionCloudConfig(env);
+    assertProductionCloudConfig({
+      ...env,
+      NODE_ENV: "production",
+      CLOUD_CONTROL_PLANE_REQUIRE_PRODUCTION_READY: "1",
+    });
   } catch (error) {
     if (error.details?.missing?.length) {
       for (const item of error.details.missing) issues.push({ severity: "error", code: "missing_required_config", target: item });
@@ -98,7 +102,7 @@ function main() {
   const alipayNotifyUrl = firstValue(env, ["AIPAY_NOTIFY_URL", "ALIPAY_NOTIFY_URL"]);
   for (const [key, value] of [
     ["CLOUD_CONTROL_PLANE_CORS_ORIGIN", env.CLOUD_CONTROL_PLANE_CORS_ORIGIN],
-    ["AIPAY_NOTIFY_URL", alipayNotifyUrl],
+    ["ALIPAY_NOTIFY_URL", alipayNotifyUrl],
     ["WECHAT_PAY_NOTIFY_URL", env.WECHAT_PAY_NOTIFY_URL],
   ]) {
     if (value && !String(value).startsWith("https://")) {
@@ -123,6 +127,18 @@ function main() {
   }
   if (env.CLOUD_CONTROL_PLANE_STORAGE !== "postgres") {
     issues.push({ severity: "error", code: "postgres_required", target: "CLOUD_CONTROL_PLANE_STORAGE" });
+  }
+  if (["mock", "fake", "test"].includes(String(env.BILLING_PROVIDER || "").toLowerCase())) {
+    issues.push({ severity: "error", code: "real_billing_provider_required", target: "BILLING_PROVIDER" });
+  }
+  if (["mock", "fake", "test"].includes(String(env.MODEL_GATEWAY_PROVIDER || "").toLowerCase())) {
+    issues.push({ severity: "error", code: "real_model_provider_required", target: "MODEL_GATEWAY_PROVIDER" });
+  }
+  if (String(env.MODEL_GATEWAY_ADAPTER || "").toLowerCase() !== "real") {
+    issues.push({ severity: "error", code: "real_model_adapter_required", target: "MODEL_GATEWAY_ADAPTER" });
+  }
+  if (String(env.MODEL_GATEWAY_ENFORCEMENT || "").toLowerCase() !== "strict") {
+    issues.push({ severity: "error", code: "strict_model_gateway_required", target: "MODEL_GATEWAY_ENFORCEMENT" });
   }
 
   const summary = {

@@ -83,11 +83,42 @@ function invocationNeedsApproval(descriptor = {}, input = {}) {
   return explicitlyRequired || highRisk || ["high", "critical", "requires_approval"].includes(riskLevel);
 }
 
+function normalizedToolPolicyId(value = "") {
+  return String(value || "").trim().toLowerCase().replace(/[^a-z0-9_*]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+function evaluateToolAccessPolicy(descriptor = {}, accessPolicy = {}) {
+  const toolId = normalizedToolPolicyId(descriptor.id || descriptor.skillId || descriptor.name || "tool");
+  const allowedToolIds = normalizeList(accessPolicy.allowedToolIds || accessPolicy.allowed_tool_ids)
+    .map(normalizedToolPolicyId)
+    .filter(Boolean);
+  const deniedToolIds = normalizeList(accessPolicy.deniedToolIds || accessPolicy.denied_tool_ids)
+    .map(normalizedToolPolicyId)
+    .filter(Boolean);
+  const denied = deniedToolIds.includes("*") || deniedToolIds.includes(toolId);
+  const allowlistPresent = allowedToolIds.length > 0;
+  const allowed = !allowlistPresent || allowedToolIds.includes("*") || allowedToolIds.includes(toolId);
+  return {
+    toolId,
+    allowedToolIds,
+    deniedToolIds,
+    dataClassifications: normalizeList(accessPolicy.dataClassifications || accessPolicy.data_classifications),
+    requiredPermissions: normalizeList(accessPolicy.requiredPermissions || accessPolicy.required_permissions),
+    passed: !denied && allowed,
+    code: denied ? "TOOL_EXECUTION_DENIED_BY_POLICY" : allowed ? "" : "TOOL_EXECUTION_NOT_ALLOWED_BY_POLICY",
+  };
+}
+
 function isTransientToolError(error = {}) {
   const code = String(error.code || "").toUpperCase();
   const status = Number(error.statusCode || error.status || 0);
   if ([408, 409, 425, 429, 500, 502, 503, 504].includes(status)) return true;
   return ["ECONNRESET", "ECONNREFUSED", "EPIPE", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "TOOL_TIMEOUT"].includes(code);
+}
+
+function boundedRetryNumber(value, fallback, min, max) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.max(min, Math.min(max, parsed)) : fallback;
 }
 
 function withTimeout(promise, timeoutMs) {
@@ -108,11 +139,13 @@ function withTimeout(promise, timeoutMs) {
 async function executeToolWithPolicy({
   descriptor = {},
   input = {},
+  accessPolicy = {},
   approval = {},
   execute,
   previousRuns = [],
   timeoutMs = 60000,
   maxAttempts = 2,
+  retryPolicy = {},
   mode = "real",
 } = {}) {
   if (typeof execute !== "function") throw new TypeError("executeToolWithPolicy requires an execute function.");
@@ -133,6 +166,17 @@ async function executeToolWithPolicy({
     inputSchemaValidated: inputIssues.length === 0,
     outputSchemaValidated: false,
   };
+  const access = evaluateToolAccessPolicy(descriptor, accessPolicy);
+  contract.accessPolicy = access;
+  if (!access.passed) {
+    return {
+      status: "blocked",
+      code: access.code,
+      contract,
+      issues: [{ code: access.code, toolId: access.toolId, allowedToolIds: access.allowedToolIds, deniedToolIds: access.deniedToolIds }],
+      attempts: [],
+    };
+  }
   if (inputIssues.length) {
     return { status: "blocked", code: "TOOL_INPUT_CONTRACT_INVALID", contract, issues: inputIssues, attempts: [] };
   }
@@ -162,6 +206,14 @@ async function executeToolWithPolicy({
   }
   const attempts = [];
   let lastError = null;
+  const baseDelayMs = boundedRetryNumber(retryPolicy.baseDelayMs, 100, 0, 30000);
+  const maxDelayMs = Math.max(baseDelayMs, boundedRetryNumber(retryPolicy.maxDelayMs, 5000, 0, 120000));
+  const jitterRatio = boundedRetryNumber(retryPolicy.jitterRatio, 0.2, 0, 1);
+  const random = typeof retryPolicy.random === "function" ? retryPolicy.random : Math.random;
+  const sleep = typeof retryPolicy.sleep === "function"
+    ? retryPolicy.sleep
+    : (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs));
+  contract.retryPolicy = { baseDelayMs, maxDelayMs, jitterRatio, strategy: "exponential_backoff" };
   for (let attempt = 1; attempt <= contract.maxAttempts; attempt += 1) {
     const startedAt = new Date().toISOString();
     try {
@@ -185,6 +237,13 @@ async function executeToolWithPolicy({
         endedAt: new Date().toISOString(),
       });
       if (!transient || attempt >= contract.maxAttempts) break;
+      const exponentialDelayMs = Math.min(maxDelayMs, baseDelayMs * (2 ** (attempt - 1)));
+      const jitterOffset = exponentialDelayMs * jitterRatio * ((random() * 2) - 1);
+      const retryDelayMs = Math.max(0, Math.round(exponentialDelayMs + jitterOffset));
+      const retryAt = new Date(Date.now() + retryDelayMs).toISOString();
+      attempts[attempts.length - 1].retryDelayMs = retryDelayMs;
+      attempts[attempts.length - 1].retryScheduledAt = retryAt;
+      if (retryDelayMs > 0) await sleep(retryDelayMs);
     }
   }
   return {
@@ -715,6 +774,7 @@ module.exports = {
   buildWorkPackageAcceptanceReport,
   decideRework,
   executeToolWithPolicy,
+  evaluateToolAccessPolicy,
   invocationNeedsApproval,
   isTransientToolError,
   stableHash,

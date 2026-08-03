@@ -151,6 +151,26 @@ function sampleData() {
           updatedAt: ts,
         },
       ],
+      highRiskApprovals: [
+        {
+          id: "approval_001",
+          ticketId: "ticket_001",
+          conversationId: "conversation_001",
+          status: "approved",
+          riskLevel: "high",
+          requestedAt: ts,
+          decidedAt: ts,
+        },
+      ],
+      highRiskApprovalDecisions: [
+        {
+          id: "approval_decision_001",
+          approvalId: "approval_001",
+          decision: "approved",
+          decidedBy: "owner@example.com",
+          decidedAt: ts,
+        },
+      ],
       agentUsers: [
         {
           id: "agent_001",
@@ -262,6 +282,8 @@ async function main() {
   assert(shape.counts.stores === 1, "snapshot should include stores");
   assert(shape.counts.messages === 2, "snapshot should include messages");
   assert(shape.counts.knowledgeArticles === 1, "snapshot should include customer service knowledge articles");
+  assert(shape.counts.highRiskApprovals === 1, "snapshot should include high-risk approval requests");
+  assert(shape.counts.highRiskApprovalDecisions === 1, "snapshot should include immutable high-risk approval decisions");
 
   const snapshot = buildCustomerServiceRelationalSnapshot(data);
   const credentialJson = JSON.stringify(snapshot.storeCredentials[0].data);
@@ -282,6 +304,8 @@ async function main() {
   assert(pool.queries.some((query) => /INSERT INTO lamboo_cs_test_stores/.test(query.sql)), "stores should be upserted");
   assert(pool.queries.some((query) => /INSERT INTO lamboo_cs_test_messages/.test(query.sql)), "messages should be upserted");
   assert(pool.queries.some((query) => /INSERT INTO lamboo_cs_test_tickets/.test(query.sql)), "tickets should be upserted");
+  assert(pool.queries.some((query) => /INSERT INTO lamboo_cs_test_highriskapprovals/.test(query.sql)), "high-risk approvals should be upserted");
+  assert(pool.queries.some((query) => /INSERT INTO lamboo_cs_test_highriskapprovaldecisions/.test(query.sql)), "high-risk approval decisions should be upserted");
 
   console.log(JSON.stringify({
     ok: true,

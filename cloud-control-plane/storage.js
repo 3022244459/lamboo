@@ -1122,7 +1122,7 @@ function assertProductionCloudConfig(env = process.env) {
   const authSecret = String(env.APP_AUTH_SECRET || env.CLOUD_CONTROL_PLANE_SECRET || "");
   if (authSecret && authSecret.length < 32) weak.push("APP_AUTH_SECRET/CLOUD_CONTROL_PLANE_SECRET should be at least 32 characters");
 
-  if (env.CLOUD_AUTH_RETURN_CODE === "1") {
+  if (env.CLOUD_AUTH_RETURN_CODE !== "0") {
     missing.push("CLOUD_AUTH_RETURN_CODE=0");
   }
   for (const key of ["CLOUD_SMTP_HOST", "CLOUD_SMTP_USERNAME", "CLOUD_SMTP_PASSWORD", "CLOUD_AUTH_EMAIL_FROM"]) {
@@ -1130,6 +1130,9 @@ function assertProductionCloudConfig(env = process.env) {
   }
 
   const billingProvider = String(env.BILLING_PROVIDER || "alipay").toLowerCase();
+  if (!["alipay", "wechat_pay", "wechat"].includes(billingProvider)) {
+    missing.push("BILLING_PROVIDER=alipay or wechat_pay");
+  }
   if (billingProvider === "alipay") {
     for (const key of ["ALIPAY_APP_ID", "ALIPAY_PRIVATE_KEY", "ALIPAY_PUBLIC_KEY", "ALIPAY_NOTIFY_URL"]) {
       if (missingValue(env, key)) missing.push(key);
@@ -1146,6 +1149,13 @@ function assertProductionCloudConfig(env = process.env) {
   if (missingValue(env, "DEEPSEEK_API_KEY") && missingValue(env, "OPENAI_API_KEY") && missingValue(env, "GEMINI_API_KEY")) {
     missing.push("at least one model provider API key");
   }
+  const modelProvider = String(env.MODEL_GATEWAY_PROVIDER || "deepseek").toLowerCase();
+  if (["mock", "fake", "test"].includes(modelProvider)) missing.push("MODEL_GATEWAY_PROVIDER must be real");
+  if (String(env.MODEL_GATEWAY_ADAPTER || "").toLowerCase() !== "real") missing.push("MODEL_GATEWAY_ADAPTER=real");
+  if (String(env.MODEL_GATEWAY_ENFORCEMENT || "").toLowerCase() !== "strict") missing.push("MODEL_GATEWAY_ENFORCEMENT=strict");
+  const corsOrigin = String(env.CLOUD_CONTROL_PLANE_CORS_ORIGIN || "").trim();
+  if (!corsOrigin) missing.push("CLOUD_CONTROL_PLANE_CORS_ORIGIN");
+  else if (!corsOrigin.startsWith("https://")) weak.push("CLOUD_CONTROL_PLANE_CORS_ORIGIN should use https");
 
   if (missing.length || weak.length) {
     const error = new Error("Cloud control plane production configuration is incomplete");

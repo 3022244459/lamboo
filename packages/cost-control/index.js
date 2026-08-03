@@ -165,8 +165,68 @@ function ensureCostControl(data = {}) {
   return data.costControl;
 }
 
+function missionCostBudgetCny(data = {}, input = {}) {
+  const missionId = safeString(input.missionId, "");
+  const mission = missionId
+    ? (Array.isArray(data.missions) ? data.missions : []).find((item) => safeString(item.id, "") === missionId)
+    : null;
+  const candidates = [
+    input.missionBudgetCny,
+    input.maxMissionCostCny,
+    input.missionBudget?.maxCostCny,
+    input.missionPlan?.budget?.maxCostCny,
+    mission?.missionPlan?.budget?.maxCostCny,
+    mission?.ceoDispatch?.missionPlan?.budget?.maxCostCny,
+  ]
+    .map(Number)
+    .filter((value) => Number.isFinite(value) && value > 0);
+  return candidates.length ? roundMoney(Math.min(...candidates)) : 0;
+}
+
+function missionRecordedCostCny(data = {}, missionId = "") {
+  const normalizedMissionId = safeString(missionId, "");
+  if (!normalizedMissionId) return 0;
+  const taskCost = (Array.isArray(data.costControl?.records) ? data.costControl.records : [])
+    .filter((record) => safeString(record.missionId, "") === normalizedMissionId)
+    .reduce((sum, record) => sum + Math.max(0, Number(record.actualCostCny || 0)), 0);
+  const modelCost = (Array.isArray(data.modelGateway?.calls) ? data.modelGateway.calls : [])
+    .filter((call) => safeString(call.missionId, "") === normalizedMissionId)
+    .reduce((sum, call) => sum + Math.max(0, Number(call.estimatedCostCny || 0)), 0);
+  return roundMoney(taskCost + modelCost);
+}
+
+function preflightMissionCostBudget(data = {}, input = {}) {
+  const missionId = safeString(input.missionId, "");
+  const maxCostCny = missionCostBudgetCny(data, input);
+  const spentCostCny = missionRecordedCostCny(data, missionId);
+  const incrementalCostCny = roundMoney(Math.max(0, Number(input.incrementalCostCny || input.estimatedCostCny || 0)));
+  const projectedCostCny = roundMoney(spentCostCny + incrementalCostCny);
+  const state = {
+    missionId,
+    enforced: Boolean(missionId && maxCostCny > 0),
+    maxCostCny,
+    spentCostCny,
+    incrementalCostCny,
+    projectedCostCny,
+    remainingCostCny: maxCostCny > 0 ? roundMoney(Math.max(0, maxCostCny - spentCostCny)) : null,
+    passed: !(missionId && maxCostCny > 0 && projectedCostCny > maxCostCny),
+  };
+  if (!state.passed) {
+    const error = new Error("Mission cost budget would be exceeded");
+    error.statusCode = 402;
+    error.code = "MISSION_COST_BUDGET_EXCEEDED";
+    error.details = { missionBudget: state };
+    throw error;
+  }
+  return state;
+}
+
 function preflightTaskCost(data = {}, input = {}, options = {}) {
   const estimate = estimateTaskCost(input, options);
+  const missionBudget = preflightMissionCostBudget(data, {
+    ...input,
+    incrementalCostCny: estimate.estimatedCostCny,
+  });
   if (estimate.highCost.required && !estimate.highCost.confirmed) {
     const error = new Error("High cost task requires confirmation");
     error.statusCode = 409;
@@ -174,13 +234,20 @@ function preflightTaskCost(data = {}, input = {}, options = {}) {
     error.details = { estimate };
     throw error;
   }
-  return { estimate };
+  return { estimate, missionBudget };
 }
 
 function recordTaskCost(data = {}, input = {}, options = {}) {
   const store = ensureCostControl(data);
   const estimate = estimateTaskCost(input, options);
-  const actualCostCny = roundMoney(Number(input.actualCostCny || estimate.estimatedCostCny));
+  const status = safeString(input.status, "recorded");
+  const explicitActualCost = Number(input.actualCostCny);
+  const chargeable = ["completed", "recorded", "succeeded", "success"].includes(status.toLowerCase());
+  const actualCostCny = roundMoney(
+    Number.isFinite(explicitActualCost) && explicitActualCost >= 0
+      ? explicitActualCost
+      : chargeable ? estimate.estimatedCostCny : 0,
+  );
   const record = {
     id: `cost_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 8)}`,
     accountId: safeString(input.accountId || data.accountControl?.account?.accountId, ""),
@@ -196,7 +263,7 @@ function recordTaskCost(data = {}, input = {}, options = {}) {
     taskCostCny: estimate.taskCostCny,
     units: estimate.units,
     highCost: estimate.highCost,
-    status: safeString(input.status, "recorded"),
+    status,
     createdAt: nowIso(),
   };
   store.records.unshift(record);
@@ -256,6 +323,9 @@ module.exports = {
   buildCostControlState,
   estimateModelCostCny,
   estimateTaskCost,
+  missionCostBudgetCny,
+  missionRecordedCostCny,
+  preflightMissionCostBudget,
   preflightTaskCost,
   recordTaskCost,
 };

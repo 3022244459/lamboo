@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const JSZip = require("jszip");
 
@@ -80,6 +81,12 @@ function task(worker, stageKey, goal, requiredCapabilities = []) {
     dependsOn: [],
     reason: `${worker} owns this work.`,
     requiredCapabilities,
+    accessPolicy: {
+      dataClassifications: [],
+      requiredPermissions: [],
+      allowedToolIds: [...requiredCapabilities],
+      deniedToolIds: [],
+    },
   };
 }
 
@@ -213,7 +220,11 @@ async function assertRealSvgGraphicDelivery() {
   const runs = await executeMissionPlanCapabilityAdapters(data, mission, missionPlan, { mode: "real", prompt });
   const imageRun = runs.find((run) => run.tool === "skill:image_generation:execute");
   assert.ok(imageRun, "graphic request should execute the generic image_generation capability");
-  assert.equal(imageRun.status, "completed", "SVG generation must complete in real mode");
+  assert.equal(
+    imageRun.status,
+    "completed",
+    `SVG generation must complete in real mode: ${JSON.stringify(imageRun.error || imageRun.output || {})}`,
+  );
   assert.equal(imageRun.output.adapterMode, "real", "SVG generation must not use mock mode");
   assert.equal(imageRun.output.image?.provider, "local_svg", "SVG generation should use the deterministic local SVG renderer");
   const svgPath = imageRun.output.deliverableManifest?.artifactPath;
@@ -297,7 +308,11 @@ async function assertCurrentPublicFactUsesGenericResearch() {
   });
   const researchRun = runs.find((run) => run.tool === "skill:web_research:execute");
   assert.ok(researchRun, "current public facts must execute the generic web_research capability");
-  assert.equal(researchRun.status, "completed");
+  assert.equal(
+    researchRun.status,
+    "completed",
+    `generic web research should complete in mock mode: ${JSON.stringify(researchRun.error || researchRun.output || {})}`,
+  );
   assert.equal(mission.missionPlan.tasks.length, 0, "small factual lookups should not assemble an unnecessary Agent team");
   assert.equal(mission.status, "answered");
   assert.match(mission.ceoReply || "", /https?:\/\//, "the owner reply must include traceable source URLs");
@@ -308,28 +323,31 @@ async function assertCurrentPublicFactUsesGenericResearch() {
 }
 
 async function assertDocumentOfficeReadsRealUploadedDocument() {
-  const fixtureDir = path.join(projectRoot, "data", "real-user-fixtures");
-  fs.mkdirSync(fixtureDir, { recursive: true });
+  const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "lamboo-real-user-document-"));
   const filePath = path.join(fixtureDir, "real-user-demand.docx");
-  await writeDocxFixture(filePath);
-  const data = makeData();
-  const attachment = storeAttachmentBuffer(data, {
-    buffer: fs.readFileSync(filePath),
-    name: "real-user-demand.docx",
-    type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    origin: "regression",
-    source: "real_user_demand",
-  });
-  const result = await executeSkillCapability(data, "document_office", {
-    action: "parse_document",
-    attachmentId: attachment.id,
-  }, { mode: "real" });
-  assert.equal(result.toolRun.status, "completed", "document_office should parse an uploaded DOCX in real mode");
-  assert.equal(result.toolRun.output.result, "document_parsed");
-  assert.equal(result.toolRun.output.adapterMode, "real");
-  assert.ok(result.toolRun.output.citations?.length, "document parser must return traceable citations");
-  assert.match(result.toolRun.output.documentSource?.textPreview || "", /refund rate|lamboo/i, "document parser must read the actual document body");
-  assertNoMojibake(result.toolRun.output.ownerVisibleSummary, "document parser summary");
+  try {
+    await writeDocxFixture(filePath);
+    const data = makeData();
+    const attachment = storeAttachmentBuffer(data, {
+      buffer: fs.readFileSync(filePath),
+      name: "real-user-demand.docx",
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      origin: "regression",
+      source: "real_user_demand",
+    });
+    const result = await executeSkillCapability(data, "document_office", {
+      action: "parse_document",
+      attachmentId: attachment.id,
+    }, { mode: "real" });
+    assert.equal(result.toolRun.status, "completed", "document_office should parse an uploaded DOCX in real mode");
+    assert.equal(result.toolRun.output.result, "document_parsed");
+    assert.equal(result.toolRun.output.adapterMode, "real");
+    assert.ok(result.toolRun.output.citations?.length, "document parser must return traceable citations");
+    assert.match(result.toolRun.output.documentSource?.textPreview || "", /refund rate|lamboo/i, "document parser must read the actual document body");
+    assertNoMojibake(result.toolRun.output.ownerVisibleSummary, "document parser summary");
+  } finally {
+    fs.rmSync(fixtureDir, { recursive: true, force: true });
+  }
 }
 
 async function main() {

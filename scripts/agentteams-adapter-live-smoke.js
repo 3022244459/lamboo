@@ -48,16 +48,19 @@ function mcpConfigFromEnvironment() {
   };
 }
 
-function smokeMissionPlan() {
+function smokeMissionPlan(options = {}) {
+  const largeTransportSuffix = options.largeTransport
+    ? `\n\nTransport integrity fixture: ${"任务合同必须完整重组、校验摘要后才能执行。".repeat(3200)}`
+    : "";
   return {
-    id: process.env.HICLAW_SMOKE_MISSION_ID || "agentteams_live_smoke",
+    id: process.env.HICLAW_SMOKE_MISSION_ID || (options.largeTransport ? "agentteams_live_large_smoke" : "agentteams_live_smoke"),
     title: "AgentTeams live smoke",
     planVersion: "mission-plan.v2",
     tasks: [
       {
         id: "research",
         executionProtocol: "universal-agent.v1",
-        goal: "整理一份带来源的 AgentTeams Runtime 联调状态摘要",
+        goal: `整理一份带来源的 AgentTeams Runtime 联调状态摘要${largeTransportSuffix}`,
         requiredCapabilities: ["web_research", "evidence_synthesis"],
         inputs: ["context://agentteams-live-smoke"],
         expectedOutput: "带证据引用的 Markdown 状态摘要",
@@ -79,6 +82,7 @@ function smokeMissionPlan() {
 }
 
 async function main() {
+  const largeTransport = flag("--large");
   const runtimeConfig = runtimeConfigFromEnvironment();
   const preflight = await preflightHiClawRuntime(runtimeConfig);
   const mcp = mcpConfigFromEnvironment();
@@ -92,7 +96,7 @@ async function main() {
     return;
   }
 
-  const bundle = buildAgentTeamsExecutionBundle(smokeMissionPlan(), {
+  const bundle = buildAgentTeamsExecutionBundle(smokeMissionPlan({ largeTransport }), {
     runtimeConfig,
     hiclaw: {
       model: process.env.HICLAW_DEFAULT_MODEL || "",
@@ -119,6 +123,10 @@ async function main() {
   });
   console.log(JSON.stringify(result, null, 2));
   if (result.status !== "dispatched") process.exitCode = 1;
+  if (largeTransport && !(result.handoff?.transportMode === "matrix_chunks" && result.handoff?.chunkCount > 1)) {
+    console.error("Large transport smoke did not use traceable Matrix chunks.");
+    process.exitCode = 1;
+  }
 }
 
 main().catch((error) => {

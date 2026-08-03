@@ -324,6 +324,7 @@ async function inspectOffice(page, name) {
   }
 
   let animationProbe = null;
+  let blockedFrameProbe = null;
   if (!mobile) {
     animationProbe = await page.locator(".office-employee:not([data-office-agent='employee_ceo'])").first().evaluate((employee) => {
       employee.classList.add("working");
@@ -335,6 +336,22 @@ async function inspectOffice(page, name) {
     });
     assert.strictEqual(animationProbe.animationName, "officeAgentWork", `${name}: working employees must use the multi-frame animation`);
     assert.strictEqual(animationProbe.backgroundSize, "600% 100%", `${name}: working employees must use the six-frame sprite sheet`);
+    blockedFrameProbe = await page.locator(".office-employee:not([data-office-agent='employee_ceo'])").first().evaluate((employee) => {
+      employee.classList.add("blocked");
+      const sprite = employee.querySelector(".office-agent-sprite");
+      const style = getComputedStyle(sprite);
+      const result = {
+        animationName: style.animationName,
+        backgroundPosition: style.backgroundPosition,
+        backgroundPositionX: style.backgroundPositionX,
+        backgroundSize: style.backgroundSize,
+      };
+      employee.classList.remove("blocked");
+      return result;
+    });
+    assert.strictEqual(blockedFrameProbe.animationName, "officeAgentBlocked", `${name}: blocked employees must retain the blocked-state motion`);
+    assert.strictEqual(blockedFrameProbe.backgroundSize, "600% 100%", `${name}: blocked employees must use their role-specific activity sheet`);
+    assert.strictEqual(blockedFrameProbe.backgroundPositionX, "0px", `${name}: blocked employees must show one complete atlas frame`);
   }
   await page.locator(
     mobile

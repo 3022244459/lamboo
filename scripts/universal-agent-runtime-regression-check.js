@@ -11,6 +11,7 @@ const {
 } = require("../packages/universal-agent-runtime");
 const {
   executeMissionPlanCapabilityAdapters,
+  executeSkillCapability,
   materializeGeneratedFiles,
   materializeUniversalArtifactFiles,
   parseJsonObjectFromText,
@@ -50,6 +51,7 @@ async function runToolPolicyChecks() {
   assert.equal(schemaIssues[0]?.code, "CONTRACT_REQUIRED_VALUE_MISSING");
 
   let attempts = 0;
+  const retryDelays = [];
   const executed = await executeToolWithPolicy({
     descriptor: {
       id: "generic_read_tool",
@@ -59,6 +61,12 @@ async function runToolPolicyChecks() {
     input: { missionId: "mission_tool", query: "current information" },
     timeoutMs: 1000,
     maxAttempts: 2,
+    retryPolicy: {
+      baseDelayMs: 40,
+      maxDelayMs: 100,
+      jitterRatio: 0,
+      sleep: async (delayMs) => retryDelays.push(delayMs),
+    },
     execute: async () => {
       attempts += 1;
       if (attempts === 1) {
@@ -71,7 +79,37 @@ async function runToolPolicyChecks() {
   });
   assert.equal(executed.status, "completed");
   assert.equal(executed.attempts.length, 2);
+  assert.deepStrictEqual(retryDelays, [40]);
+  assert.equal(executed.attempts[0].retryDelayMs, 40);
+  assert(executed.attempts[0].retryScheduledAt);
   assert.equal(executed.contract.outputSchemaValidated, true);
+
+  const invalidRetryConfig = await executeToolWithPolicy({
+    descriptor: { id: "generic_read_tool" },
+    retryPolicy: { baseDelayMs: "invalid", maxDelayMs: "invalid", jitterRatio: "invalid" },
+    execute: async () => ({ status: "ok" }),
+  });
+  assert.deepStrictEqual(invalidRetryConfig.contract.retryPolicy, {
+    baseDelayMs: 100,
+    maxDelayMs: 5000,
+    jitterRatio: 0.2,
+    strategy: "exponential_backoff",
+  });
+
+  const deniedByPolicy = await executeToolWithPolicy({
+    descriptor: { id: "generic_write_tool" },
+    accessPolicy: { allowedToolIds: ["generic_write_tool"], deniedToolIds: ["generic_write_tool"] },
+    execute: async () => ({ status: "should_not_run" }),
+  });
+  assert.equal(deniedByPolicy.code, "TOOL_EXECUTION_DENIED_BY_POLICY");
+  assert.equal(deniedByPolicy.attempts.length, 0);
+
+  const missingFromAllowlist = await executeToolWithPolicy({
+    descriptor: { id: "generic_write_tool" },
+    accessPolicy: { allowedToolIds: ["generic_read_tool"] },
+    execute: async () => ({ status: "should_not_run" }),
+  });
+  assert.equal(missingFromAllowlist.code, "TOOL_EXECUTION_NOT_ALLOWED_BY_POLICY");
 
   let duplicateCalls = 0;
   const reused = await executeToolWithPolicy({
@@ -92,6 +130,26 @@ async function runToolPolicyChecks() {
     execute: async () => ({ status: "paid" }),
   });
   assert.equal(approvalRequired.status, "approval_required");
+
+  const missionScopedData = makeData();
+  missionScopedData.missions = [{
+    id: "mission_policy_denied",
+    missionPlan: {
+      tasks: [{
+        id: "document_task",
+        accessPolicy: {
+          allowedToolIds: ["document_office"],
+          deniedToolIds: ["document-office"],
+        },
+      }],
+    },
+  }];
+  const missionDenied = await executeSkillCapability(missionScopedData, "document_office", {
+    missionId: "mission_policy_denied",
+    workPackageId: "document_task",
+  }, { mode: "mock" });
+  assert.equal(missionDenied.toolRun.status, "blocked");
+  assert.equal(missionDenied.toolRun.output.code, "MISSION_TOOL_EXECUTION_DENIED");
 }
 
 function runCrossDomainAcceptanceMatrix() {

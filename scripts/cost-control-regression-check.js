@@ -4,6 +4,8 @@ const {
   buildCostControlState,
   estimateModelCostCny,
   estimateTaskCost,
+  missionRecordedCostCny,
+  preflightMissionCostBudget,
   preflightTaskCost,
   recordTaskCost,
 } = require("../packages/cost-control");
@@ -84,6 +86,42 @@ function main() {
   assert.ok(state.taskCostCny > 4);
   assert.ok(state.grossProfitCny < 79);
   assert.equal(state.highCostTaskCount, 1);
+
+  data.missions = [{
+    id: "mission_hard_budget",
+    missionPlan: { budget: { maxCostCny: 0.05 } },
+  }];
+  data.modelGateway.calls.push({
+    id: "model_budget_call",
+    missionId: "mission_hard_budget",
+    provider: "deepseek",
+    estimatedCostCny: 0.02,
+  });
+  recordTaskCost(data, {
+    missionId: "mission_hard_budget",
+    taskType: "basic",
+    actualCostCny: 0.01,
+    status: "completed",
+  });
+  assert.equal(missionRecordedCostCny(data, "mission_hard_budget"), 0.03);
+  const remainingBudget = preflightMissionCostBudget(data, {
+    missionId: "mission_hard_budget",
+    incrementalCostCny: 0.02,
+  });
+  assert.equal(remainingBudget.projectedCostCny, 0.05);
+  const hardBudgetError = assertRejectsCode(() => preflightTaskCost(data, {
+    missionId: "mission_hard_budget",
+    skillId: "cloudflare_runtime",
+  }), "MISSION_COST_BUDGET_EXCEEDED");
+  assert.equal(hardBudgetError.statusCode, 402);
+  assert.equal(hardBudgetError.details.missionBudget.maxCostCny, 0.05);
+
+  const blockedRecord = recordTaskCost(data, {
+    missionId: "mission_hard_budget",
+    skillId: "document_office",
+    status: "blocked",
+  });
+  assert.equal(blockedRecord.actualCostCny, 0, "blocked tasks must not be charged as completed work");
 
   const proVideoLimit = checkPlanEntitlements("pro", {
     skillIds: ["remotion_video"],

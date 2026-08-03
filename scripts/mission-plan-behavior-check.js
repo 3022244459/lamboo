@@ -271,6 +271,73 @@ function runDeterministicContractReconciliationCheck() {
     founderCommand: "Review the supplier contract that has not been uploaded.",
   }, testData());
   assert("Explicitly missing referenced input blocks execution", missingInputVerification.status === "blocked" && missingInputVerification.issues.some((issue) => issue.code === "MISSING_REQUIRED_INFORMATION"));
+
+  const partialBusinessFactsPlan = normalizeMissionPlan({
+    missionTitle: "售后异常调查与处理草案",
+    missionType: "customer_complaint_resolution",
+    shouldCreateNewMission: true,
+    requiresUserInput: true,
+    missingInformation: ["承运商与具体停滞原因", "补偿审批阈值"],
+    tasks: [{
+      id: "analyze-known-facts",
+      executionProtocol: "universal-agent.v1",
+      requiredCapabilities: ["business_analysis", "customer_success"],
+      goal: "基于老板已提供的订单、金额、客户等级和时间信息形成调查摘要与处理草案。",
+      outputContract: { type: "document", formats: ["markdown"], artifactRequired: true },
+      accessPolicy: { allowedToolIds: [], requiredPermissions: [] },
+      approvalPolicy: { required: false },
+    }],
+    deliverables: [{
+      id: "complaint-draft",
+      type: "document",
+      outputFormat: "markdown",
+      channel: "workspace",
+      producerWorkPackageId: "analyze-known-facts",
+    }],
+  }, "先调查并形成售后处理草案，未知物流事实不要猜。", {
+    founderCommand: "先调查并形成售后处理草案，未知物流事实不要猜。",
+  });
+  reconcileMissionPlanDeterministicContracts(partialBusinessFactsPlan, {
+    founderCommand: "先调查并形成售后处理草案，未知物流事实不要猜。",
+  });
+  assert("Missing business facts do not freeze safe read-only work", partialBusinessFactsPlan.requiresUserInput === false);
+  assert(
+    "Partial execution records pending facts and no-fabrication acceptance",
+    partialBusinessFactsPlan.tasks[0].pendingInformation?.length === 2
+      && partialBusinessFactsPlan.tasks[0].acceptanceCriteria?.some((item) => item.includes("待核验")),
+  );
+
+  const finalReportGatePlan = normalizeMissionPlan({
+    missionTitle: "最终售后处理报告",
+    missionType: "document_generation",
+    shouldCreateNewMission: true,
+    tasks: [{
+      id: "assemble-final-report",
+      executionProtocol: "universal-agent.v1",
+      requiredCapabilities: ["document_generation", "delivery_management"],
+      goal: "整合已核验材料并生成最终 Markdown 报告。",
+      outputContract: { type: "document", formats: ["markdown"], artifactRequired: true },
+      accessPolicy: { allowedToolIds: [], requiredPermissions: [] },
+      approvalPolicy: { required: false },
+    }],
+    deliverables: [{
+      id: "final-report",
+      type: "document",
+      outputFormat: "markdown",
+      channel: "workspace",
+      producerWorkPackageId: "assemble-final-report",
+    }],
+  }, "生成最终售后处理报告。", { founderCommand: "生成最终售后处理报告。" });
+  reconcileMissionPlanDeterministicContracts(finalReportGatePlan, { founderCommand: "生成最终售后处理报告。" });
+  const addedGate = finalReportGatePlan.tasks.find((task) => task.id.startsWith("qa_accept_assemble_final_report"));
+  assert("A missing final acceptance gate is added deterministically", Boolean(addedGate));
+  assert("The acceptance gate depends on the actual final producer", addedGate.dependsOn.includes("assemble-final-report"));
+  const finalReportGateVerification = verifyMissionPlan(finalReportGatePlan, { founderCommand: "生成最终售后处理报告。" }, testData());
+  assert(
+    "The reconciled final report is no longer rejected for missing independent QA",
+    !finalReportGateVerification.issues.some((issue) => issue.code === "DELIVERABLE_WITHOUT_ACCEPTANCE"),
+    JSON.stringify(finalReportGateVerification.issues),
+  );
 }
 
 function cleanupMissionOutput(mission) {

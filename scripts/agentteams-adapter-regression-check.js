@@ -10,6 +10,44 @@ const {
   sendHiClawLeaderMessage,
   syncHiClawEvents,
 } = require("../packages/agentteams-adapter");
+const {
+  buildMatrixHandoffFrames,
+  matrixMessageContent,
+} = require("../packages/agentteams-adapter/hiclaw-transport");
+
+const realisticMatrixHandoff = matrixMessageContent("@leader:matrix.test", {
+  missionId: "mission_payload_limit",
+  traceId: "trace_payload_limit",
+  body: "a".repeat(30_000),
+  contract: { version: "hiclaw-task-handoff.v1" },
+});
+assert.strictEqual(realisticMatrixHandoff.formatted_body, undefined, "Matrix handoff must not duplicate its contract as HTML");
+assert(
+  Buffer.byteLength(JSON.stringify(realisticMatrixHandoff), "utf8") < 35_000,
+  "a 30 KiB handoff must remain safely below the Matrix event limit",
+);
+
+for (const targetBytes of [100_000, 250_000]) {
+  const unicodeBody = `mission-large-${targetBytes}\n${"中文任务协作🙂-".repeat(Math.ceil(targetBytes / 20))}`;
+  const handoff = {
+    missionId: `mission_large_${targetBytes}`,
+    traceId: `trace_large_${targetBytes}`,
+    transactionId: `txn-large-${targetBytes}`,
+    body: unicodeBody,
+    contract: { version: "hiclaw-task-handoff.v1" },
+  };
+  const frames = buildMatrixHandoffFrames("@leader:matrix.test", handoff, {
+    matrixEventBudgetBytes: 24_000,
+    matrixChunkPayloadBytes: 12_000,
+  });
+  assert(frames.length > 1, `${targetBytes} byte handoff must be chunked`);
+  assert(frames.every((frame) => frame.mode === "matrix_chunks"));
+  assert(frames.every((frame) => frame.byteLength <= 24_000));
+  assert.strictEqual(frames.map((frame) => frame.payload).join(""), unicodeBody, "chunk reassembly must preserve exact Unicode text");
+  assert.strictEqual(new Set(frames.map((frame) => frame.digest)).size, 1, "all chunks must carry one contract digest");
+  assert.strictEqual(frames.at(-1).content["com.lamboo.mission"].commit, true, "the final chunk must commit the handoff");
+  assert(frames.slice(0, -1).every((frame) => frame.content["com.lamboo.mission"].commit === false));
+}
 
 function task(id, requiredCapabilities, dependsOn = [], extra = {}) {
   return {
@@ -373,7 +411,7 @@ async function runTransportChecks() {
     pollIntervalMs: 0,
     failedReapplyAfterAttempts: 1,
   });
-  assert.strictEqual(applied.status, "dispatched");
+  assert.strictEqual(applied.status, "dispatched", JSON.stringify(applied));
   assert.strictEqual(applied.completed, false, "dispatch must not be confused with mission completion");
   assert.strictEqual(applied.handoff.matrixEventId, "$lamboo-dispatch-event:matrix.test");
   assert(calls.some((call) => call.method === "POST" && new URL(call.url).pathname === "/api/v1/teams"));
@@ -404,7 +442,91 @@ async function runTransportChecks() {
   assert.strictEqual(reworkNotice.secretMaterialIncluded, false);
 }
 
+async function runOversizedTransportFallbackCheck() {
+  const oversizedBundle = JSON.parse(JSON.stringify(configuredBundle));
+  oversizedBundle.projection.hiclaw.taskHandoff.body = [
+    `Mission ${oversizedBundle.missionId}`,
+    "请保持完整的多 Agent 任务合同。🙂",
+    "中文合同段落-".repeat(12_000),
+  ].join("\n");
+  oversizedBundle.projection.hiclaw.taskHandoff.transactionId = "lamboo-large-handoff-fallback";
+  const teamResource = oversizedBundle.projection.hiclaw.resource;
+  const teamName = teamResource.metadata.name;
+  const leaderName = teamResource.spec.leader.name;
+  const leaderRoomId = "!large-leader-room:matrix.test";
+  const leaderMatrixUserId = `@${leaderName}:matrix.test`;
+  let singleAttemptCount = 0;
+  const chunkBodies = [];
+  const teamMutations = [];
+  const fetchImpl = async (url, options = {}) => {
+    const requestUrl = new URL(url);
+    const method = options.method || "GET";
+    const body = options.body ? JSON.parse(options.body) : null;
+    if (requestUrl.hostname === "hiclaw-controller.test" && requestUrl.pathname === "/healthz") {
+      return mockResponse(200, "ok");
+    }
+    if (requestUrl.hostname === "hiclaw-controller.test" && requestUrl.pathname === "/api/v1/version") {
+      return mockResponse(200, { controller: "dev", kubeMode: "embedded" });
+    }
+    if (requestUrl.hostname === "matrix.test" && requestUrl.pathname === "/_matrix/client/versions") {
+      return mockResponse(200, { versions: ["v1.11"] });
+    }
+    if (requestUrl.hostname === "matrix.test" && requestUrl.pathname === "/_matrix/client/v3/joined_rooms") {
+      return mockResponse(200, { joined_rooms: [leaderRoomId] });
+    }
+    if (requestUrl.hostname === "hiclaw-controller.test" && requestUrl.pathname === `/api/v1/teams/${teamName}` && method === "GET") {
+      return mockResponse(200, {
+        name: teamName,
+        phase: "Active",
+        leaderName,
+        leaderReady: true,
+        readyWorkers: teamResource.spec.workers.length,
+        totalWorkers: teamResource.spec.workers.length,
+      });
+    }
+    if (requestUrl.hostname === "hiclaw-controller.test" && ["POST", "PUT"].includes(method)) {
+      teamMutations.push({ method, path: requestUrl.pathname });
+      return mockResponse(200, { name: teamName, phase: "Active" });
+    }
+    if (requestUrl.hostname === "hiclaw-controller.test" && requestUrl.pathname === `/api/v1/workers/${leaderName}`) {
+      return mockResponse(200, {
+        name: leaderName,
+        phase: "Running",
+        roomID: leaderRoomId,
+        matrixUserID: leaderMatrixUserId,
+      });
+    }
+    if (requestUrl.hostname === "matrix.test" && requestUrl.pathname.includes("/send/m.room.message/") && method === "PUT") {
+      const transport = body?.["com.lamboo.mission"]?.transport_mode || "matrix_single";
+      if (transport === "matrix_single") {
+        singleAttemptCount += 1;
+        return mockResponse(413, { errcode: "M_TOO_LARGE", error: "event too large" });
+      }
+      chunkBodies.push(body);
+      return mockResponse(200, { event_id: `$large-chunk-${chunkBodies.length}:matrix.test` });
+    }
+    throw new Error(`Unexpected oversized transport request: ${method} ${requestUrl}`);
+  };
+
+  const applied = await applyHiClawExecutionBundle(oversizedBundle, runtimeConfig, {
+    fetchImpl,
+    reuseExistingReadyTeam: true,
+    maxPollAttempts: 1,
+    pollIntervalMs: 0,
+    matrixEventBudgetBytes: 1_000_000,
+  });
+  assert.strictEqual(applied.status, "dispatched", JSON.stringify(applied));
+  assert.strictEqual(singleAttemptCount, 1, "the oversized direct event should be attempted exactly once");
+  assert(chunkBodies.length > 1, "HTTP 413 must fall back to multiple smaller Matrix events");
+  assert.strictEqual(applied.handoff.transportMode, "matrix_chunks");
+  assert.strictEqual(applied.handoff.chunkCount, chunkBodies.length);
+  assert.match(applied.handoff.sha256, /^[a-f0-9]{64}$/);
+  assert.strictEqual(chunkBodies.at(-1)["com.lamboo.mission"].commit, true);
+  assert.strictEqual(teamMutations.length, 0, "transport retry must not recreate or update an already-ready Team");
+}
+
 runTransportChecks()
+  .then(runOversizedTransportFallbackCheck)
   .then(() => console.log("AgentTeams adapter regression checks passed"))
   .catch((error) => {
     console.error(error);

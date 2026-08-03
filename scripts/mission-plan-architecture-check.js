@@ -1189,6 +1189,42 @@ assert(
     && !/payload\.dispatchStages/.test(submitBody)
     && !/isWatchResponse/.test(submitBody),
 );
+const blockerDetailsBody = bodyOfFunction(app, "getMissionPlanBlockerDetails");
+const blockerActionBody = blockAfter(app, 'document.querySelectorAll("[data-mission-blocker-action]")');
+const approvalPanelBody = bodyOfFunction(app, "renderEnterpriseApprovalPanel");
+const integrationConfigBody = bodyOfFunction(app, "openIntegrationPluginConfiguration");
+assert(
+  "Frontend classifies Mission blockers before choosing an owner action",
+  /runtime_error/.test(blockerDetailsBody)
+    && /needs_connector/.test(app)
+    && /needs_input/.test(blockerDetailsBody)
+    && /needs_approval/.test(app)
+    && /plan_invalid/.test(app),
+);
+assert(
+  "Mission blocker card uses typed actions instead of a generic Integrations jump",
+  /data-mission-blocker-action/.test(approvalPanelBody)
+    && /data-blocker-target/.test(approvalPanelBody)
+    && !/data-tab-jump="integrations"/.test(approvalPanelBody),
+);
+assert(
+  "Mission runtime retry keeps the same plan and uses the dedicated AgentTeams retry API",
+  /retry_dispatch/.test(blockerActionBody)
+    && /agentteams\/retry/.test(blockerActionBody)
+    && /matrix_chunks/.test(blockerActionBody),
+);
+assert(
+  "Missing business information returns the owner to the CEO input instead of Integrations",
+  /focus_input/.test(blockerActionBody)
+    && /#missionForm textarea\[name="prompt"\]/.test(blockerActionBody),
+);
+assert(
+  "Known connector blockers open their exact profile or Skill configuration",
+  /open_connector/.test(blockerActionBody)
+    && /openIntegrationPluginConfiguration\(plugin, mission\)/.test(blockerActionBody)
+    && /profileConfigModal = \{ section: plugin\.profileSection/.test(integrationConfigBody)
+    && /skillConfigModal = \{/.test(integrationConfigBody),
+);
 assert(
   "Docs describe CEO MissionPlan instead of classifier routing",
   /CEO MissionPlan/.test(readme)

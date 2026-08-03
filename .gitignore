@@ -43,6 +43,8 @@ screenshots/
 outputs/
 agent-output/
 deploy-backups/
+artifacts/
+competition/submission/
 /tools/*.exe
 /admin-*.png
 /qa-*.png

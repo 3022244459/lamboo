@@ -387,11 +387,22 @@ function registeredRoleCapabilities(roleTemplates = ROLE_TEMPLATES) {
 function permissionAllowed(template, permission = {}) {
   const required = String(permission.permission || permission.id || "").trim();
   if (!required) return true;
-  return template.accessScopes.some((scope) => {
+  const explicitRole = String(permission.role || "").trim().toLowerCase();
+  if (explicitRole && ![
+    String(template.id || "").toLowerCase(),
+    String(template.departmentId || "").toLowerCase(),
+    String(template.title || "").toLowerCase(),
+  ].includes(explicitRole)) return false;
+  const directScope = template.accessScopes.some((scope) => {
     if (scope === required || scope === "*") return true;
     if (scope.endsWith(":*") && required.startsWith(scope.slice(0, -1))) return true;
     return false;
   });
+  if (directScope) return true;
+  // Provider-specific OAuth/action scopes are enforced again by the tool
+  // runtime. An integration-capable role may staff that task, but it still
+  // cannot execute without the MissionPlan allowlist and provider approval.
+  return Boolean(permission.capabilityId && template.accessScopes.includes("integration:execute"));
 }
 
 function scoreRoleForWorkPackage(template, workPackage = {}, context = {}) {
@@ -423,7 +434,9 @@ function scoreRoleForWorkPackage(template, workPackage = {}, context = {}) {
 
   const requiredPermissions = workPackage.accessPolicy?.requiredPermissions || [];
   const deniedPermissions = requiredPermissions.filter((permission) => !permissionAllowed(template, permission));
-  if (deniedPermissions.length && context.enforceRolePermissions === true) {
+  // Access scopes are a security boundary. Staffing is fail-closed by default;
+  // callers may opt out only for an explicit read-only migration/preview path.
+  if (deniedPermissions.length && context.enforceRolePermissions !== false) {
     rejectedBy.push(`role lacks access scopes: ${deniedPermissions.map((item) => item.permission || item.id).join(", ")}`);
   }
 

@@ -47,6 +47,22 @@
     return String(payload.organization?.runtime?.employeeStates?.[employee.id]?.status || employee.status || "idle").toLowerCase();
   }
 
+  function scenePayloadSignature(payload = {}) {
+    const employeeStates = payload.organization?.runtime?.employeeStates || {};
+    return JSON.stringify({
+      missionId: payload.missionId || "",
+      assignments: (payload.assignments || []).map((item) => [
+        item.taskId || "",
+        item.agentInstanceId || item.roleId || "",
+        item.status || "",
+      ]),
+      employeeStates: Object.keys(employeeStates).sort().map((employeeId) => [
+        employeeId,
+        employeeStates[employeeId]?.status || "",
+      ]),
+    });
+  }
+
   function roomRect(departmentId, width, height) {
     const source = roomLayout[departmentId] || roomLayout.executive;
     return {
@@ -65,6 +81,7 @@
     constructor(host, payload, onSelect, token) {
       this.host = host;
       this.payload = payload;
+      this.payloadSignature = scenePayloadSignature(payload);
       this.onSelect = typeof onSelect === "function" ? onSelect : () => {};
       this.token = token;
       this.app = null;
@@ -258,7 +275,7 @@
       title.position.set(room.x + 10, room.y + 11);
       this.world.addChild(title);
       const roster = (this.payload.organization?.roster || []).filter((employee) => employee.departmentId === department.id && employee.enabled !== false);
-      const active = roster.filter((employee) => !["idle", "online", "done"].includes(statusOf(this.payload, employee))).length;
+      const active = roster.filter((employee) => !["idle", "online", "done", "blocked"].includes(statusOf(this.payload, employee))).length;
       const state = textNode(active ? `${active}/${roster.length} active` : `${roster.length} ready`, {
         fill: active ? accent : 0x64748b,
         fontSize: 9,
@@ -344,7 +361,9 @@
         const quality = roomRect("quality", width, height);
         return { x: quality.x + 38 + (index % 5) * 42, y: quality.y + quality.height * 0.7 };
       }
-      if (status === "blocked") return { x: width * 0.5 + ((index % 3) - 1) * 32, y: height * 0.56 };
+      // A blocked task is stopped, not an active meeting. Keep the employee at
+      // their desk and communicate the blocker through color/animation.
+      if (status === "blocked") return base;
       if (status === "done") return { x: width * 0.91 - (index % 4) * 30, y: height * 0.92 };
       return base;
     }
@@ -514,10 +533,13 @@
     }
 
     update(payload) {
+      const nextSignature = scenePayloadSignature(payload);
+      if (nextSignature === this.payloadSignature) return this;
       for (const [employeeId, item] of this.employeeNodes) {
         rememberedPositions.set(employeeId, { x: item.node.x, y: item.node.y });
       }
       this.payload = payload;
+      this.payloadSignature = nextSignature;
       return this.build();
     }
 
@@ -531,6 +553,7 @@
         rememberedPositions.set(employeeId, { x: item.node.x, y: item.node.y });
       }
       if (this.host) delete this.host.dataset.officeReady;
+      if (this.app?.canvas?.style) this.app.canvas.style.pointerEvents = "none";
       this.app?.destroy(true, { children: true });
       this.app = null;
       this.world = null;

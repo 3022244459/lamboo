@@ -82,6 +82,7 @@ let knowledgeScope = localStorage.getItem("knowledgeScope") || "all";
 let knowledgeCategoryFilter = localStorage.getItem("knowledgeCategoryFilter") || "";
 let editingEvalCaseId = null;
 let busy = false;
+let missionBlockerActionInFlight = "";
 let missionExecution = null;
 let deliveryNoticeMissionId = null;
 let ceoDraftIsNew = false;
@@ -737,8 +738,13 @@ function startRuntimeTicker() {
   if (runtimeTicker) return;
   runtimeTicker = setInterval(() => {
     runtimeTick = Date.now();
-    if (ceoOpsMotion || ceoOpsSwitchTarget) return;
-    render({ preserveCeoScroll: activeTab === "ceo" && ceoOpsDrawers.length > 0 });
+    // A clock tick must never rebuild the whole application. Rebuilding once
+    // per second detached the Pixi canvas during pointer-up, caused a null
+    // cursor target inside Pixi, and made the entire office visibly flash.
+    document.querySelectorAll("[data-runtime-elapsed]").forEach((node) => {
+      if (!missionExecution?.startedAt) return;
+      node.textContent = formatDuration(runtimeTick - missionExecution.startedAt);
+    });
   }, 1000);
 }
 
@@ -1126,18 +1132,196 @@ function getMissionPlanIssues(mission = {}) {
   return Array.isArray(plan?.verification?.issues) ? plan.verification.issues : [];
 }
 
-function getMissionPlanBlockers(mission = {}) {
+function missionConfigBlockerDetail(config = "") {
+  const key = String(config || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const map = {
+    douyin_data_source: { target: "douyin", description: "需要连接抖音店铺或抖店数据源。" },
+    table_data_source: { target: "data_source_connector", description: "需要上传或连接本任务使用的 Excel / CSV 业务表。" },
+    webhook_data_source: { target: "data_source_connector", description: "需要连接本任务使用的业务系统实时数据。" },
+    email_config: { target: "email", description: "需要连接本工作区的发件邮箱。" },
+    wecom_group_delivery: { target: "notifications", description: "需要连接本工作区的企业微信群机器人。" },
+    google_workspace: { target: "google_workspace", description: "需要授权当前工作区的 Google Workspace 账号。" },
+    cloudflare_runtime: { target: "cloudflare_runtime", description: "需要授权当前工作区的 Cloudflare Runtime。" },
+    courier_notifications: { target: "courier_notifications", description: "需要连接当前工作区的通知服务。" },
+  };
+  if (["public_deployment", "deployment_target_selection"].includes(key)) {
+    return {
+      id: `config:${key}`,
+      type: "needs_connector",
+      title: key === "deployment_target_selection" ? "需要选择发布方式" : "需要配置发布服务",
+      description: key === "deployment_target_selection"
+        ? "请选择公司服务器、Vercel、Netlify 或 Cloudflare，再继续发布。"
+        : "需要完成本任务所选发布服务的连接配置。",
+      actionKind: "open_profile",
+      actionTarget: "deployment",
+      buttonLabel: key === "deployment_target_selection" ? "选择发布方式" : "配置发布服务",
+    };
+  }
+  const matched = map[key];
+  if (matched) {
+    return {
+      id: `config:${key}`,
+      type: "needs_connector",
+      title: "需要连接指定能力",
+      description: matched.description,
+      actionKind: "open_connector",
+      actionTarget: matched.target,
+      buttonLabel: "连接这个能力",
+    };
+  }
+  const exactSkill = (state?.skillCapabilities || []).find((item) => item.id === key);
+  if (exactSkill) {
+    return {
+      id: `config:${key}`,
+      type: "needs_connector",
+      title: `需要连接 ${exactSkill.name || key}`,
+      description: `本任务依赖 ${exactSkill.name || key}，请为当前账号和工作区完成授权。`,
+      actionKind: "open_connector",
+      actionTarget: key,
+      buttonLabel: "连接这个能力",
+    };
+  }
+  return {
+    id: `config:${key || "unknown"}`,
+    type: "needs_connector",
+    title: "需要补充一项连接配置",
+    description: String(config || "当前任务依赖的连接尚未配置。"),
+    actionKind: "open_integrations_fallback",
+    actionTarget: key,
+    buttonLabel: "查看所需能力",
+  };
+}
+
+function missionVerifierIssueBlockerDetail(issue = {}) {
+  const code = String(issue.code || "").trim().toUpperCase();
+  const raw = `${issue.target || ""} ${issue.message || ""}`.trim();
+  const description = localizeMissionVerifierIssue(issue);
+  if (/DEPLOYMENT_TARGET_SELECTION/.test(code)) return missionConfigBlockerDetail("deployment_target_selection");
+  if (/DEPLOYMENT|PUBLIC|DOMAIN|HOST/.test(code)) return missionConfigBlockerDetail("public_deployment");
+  if (/DOUYIN.*SOURCE|DOUYIN_SOURCE/.test(code)) return missionConfigBlockerDetail("douyin_data_source");
+  if (/TABLE.*SOURCE|TABLE_SOURCE/.test(code)) return missionConfigBlockerDetail("table_data_source");
+  if (/WEBHOOK.*SOURCE|WEBHOOK_SOURCE/.test(code)) return missionConfigBlockerDetail("webhook_data_source");
+  if (/EMAIL_CONFIG|SMTP_CONFIG/.test(code)) return missionConfigBlockerDetail("email_config");
+  if (/WECOM.*CONNECTOR|WECOM_GROUP/.test(code)) return missionConfigBlockerDetail("wecom_group_delivery");
+  if (code === "SKILL_CAPABILITY_NOT_READY") {
+    const skill = (state.skillCapabilities || []).find((item) => raw.toLowerCase().includes(String(item.id || "").toLowerCase()));
+    return missionConfigBlockerDetail(skill?.id || issue.target || raw);
+  }
+  if (/APPROVAL|PERMISSION|TWO_FACTOR|2FA|AUTHORIZATION/.test(code)) {
+    return {
+      id: `issue:${code}:${issue.target || "approval"}`,
+      type: "needs_approval",
+      title: "需要审批确认",
+      description,
+      actionKind: "open_approval",
+      actionTarget: issue.target || "",
+      buttonLabel: "查看审批",
+    };
+  }
+  if (/MISSING_REQUIRED_INFORMATION|MISSING_RECIPIENT|INPUT|INFORMATION|CONTEXT/.test(code)) {
+    return {
+      id: `issue:${code}:${issue.target || "input"}`,
+      type: "needs_input",
+      title: "需要老板补充信息",
+      description,
+      actionKind: "focus_input",
+      actionTarget: raw || description,
+      buttonLabel: "补充信息",
+    };
+  }
+  return {
+    id: `issue:${code || "plan"}:${issue.target || "plan"}`,
+    type: "plan_invalid",
+    title: "计划需要调整",
+    description,
+    actionKind: "review_plan",
+    actionTarget: issue.target || "",
+    buttonLabel: "查看计划",
+  };
+}
+
+function getMissionPlanBlockerDetails(mission = {}) {
   const plan = getMissionPlan(mission);
-  const blockers = [
-    ...(Array.isArray(plan?.blockingConfig) ? plan.blockingConfig : []),
-    ...(Array.isArray(plan?.missingInformation) ? plan.missingInformation : []),
-    ...getMissionPlanIssues(mission)
-      .filter((issue) => issue.severity === "blocking")
-      .map((issue) => [issue.code, issue.target, issue.message].filter(Boolean).join(" "))
-      .filter(Boolean),
-    ...getCapabilityAcquisitionBlockers(mission),
-  ].filter(Boolean);
-  return [...new Set(blockers.map((item) => String(item || "").trim()).filter(Boolean))];
+  const dispatch = mission.agentTeamsExecution?.dispatch || {};
+  const details = [];
+  if (String(dispatch.status || "").toLowerCase() === "blocked") {
+    const tooLarge = Number(dispatch.httpStatus || dispatch.details?.httpStatus || 0) === 413
+      || /413|too.large|payload|event.*large/i.test(`${dispatch.code || ""} ${dispatch.message || ""}`);
+    details.push({
+      id: `runtime:${dispatch.code || (tooLarge ? "413" : "dispatch")}`,
+      type: "runtime_error",
+      title: tooLarge ? "协作任务包下发失败" : "多 Agent 运行时未接受任务",
+      description: tooLarge
+        ? "团队已经建立，但任务合同超过单条消息限制；可以直接按安全分块重新下发，不需要重新规划。"
+        : `运行时错误：${dispatch.message || dispatch.code || "任务未被接受"}`,
+      actionKind: "retry_dispatch",
+      actionTarget: "",
+      buttonLabel: "重试下发",
+    });
+  }
+  if (String(mission.status || "").toLowerCase() === "blocked" && !details.length) {
+    const failedSkill = (mission.skillExecutions || []).find((run) => String(run.status || "").toLowerCase() === "blocked");
+    if (failedSkill) {
+      const isConfig = /config|credential|authorization|token|secret/i.test(`${failedSkill.errorCode || ""} ${failedSkill.summary || ""}`);
+      details.push(isConfig
+        ? missionConfigBlockerDetail(failedSkill.skillId || failedSkill.capabilityId || failedSkill.tool || "")
+        : {
+          id: `runtime:${failedSkill.id || failedSkill.errorCode || "skill"}`,
+          type: "runtime_error",
+          title: "能力执行失败",
+          description: failedSkill.summary || failedSkill.errorCode || "任务执行被能力运行时阻塞。",
+          actionKind: "review_plan",
+          actionTarget: "",
+          buttonLabel: "查看详情",
+        });
+    }
+  }
+  (Array.isArray(plan?.blockingConfig) ? plan.blockingConfig : []).forEach((config) => details.push(missionConfigBlockerDetail(config)));
+  (Array.isArray(plan?.missingInformation) ? plan.missingInformation : []).forEach((item, index) => details.push({
+    id: `input:${index}:${String(item || "").slice(0, 24)}`,
+    type: "needs_input",
+    title: "需要老板补充信息",
+    description: String(item || "").trim(),
+    actionKind: "focus_input",
+    actionTarget: String(item || "").trim(),
+    buttonLabel: "补充信息",
+  }));
+  getMissionPlanIssues(mission)
+    .filter((issue) => ["blocking", "replan"].includes(String(issue.severity || "").toLowerCase()))
+    .forEach((issue) => details.push(missionVerifierIssueBlockerDetail(issue)));
+  getCapabilityAcquisitionBlockers(mission).forEach((item, index) => details.push({
+    id: `capability:${index}:${String(item || "").slice(0, 24)}`,
+    type: "plan_invalid",
+    title: "能力尚未就绪",
+    description: String(item || ""),
+    actionKind: "review_plan",
+    actionTarget: "",
+    buttonLabel: "查看能力状态",
+  }));
+  const seen = new Set();
+  return details.filter((detail) => {
+    const key = `${detail.type}|${detail.actionKind}|${detail.actionTarget}|${detail.description}`;
+    if (!detail.description || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function getMissionPlanBlockers(mission = {}) {
+  return getMissionPlanBlockerDetails(mission).map((detail) => detail.description);
+}
+
+function getMissionVerifierStatusLabel(mission = {}) {
+  const primary = getMissionPlanBlockerDetails(mission)[0];
+  if (!primary) return "校验通过";
+  const labels = {
+    runtime_error: "下发失败",
+    needs_connector: "等待连接",
+    needs_input: "等待补充信息",
+    needs_approval: "等待审批",
+    plan_invalid: "需要调整计划",
+  };
+  return labels[primary.type] || "需要处理";
 }
 
 function uniqueStrings(values = []) {
@@ -4225,6 +4409,8 @@ function resetCeoAssistantConversationMessage() {
 }
 
 function getMissionVerifierCeoMessage(mission = {}) {
+  const primaryBlocker = getMissionPlanBlockerDetails(mission)[0];
+  if (primaryBlocker?.type === "runtime_error") return `${primaryBlocker.description} 当前任务已停止，不会继续显示为思考中。`;
   const plan = getMissionPlan(mission || {});
   const verification = plan?.verification || {};
   const status = String(verification.status || "").toLowerCase();
@@ -4235,7 +4421,10 @@ function getMissionVerifierCeoMessage(mission = {}) {
   const firstIssue = issuePool[0] || verification.issues?.[0] || {};
   const reason = localizeMissionVerifierIssue(firstIssue);
   if (status === "blocked") {
-    return `任务尚未开始。执行前检查发现：${reason}。请先完成相关配置，或让我调整为不依赖该能力的方案。`;
+    if (primaryBlocker?.type === "needs_input") return `任务尚未开始。还需要你补充：${primaryBlocker.description}。收到后我会从当前任务继续。`;
+    if (primaryBlocker?.type === "needs_connector") return `任务尚未开始。需要连接的具体能力是：${primaryBlocker.description}。打开后会直接进入对应配置，不会只把你丢到集成中心首页。`;
+    if (primaryBlocker?.type === "needs_approval") return `任务尚未开始。需要你确认一项审批：${primaryBlocker.description}。`;
+    return `任务尚未开始。执行前检查发现计划问题：${reason}。我会按实际任务修正计划，而不是误导你去配置无关插件。`;
   }
   return `任务尚未开始。执行前检查发现：${reason}。我会先重新规划人员、工具和交付方式，再开始执行。`;
 }
@@ -5412,9 +5601,33 @@ function renderOfficeAgentInspector() {
   const department = (organization.departments || []).find((item) => item.id === employee.departmentId) || {};
   const role = (organization.roleTemplates || []).find((item) => item.id === employee.roleId) || {};
   const runtimeState = organization.runtime?.employeeStates?.[employee.id] || {};
-  const assignment = (organization.runtime?.assignments || []).find((item) => item.agentInstanceId === employee.id) || null;
-  const events = (organization.runtime?.events || []).filter((item) => item.employeeId === employee.id).slice(0, 5);
-  const status = runtimeState.status || employee.status || "idle";
+  const mission = ceoPlanPreviewMission || getCeoContextMission() || {};
+  const assignment = getOfficeAssignments(mission).find((item) => (
+    item.agentInstanceId === employee.id || item.roleId === employee.roleId
+  )) || null;
+  const task = assignment
+    ? getMissionPlanTasks(mission).find((item) => String(item.id || "") === String(assignment.taskId || "")) || null
+    : null;
+  const runtimeMatchesMission = !mission.id
+    || !runtimeState.missionId
+    || String(runtimeState.missionId) === String(mission.id);
+  const currentTask = task?.goal
+    || task?.expectedOutput
+    || assignment?.taskGoal
+    || (runtimeMatchesMission ? runtimeState.currentTask : "")
+    || "当前无分配任务，处于待命状态。";
+  const expectedOutput = task?.expectedOutput
+    || assignment?.expectedOutput
+    || (runtimeMatchesMission ? runtimeState.expectedOutput : "");
+  const events = (organization.runtime?.events || [])
+    .filter((item) => item.employeeId === employee.id)
+    .filter((item) => !mission.id || !item.missionId || String(item.missionId) === String(mission.id))
+    .slice(0, 5);
+  // Employee cards, the Pixi panorama and this inspector must resolve status
+  // from the same Mission-aware contract. The organization runtime can still
+  // contain a previous `thinking` event after Plan Verifier blocks the Mission;
+  // reading that cache directly would make the inspector disagree with the card.
+  const status = officeAgentStatus(mission, employee, assignment);
   return `
     <div class="office-agent-inspector-backdrop" data-office-agent-inspector-backdrop>
       <article class="office-agent-inspector" role="dialog" aria-modal="true" aria-label="${escapeHtml(employee.displayName || employee.title)} 岗位详情">
@@ -5432,8 +5645,8 @@ function renderOfficeAgentInspector() {
         <div class="office-inspector-body">
           <section>
             <strong>当前工作</strong>
-            <p>${escapeHtml(runtimeState.currentTask || assignment?.taskGoal || "当前无分配任务，处于待命状态。")}</p>
-            ${runtimeState.expectedOutput || assignment?.expectedOutput ? `<small>预期产出：${escapeHtml(runtimeState.expectedOutput || assignment.expectedOutput)}</small>` : ""}
+            <p>${escapeHtml(currentTask)}</p>
+            ${expectedOutput ? `<small>预期产出：${escapeHtml(expectedOutput)}</small>` : ""}
           </section>
           <section>
             <strong>岗位能力</strong>
@@ -5442,8 +5655,8 @@ function renderOfficeAgentInspector() {
           <dl>
             <div><dt>执行引擎</dt><dd>${escapeHtml(employee.engineStageKey || "CEO")}</dd></div>
             <div><dt>角色形象</dt><dd>${escapeHtml(employee.avatar?.palette || "default")} · ${escapeHtml(employee.avatar?.accessory || "work badge")}</dd></div>
-            <div><dt>任务编号</dt><dd>${escapeHtml(runtimeState.taskId || "-")}</dd></div>
-            <div><dt>运行编号</dt><dd>${escapeHtml(runtimeState.runId || "-")}</dd></div>
+            <div><dt>任务编号</dt><dd>${escapeHtml(assignment?.taskId || (runtimeMatchesMission ? runtimeState.taskId : "") || "-")}</dd></div>
+            <div><dt>运行编号</dt><dd>${escapeHtml(assignment?.runId || (runtimeMatchesMission ? runtimeState.runId : "") || "-")}</dd></div>
           </dl>
           <section>
             <strong>最近组织事件</strong>
@@ -5542,7 +5755,12 @@ function render(options = {}) {
   if (!state) return;
   applyProfilePreferences();
   const scrollState = captureScrollState();
-  window.LambooOffice?.destroy?.();
+  const preservedOfficeHost = activeTab === "ceo"
+    && getCeoWorkspaceView() === "panorama"
+    && window.LambooOffice?.inspect?.().ready
+      ? document.querySelector("[data-office-canvas]")
+      : null;
+  if (!preservedOfficeHost) window.LambooOffice?.destroy?.();
   window.LambooCeoAnimation?.destroy?.();
   activeTab = normalizeAppTab(activeTab);
   const views = {
@@ -5559,10 +5777,20 @@ function render(options = {}) {
   };
   const content = views[activeTab] || views.ceo;
   renderShell(content);
+  let officeCanvasPreserved = false;
+  if (preservedOfficeHost) {
+    const replacementHost = document.querySelector("[data-office-canvas]");
+    if (replacementHost) {
+      replacementHost.replaceWith(preservedOfficeHost);
+      officeCanvasPreserved = true;
+    } else {
+      window.LambooOffice?.destroy?.();
+    }
+  }
   bindCommonEvents();
   bindTabEvents();
   restoreScrollState(scrollState, options);
-  mountOrganizationOfficeCanvas();
+  mountOrganizationOfficeCanvas({ preserveExisting: officeCanvasPreserved });
   mountCeoAnimation();
 }
 
@@ -5960,7 +6188,14 @@ function getMissionPlanValue(plan = {}, keys = [], fallback = "-") {
 function getMissionPlanStatus(mission = {}) {
   const plan = getMissionPlan(mission);
   const blockers = getMissionPlanBlockers(mission);
-  return plan?.verification?.status || (blockers.length ? "blocked" : mission.status || "ready");
+  const runtimeStatus = String(
+    mission.agentTeamsExecution?.status
+      || mission.workPackageExecution?.status
+      || mission.status
+      || "",
+  ).toLowerCase();
+  if (/blocked|failed|error/.test(runtimeStatus) || blockers.length) return "blocked";
+  return plan?.verification?.status || mission.status || "ready";
 }
 
 function enterpriseStatusTone(status = "") {
@@ -6220,7 +6455,7 @@ function renderEnterpriseVerifier(mission = {}) {
       <div class="desk-block-body">
         <div class="desk-block-head">
           <strong>Plan Verifier</strong>
-          ${renderEnterpriseStatus(status, blockers.length ? "需要补齐配置" : "校验通过")}
+          ${renderEnterpriseStatus(status, getMissionVerifierStatusLabel(mission))}
         </div>
         <p>${escapeHtml(blockers.length ? blockers.join(" / ") : "计划已通过校验，可以执行。")}</p>
         ${issues.length ? `<div class="inline-tags">${issues.slice(0, 4).map((issue) => renderEnterpriseStatus(issue.severity || "warn", issue.message || issue.code)).join("")}</div>` : ""}
@@ -6231,6 +6466,12 @@ function renderEnterpriseVerifier(mission = {}) {
 }
 
 function taskStageStatus(mission = {}, task = {}) {
+  if (/blocked|failed|error/i.test(String(
+    mission.agentTeamsExecution?.status
+      || mission.workPackageExecution?.status
+      || mission.status
+      || "",
+  ))) return "blocked";
   const key = normalizeStageKey(task.stageKey || task.worker || task.agent);
   if (key) return getArtifactPhase(mission, key);
   return task.status || "planned";
@@ -6255,10 +6496,17 @@ function getOrganizationRuntime() {
 }
 
 function officeAgentStatus(mission = {}, employee = {}, assignment = null) {
+  const missionBlocked = /blocked|failed|error/i.test(String(
+    mission.agentTeamsExecution?.status
+      || mission.workPackageExecution?.status
+      || mission.status
+      || "",
+  ));
+  if (employee.roleId === "ceo") return missionBlocked ? "blocked" : (isCeoWorking() ? "working" : "online");
+  if (!assignment) return "idle";
+  if (missionBlocked) return "blocked";
   const runtimeState = getOrganizationRuntime()?.runtime?.employeeStates?.[employee.id];
   if (runtimeState?.status) return runtimeState.status;
-  if (employee.roleId === "ceo") return isCeoWorking() ? "working" : "online";
-  if (!assignment) return "idle";
   const task = getMissionPlanTasks(mission).find((item) => String(item.id || "") === String(assignment.taskId || "")) || assignment;
   const status = String(taskStageStatus(mission, task) || assignment.status || "planned").toLowerCase();
   if (/blocked|failed|error/.test(status)) return "blocked";
@@ -6443,9 +6691,9 @@ async function prepareOrganizationAvatarAtlases() {
         .enterprise-app ${selector}.reviewing .office-agent-sprite,
         ${inspector}.reviewing .office-agent-sprite { background-image:url("${roleUrl("reviewing")}") !important; background-size:600% 100% !important; }
         .enterprise-app ${selector}.blocked .office-agent-sprite,
-        ${inspector}.blocked .office-agent-sprite { background-image:url("${roleUrl("blocked")}") !important; background-size:600% 100% !important; }
+        ${inspector}.blocked .office-agent-sprite { background-image:url("${roleUrl("blocked")}") !important; background-position:0 0 !important; background-size:600% 100% !important; }
         .enterprise-app ${selector}.done .office-agent-sprite,
-        ${inspector}.done .office-agent-sprite { background-image:url("${roleUrl("done")}") !important; background-size:600% 100% !important; }
+        ${inspector}.done .office-agent-sprite { background-image:url("${roleUrl("done")}") !important; background-position:0 0 !important; background-size:600% 100% !important; }
       `;
     }).join("\n");
     let style = document.getElementById("organizationAvatarAtlasStyles");
@@ -6531,7 +6779,13 @@ function renderOfficeDepartment(department = {}, mission = {}, roster = [], assi
   const employees = roster.filter((item) => item.departmentId === department.id);
   const activeAssignments = assignments.filter((item) => item.departmentId === department.id);
   const activeIds = new Set(activeAssignments.map((item) => item.agentInstanceId));
-  const activeCount = activeIds.size;
+  const missionBlocked = /blocked|failed|error/i.test(String(
+    mission.agentTeamsExecution?.status
+      || mission.workPackageExecution?.status
+      || mission.status
+      || "",
+  ));
+  const activeCount = missionBlocked ? 0 : activeIds.size;
   return `
     <section class="office-department zone-${escapeHtml(department.id)}" style="--department-accent:${escapeHtml(department.accent || "#2563eb")}">
       <header>
@@ -6551,6 +6805,12 @@ function renderOfficeDepartment(department = {}, mission = {}, roster = [], assi
 }
 
 function renderOfficeMobileFloors(departments = [], mission = {}, roster = [], assignments = []) {
+  const missionBlocked = /blocked|failed|error/i.test(String(
+    mission.agentTeamsExecution?.status
+      || mission.workPackageExecution?.status
+      || mission.status
+      || "",
+  ));
   return `
     <div class="office-mobile-floors" aria-label="AI 公司部门楼层">
       ${departments.map((department) => {
@@ -6562,7 +6822,7 @@ function renderOfficeMobileFloors(departments = [], mission = {}, roster = [], a
             <header>
               <span></span>
               <strong>${escapeHtml(department.name || department.shortName || department.id)}</strong>
-              <small>${activeIds.size ? `${activeIds.size} 人执行中` : `${employees.length} 人待命`}</small>
+              <small>${missionBlocked ? "任务受阻" : activeIds.size ? `${activeIds.size} 人执行中` : `${employees.length} 人待命`}</small>
             </header>
             <div class="office-mobile-roster">
               ${employees.map((employee) => {
@@ -6595,8 +6855,14 @@ function renderOrganizationOffice(mission = {}, mode = "organization") {
   const departments = [...(organization.departments || [])].sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
   const roster = organization.roster || [];
   const assignments = getOfficeAssignments(mission);
-  const activeDepartments = new Set(assignments.map((item) => item.departmentId).filter(Boolean));
-  const activeAgents = new Set(assignments.map((item) => item.agentInstanceId).filter(Boolean));
+  const missionBlocked = /blocked|failed|error/i.test(String(
+    mission.agentTeamsExecution?.status
+      || mission.workPackageExecution?.status
+      || mission.status
+      || "",
+  ));
+  const activeDepartments = new Set(missionBlocked ? [] : assignments.map((item) => item.departmentId).filter(Boolean));
+  const activeAgents = new Set(missionBlocked ? [] : assignments.map((item) => item.agentInstanceId).filter(Boolean));
   const taskCount = getMissionPlanTasks(mission).length;
   const panorama = mode === "panorama";
   const departmentGrid = `
@@ -6604,7 +6870,7 @@ function renderOrganizationOffice(mission = {}, mode = "organization") {
     <div class="office-corridor vertical" aria-hidden="true"></div>
     <div class="office-meeting-room" aria-label="项目战情室">
       <span>项目战情室</span>
-      <small>${taskCount ? `${taskCount} 个工作包协同中` : "等待 CEO 组建项目团队"}</small>
+      <small>${missionBlocked ? "任务已受阻，等待恢复" : taskCount ? `${taskCount} 个工作包协同中` : "等待 CEO 组建项目团队"}</small>
     </div>
     ${renderOfficeHandoffs(organization)}
     ${departments.map((department) => renderOfficeDepartment(department, mission, roster, assignments)).join("")}
@@ -6620,7 +6886,7 @@ function renderOrganizationOffice(mission = {}, mode = "organization") {
         <div class="office-toolbar-stats">
           <span>${departments.length} 个部门</span>
           <span>${roster.length} 名 AI 员工</span>
-          <span>${taskCount ? `${activeAgents.size || taskCount} 人参与本次任务` : "全员待命"}</span>
+          <span>${missionBlocked ? "任务已受阻" : taskCount ? `${activeAgents.size || taskCount} 人参与本次任务` : "全员待命"}</span>
         </div>
       </div>
       ${panorama
@@ -6648,7 +6914,7 @@ function renderOrganizationOffice(mission = {}, mode = "organization") {
   `;
 }
 
-function mountOrganizationOfficeCanvas() {
+function mountOrganizationOfficeCanvas({ preserveExisting = false } = {}) {
   const host = document.querySelector("[data-office-canvas]");
   if (getCeoWorkspaceView() !== "panorama" || !host || !window.LambooOffice?.mount) return;
   if (window.matchMedia?.("(max-width: 720px)")?.matches) {
@@ -6657,13 +6923,38 @@ function mountOrganizationOfficeCanvas() {
   }
   const mission = getCeoContextMission() || {};
   const organization = getOrganizationRuntime();
-  void window.LambooOffice.mount(host, {
-    organization,
-    assignments: getOfficeAssignments(mission),
+  const assignments = getOfficeAssignments(mission);
+  const employeeStates = Object.fromEntries((organization.roster || []).map((employee) => {
+    const assignment = assignments.find((item) => item.agentInstanceId === employee.id || item.roleId === employee.roleId) || null;
+    return [employee.id, {
+      ...(organization.runtime?.employeeStates?.[employee.id] || {}),
+      status: officeAgentStatus(mission, employee, assignment),
+    }];
+  }));
+  const payload = {
+    organization: {
+      ...organization,
+      runtime: {
+        ...(organization.runtime || {}),
+        employeeStates,
+      },
+    },
+    assignments,
     missionId: mission.id || "",
+  };
+  if (preserveExisting && window.LambooOffice.inspect?.().ready) {
+    host.closest(".office-floor")?.classList.add("pixi-ready");
+    void window.LambooOffice.update?.(payload);
+    return;
+  }
+  void window.LambooOffice.mount(host, {
+    ...payload,
   }, (employeeId) => {
     selectedOfficeAgentId = String(employeeId || "");
-    render({ preserveCeoScroll: true });
+    // Pixi still performs cursor cleanup after pointer-up. Destroying or
+    // replacing its canvas synchronously inside the callback leaves a null
+    // event target and triggers `setCursor(...).style` errors.
+    window.requestAnimationFrame(() => render({ preserveCeoScroll: true }));
   });
 }
 
@@ -6694,10 +6985,18 @@ function renderCeoTaskWorkspace(mission = {}) {
   const assignments = getOfficeAssignments(mission);
   const blockers = getMissionPlanBlockers(mission);
   const deliverables = collectEnterpriseDeliverables(mission);
-  const activeAssignments = assignments.filter((item) => !/done|completed|passed|failed|blocked/i.test(String(item.status || "")));
+  const missionBlocked = /blocked|failed|error/i.test(String(
+    mission.agentTeamsExecution?.status
+      || mission.workPackageExecution?.status
+      || mission.status
+      || "",
+  ));
+  const activeAssignments = missionBlocked
+    ? []
+    : assignments.filter((item) => !/done|completed|passed|failed|blocked/i.test(String(item.status || "")));
   const departments = new Set(assignments.map((item) => item.departmentId).filter(Boolean));
   return `
-    <section class="ceo-task-workspace" aria-label="Mission 任务视图">
+    <section class="ceo-task-workspace" data-scroll-key="ceo-task-workspace" aria-label="Mission 任务视图">
       <header class="task-workspace-summary">
         <div>
           <span class="task-workspace-kicker">MISSION CONTROL</span>
@@ -6833,6 +7132,12 @@ function renderEnterpriseWorkerQueuePanel(mission = {}) {
   const organization = getOrganizationRuntime();
   const roster = organization.roster || [];
   const departments = organization.departments || [];
+  const missionBlocked = /blocked|failed|error/i.test(String(
+    mission.agentTeamsExecution?.status
+      || mission.workPackageExecution?.status
+      || mission.status
+      || "",
+  ));
   const rows = tasks.length ? tasks : (mission.workers || []).map((worker) => ({
     goal: worker.taskGoal,
     worker: worker.role,
@@ -6858,7 +7163,7 @@ function renderEnterpriseWorkerQueuePanel(mission = {}) {
           const department = departments.find((item) => item.id === (assignment?.departmentId || employee?.departmentId));
           const owner = assignment?.agentName || employee?.displayName || assignment?.roleTitle || task.assignedAgentName || task.assignedRoleTitle || task.worker || "CEO";
           const ownerLabel = [owner, department?.shortName || department?.name].filter(Boolean).join(" · ");
-          const status = assignment?.status || taskStageStatus(mission, task);
+          const status = missionBlocked ? "blocked" : (assignment?.status || taskStageStatus(mission, task));
           return `
             <div class="table-row">
               <strong>${escapeHtml(truncateText(task.goal || task.taskGoal || "-", 34))}</strong>
@@ -6875,14 +7180,14 @@ function renderEnterpriseWorkerQueuePanel(mission = {}) {
 }
 
 function renderEnterpriseBlockersPanel(mission = {}) {
-  const blockers = getMissionPlanBlockers(mission);
+  const blockers = getMissionPlanBlockerDetails(mission);
   return `
     <article class="enterprise-subcard mini-ops-card">
       <div class="subcard-head">
         <h3><span class="tiny-icon blocker"></span>阻塞与依赖</h3>
         <button class="ghost-link" type="button" data-open-mission-detail="plan" data-mission-id="${escapeHtml(mission.id || "")}">查看全部</button>
       </div>
-      ${blockers.length ? `<ul class="simple-list">${blockers.slice(0, 4).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` : '<div class="center-empty"><span class="success-check"></span><strong>当前无阻塞项</strong><p>所有依赖均已满足，执行顺利。</p></div>'}
+      ${blockers.length ? `<ul class="simple-list">${blockers.slice(0, 4).map((item) => `<li><strong>${escapeHtml(item.title)}</strong> · ${escapeHtml(item.description)}</li>`).join("")}</ul>` : '<div class="center-empty"><span class="success-check"></span><strong>当前无阻塞项</strong><p>所有依赖均已满足，执行顺利。</p></div>'}
     </article>
   `;
 }
@@ -6911,7 +7216,22 @@ function renderEnterpriseRecentRunsPanel(mission = {}) {
 }
 
 function renderEnterpriseApprovalPanel(mission = {}) {
-  const blockers = getMissionPlanBlockers(mission);
+  const blockers = getMissionPlanBlockerDetails(mission);
+  const primary = blockers[0] || null;
+  const readyTitle = "Mission 可继续执行";
+  const actionPending = primary
+    && missionBlockerActionInFlight === `${mission.id || ""}:${primary.actionKind || "review_plan"}`;
+  const action = primary ? `
+    <button
+      class="btn small primary"
+      type="button"
+      data-mission-blocker-action="${escapeHtml(primary.actionKind || "review_plan")}"
+      data-mission-id="${escapeHtml(mission.id || "")}"
+      data-blocker-target="${escapeHtml(primary.actionTarget || "")}"
+      data-blocker-description="${escapeHtml(primary.description || "")}"
+      ${actionPending ? "disabled" : ""}
+    >${escapeHtml(actionPending ? "正在重试下发…" : (primary.buttonLabel || "处理"))}</button>
+  ` : '<button class="btn small" type="button" disabled>已就绪</button>';
   return `
     <article class="enterprise-subcard approval-card">
       <div class="subcard-head">
@@ -6919,10 +7239,10 @@ function renderEnterpriseApprovalPanel(mission = {}) {
       </div>
       <div class="approval-row">
         <div>
-          <strong>${escapeHtml(blockers.length ? "需要补齐配置" : "Mission 可继续执行")}</strong>
-          <p>${escapeHtml(blockers.length ? blockers[0] : (getMissionPlan(mission)?.ceoReply || "当前没有需要人工确认的输入。"))}</p>
+          <strong>${escapeHtml(primary ? primary.title : readyTitle)}</strong>
+          <p>${escapeHtml(primary ? primary.description : (getMissionPlan(mission)?.ceoReply || "当前没有需要人工确认的输入。"))}</p>
         </div>
-        ${blockers.length ? '<button class="btn small primary" type="button" data-tab-jump="integrations">去配置</button>' : '<button class="btn small" type="button" disabled>已就绪</button>'}
+        ${action}
       </div>
     </article>
   `;
@@ -10923,10 +11243,10 @@ function renderWatchCommandConsole(selected, watchPager, watchRuns = []) {
     const _report = _run?.report || {};
     const _blockers = selected
       ? [
-          ...((state.dataSources || []).length ? [] : ["尚未连接数据源"]),
-          ...(getWatchLatestFailure(_run) ? [getWatchLatestFailure(_run)] : []),
+          ...((state.dataSources || []).length ? [] : [{ type: "source", label: "尚未连接数据源" }]),
+          ...(getWatchLatestFailure(_run) ? [{ type: "runtime", label: getWatchLatestFailure(_run) }] : []),
         ]
-      : ["暂无监控任务"];
+      : [{ type: "empty", label: "暂无监控任务" }];
     return `
       <section class="command-console-card">
         <div class="console-head">
@@ -10947,7 +11267,7 @@ function renderWatchCommandConsole(selected, watchPager, watchRuns = []) {
         <article class="console-section">
           <h4>配置检查</h4>
           <div class="config-check-list">
-            ${_blockers.length ? _blockers.slice(0, 4).map((item) => `<span class="warn"><strong>${escapeHtml(item)}</strong><button class="btn small" type="button" data-tab-jump="integrations">去配置</button></span>`).join("") : `<span class="ok"><strong>全部正常</strong>${renderEnterpriseStatus("ready", "正常")}</span>`}
+            ${_blockers.length ? _blockers.slice(0, 4).map((item) => `<span class="warn"><strong>${escapeHtml(item.label)}</strong>${item.type === "source" ? '<button class="btn small" type="button" data-mission-blocker-action="open_connector" data-blocker-target="data_source_connector" data-blocker-description="当前监控任务需要连接一个明确的数据源。">连接数据源</button>' : item.type === "runtime" ? '<button class="btn small" type="button" data-tab-jump="runs">查看运行错误</button>' : ''}</span>`).join("") : `<span class="ok"><strong>全部正常</strong>${renderEnterpriseStatus("ready", "正常")}</span>`}
           </div>
         </article>
         <article class="console-section">
@@ -13416,25 +13736,6 @@ function openIntegrationPluginConfiguration(plugin = {}, mission = null) {
         platform: "douyin",
         storeId: (state.customerService?.stores || []).find((store) => store.platform === "douyin")?.id || "",
         statusText: "优先使用官方平台授权；如果当前平台应用尚未开通 OAuth，会提供逐步接入和自动检测。",
-      };
-      return true;
-    }
-    const profileSkillMap = {
-      email: "google_workspace",
-      notifications: "courier_notifications",
-      datasources: "composio_external_apps",
-      documents: "document_office",
-    };
-    const mappedSkillId = profileSkillMap[plugin.profileSection];
-    if (mappedSkillId) {
-      const definition = getSkillConfigDefinition(mappedSkillId);
-      skillConfigModal = {
-        skillId: mappedSkillId,
-        origin: "integration",
-        statusText: definition.builtIn
-          ? "这是系统内置能力，无需填写第三方授权。"
-          : "将通过安全连接向导绑定当前账号与工作区。",
-        statusTone: definition.builtIn ? "ok" : "warn",
       };
       return true;
     }
@@ -16630,6 +16931,101 @@ function bindCommonEvents() {
         localStorage.setItem("settingsSection", settingsSection);
       }
       activeTab = normalizeAppTab(button.dataset.tabJump);
+      render();
+    });
+  });
+  document.querySelectorAll("[data-mission-blocker-action]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const action = button.dataset.missionBlockerAction || "review_plan";
+      const missionId = button.dataset.missionId || selectedMissionId || "";
+      const target = button.dataset.blockerTarget || "";
+      const description = button.dataset.blockerDescription || "";
+      const mission = getMissionById(missionId);
+      if (missionId) selectedMissionId = missionId;
+      if (action === "retry_dispatch") {
+        if (busy || !missionId) return;
+        busy = true;
+        missionBlockerActionInFlight = `${missionId}:retry_dispatch`;
+        setCeoAssistantMessage("我会保留当前计划和已创建的团队，只把完整任务合同按安全分块重新下发。");
+        render();
+        try {
+          const payload = await api(`/api/missions/${encodeURIComponent(missionId)}/agentteams/retry`, {
+            method: "POST",
+            body: JSON.stringify({ transport: "matrix_chunks" }),
+          });
+          updateFromPayload(payload);
+          setCeoAssistantMessage("任务合同已重新下发，多 Agent 团队将从当前 Mission 继续执行。");
+        } catch (error) {
+          setCeoAssistantMessage(`重新下发失败：${error.message || "运行时暂未接受任务"}。当前任务保持停止，不会伪装为执行中。`);
+        } finally {
+          busy = false;
+          missionBlockerActionInFlight = "";
+          render();
+        }
+        return;
+      }
+      if (action === "focus_input") {
+        ceoPlanPreviewMission = null;
+        ceoBlueprintModal = false;
+        missionDetailModal = null;
+        setCeoAssistantMessage(`请补充这一项：${description || target || "任务所需信息"}。其他不依赖该信息的工作会先继续，未知事实不会被猜测。`);
+        activeTab = "ceo";
+        render();
+        window.setTimeout(() => {
+          const input = document.querySelector('#missionForm textarea[name="prompt"]');
+          if (!input) return;
+          input.value = `补充信息：${description || target || ""}`;
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+        }, 0);
+        return;
+      }
+      if (action === "open_connector") {
+        const plugin = integrationPluginFromId(target)
+          || buildIntegrationPluginModules(getProfile(), state.skillCapabilities || [], state.dataSources || [])
+            .find((item) => item.skillId === target || item.configId === target);
+        if (plugin && openIntegrationPluginConfiguration(plugin, mission)) {
+          integrationWorkbenchNotice = {
+            tone: "working",
+            title: `当前任务需要 ${plugin.name}`,
+            message: description || "完成这个具体连接后，系统会自动检测并恢复原任务。",
+          };
+          render();
+          return;
+        }
+        activeTab = "integrations";
+        integrationWorkbenchNotice = {
+          tone: "warning",
+          title: "没有找到精确连接器",
+          message: `请在能力库中查找：${target || description || "当前任务所需能力"}。系统没有替你打开无关配置。`,
+        };
+        render();
+        return;
+      }
+      if (action === "open_profile") {
+        profileConfigModal = { section: target || "overview", origin: "mission_blocker", missionId };
+        render();
+        return;
+      }
+      if (action === "open_approval") {
+        activeTab = "ceo";
+        requestCeoOpsDrawer("approval", { automatic: false, renderNow: false });
+        render();
+        return;
+      }
+      if (action === "open_integrations_fallback") {
+        activeTab = "integrations";
+        integrationWorkbenchNotice = {
+          tone: "warning",
+          title: "需要确认具体能力",
+          message: description || target || "当前任务的配置项没有对应到已登记连接器，请查看任务详情。",
+        };
+        render();
+        return;
+      }
+      missionDetailModal = { missionId, type: "plan" };
       render();
     });
   });

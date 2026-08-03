@@ -74,6 +74,9 @@ async function main() {
   assert(configureSource.includes("LAMBOO_RUNTIME_STATE_DIR"), "wrapper configuration must isolate runtime data");
   assert(configureSource.includes('envLine("HICLAW_MATRIX_URL", "http://127.0.0.1:18080")'), "host-side Matrix traffic must use loopback and avoid TUN routing");
   assert(wrapperSource.includes('"local-collaboration"'), "wrapper must use a dedicated local state directory");
+  assert(wrapperSource.includes("renewLocalPresentationSubscription"), "wrapper must renew the isolated presentation subscription when its billing cycle expires");
+  assert(wrapperSource.includes("currentUtcBillingCycle"), "presentation subscription renewal must use the current UTC billing month instead of a fixed date");
+  assert(wrapperSource.includes("monthlyTokensUsed: 0"), "a renewed local presentation cycle must reset its isolated monthly usage");
   assert(wrapperSource.includes("stopCompletedMissionWorkers"), "wrapper must release completed Mission workers before starting a live presentation");
   assert(wrapperSource.includes("retireCompletedMissionTeams"), "wrapper must retire completed Team resources so the controller cannot recreate old workers");
   assert(wrapperSource.includes('method: "DELETE"'), "completed Team retirement must use the official Controller delete operation");

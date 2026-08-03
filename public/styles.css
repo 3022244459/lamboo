@@ -26937,7 +26937,19 @@ html[data-theme="dark"] body .enterprise-app .office-department {
 .enterprise-app .ceo-workspace-viewport {
   min-width: 0;
   min-height: 0;
-  animation: workspaceViewEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.enterprise-app .ceo-workspace-viewport.show-tasks {
+  height: 100%;
+  overflow: hidden;
+}
+
+.enterprise-app .ceo-workspace-viewport.show-tasks .ceo-task-workspace {
+  height: 100%;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .enterprise-app .ceo-task-workspace {
