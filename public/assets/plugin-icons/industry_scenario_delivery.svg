@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Industry Scenario Delivery</title>
+  <rect width="64" height="64" rx="16" fill="#EEF4FF"/>
+  <path d="M15 20h34v25a5 5 0 0 1-5 5H20a5 5 0 0 1-5-5V20Z" fill="#fff" stroke="#2F66E8" stroke-width="3"/>
+  <path d="M23 20v-5h18v5M23 30h18M23 38h11" fill="none" stroke="#2F66E8" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="43" cy="40" r="8" fill="#27B36A"/>
+  <path d="m39.5 40 2.3 2.3 4.7-5" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

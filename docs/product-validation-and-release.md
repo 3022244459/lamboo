@@ -85,6 +85,9 @@ AgentTeams Adapter 只负责把 MissionPlan 中实际入选的岗位投影到团
 ```bash
 npm run build
 npm test
+npm run check:industry-closure
+npm run check:trust-kernel
+npm run trust:release-gate
 npm run validation:secret-scan
 npm run validation:preflight
 npm run validation:replay:all
@@ -110,6 +113,8 @@ npm run validation:connector:live
 ```
 
 命令输出必须区分 `completed`、`needs_config`、`approval_required` 和 `blocked`。不得为了让门禁变绿而把缺失的真实调用替换为模拟成功。
+
+行业版本的九个可销售闭环还必须通过 [`INDUSTRY-CLOSURE-RUNTIME.md`](./INDUSTRY-CLOSURE-RUNTIME.md) 定义的同一 Mission Kernel 验收。市场目录、Industry Pack 文案或演示数据都不能代替真实数据来源、独立 QA 和 Deliverable Manifest。
 
 ## 6. 安全与数据边界
 

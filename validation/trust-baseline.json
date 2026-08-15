@@ -1,0 +1,20 @@
+{
+  "protocol": "lamboo.trust-baseline.v1",
+  "version": "2026.08.14",
+  "metrics": {
+    "successRate": 0.95,
+    "falseSuccessRate": 0,
+    "stateConflictRate": 0,
+    "secretLeakCount": 0,
+    "p95LatencyMs": 5000,
+    "averageCostCny": 0.1
+  },
+  "thresholds": {
+    "minimumSamples": 12,
+    "maximumSuccessRateDrop": 0.03,
+    "maximumFalseSuccessRate": 0,
+    "maximumStateConflictRate": 0,
+    "maximumLatencyRatio": 1.5,
+    "maximumCostRatio": 1.5
+  }
+}

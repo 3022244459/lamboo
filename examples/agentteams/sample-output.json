@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "lamboo-agentteams-sample.v1",
+  "status": "needs_config",
+  "missionId": "mission_sample_customer_response",
+  "traceId": "trace_sample_customer_response",
+  "generatedAt": "2026-08-15T00:00:00.000Z",
+  "runtime": {
+    "status": "needs_config",
+    "externalDispatchExecuted": false
+  },
+  "team": {
+    "formationMode": "dynamic_from_mission_plan",
+    "availableAgentCount": 19,
+    "selectedAgentCount": 3,
+    "taskCount": 2
+  },
+  "workPackages": [
+    {
+      "id": "analyze_request",
+      "assignedRoleId": "customer_success_manager",
+      "dependsOn": [],
+      "initialState": "ready",
+      "evidenceRequired": [
+        "artifact"
+      ]
+    },
+    {
+      "id": "qa_acceptance",
+      "assignedRoleId": "quality_engineer",
+      "dependsOn": [
+        "analyze_request"
+      ],
+      "initialState": "dependency_blocked",
+      "evidenceRequired": [
+        "artifact"
+      ]
+    }
+  ],
+  "executionSummary": {
+    "topologicalOrder": [
+      "analyze_request",
+      "qa_acceptance"
+    ],
+    "layers": [
+      [
+        "analyze_request"
+      ],
+      [
+        "qa_acceptance"
+      ]
+    ],
+    "approvalRequiredTaskIds": [],
+    "approvalBlockedTaskIds": [],
+    "estimatedTokens": 2400,
+    "estimatedCostCny": 0.0192
+  },
+  "validation": {
+    "status": "ready",
+    "issueCount": 0
+  },
+  "privacy": {
+    "syntheticDataOnly": true,
+    "credentialsIncluded": false,
+    "accountIdentifiersIncluded": false
+  },
+  "secretMaterialIncluded": false
+}

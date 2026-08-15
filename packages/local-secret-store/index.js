@@ -6,6 +6,13 @@ const path = require("path");
 const SECRET_REF_MARKER = "__lambooSecretRef";
 const CLIENT_SECRET_PLACEHOLDER = "<configured>";
 
+const SECRET_VALUE_PATTERNS = Object.freeze([
+  { kind: "bearer_token", source: "\\bBearer\\s+[A-Za-z0-9._~+\\/=-]{12,}", flags: "gi" },
+  { kind: "vercel_token", source: "\\bvcp_[A-Za-z0-9_-]{16,}", flags: "g" },
+  { kind: "provider_token", source: "\\b(?:sk|pk|rk|pat|ghp|github_pat|xoxb|xoxp|xoxa|xoxr)_[A-Za-z0-9_-]{16,}", flags: "gi" },
+  { kind: "google_oauth_token", source: "\\bya29\\.[A-Za-z0-9._-]{20,}", flags: "g" },
+]);
+
 const DEFAULT_SECRET_FIELD_NAMES = new Set([
   "apikey",
   "api_key",
@@ -20,6 +27,8 @@ const DEFAULT_SECRET_FIELD_NAMES = new Set([
   "refresh_token",
   "oauthrefreshtoken",
   "oauth_refresh_token",
+  "oauthpkceverifier",
+  "oauth_pkce_verifier",
   "clientsecret",
   "client_secret",
   "smtp_password",
@@ -184,26 +193,54 @@ function protectSecrets(input, options = {}) {
   return protectedValue;
 }
 
-function resolveSecrets(input, options = {}) {
+function resolveSecretsWithAudit(input, options = {}) {
   const baseDir = options.baseDir || process.cwd();
   const { vault } = createVault(baseDir);
+  const audit = {
+    version: "lamboo.credential-health.v1",
+    provider: vault.provider || "local_secure_store",
+    configuredRefs: [],
+    missingRefs: [],
+    unreadableRefs: [],
+  };
 
-  function walk(value) {
-    if (Array.isArray(value)) return value.map(walk);
+  function walk(value, pathParts = []) {
+    if (Array.isArray(value)) return value.map((item, index) => walk(item, [...pathParts, String(index)]));
     if (isSecretRef(value)) {
       const record = vault.secrets[value.id];
-      if (!record) return "";
+      const ref = { id: value.id, field: value.field || "", path: pathParts.join(".") };
+      if (!record) {
+        audit.missingRefs.push(ref);
+        return "";
+      }
       try {
-        return decryptText(record, vault);
+        const resolved = decryptText(record, vault);
+        audit.configuredRefs.push(ref);
+        return resolved;
       } catch {
+        audit.unreadableRefs.push(ref);
         return "";
       }
     }
     if (!isPlainObject(value)) return value;
-    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, walk(child)]));
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, walk(child, [...pathParts, key])]));
   }
 
-  return walk(input);
+  const value = walk(input);
+  audit.status = audit.missingRefs.length || audit.unreadableRefs.length ? "needs_recovery" : "healthy";
+  audit.checkedAt = new Date().toISOString();
+  if (options.strict === true && audit.status !== "healthy") {
+    const error = new Error("One or more stored credentials are missing or cannot be decrypted on this device.");
+    error.code = "CREDENTIAL_REQUIRED";
+    error.statusCode = 401;
+    error.credentialHealth = audit;
+    throw error;
+  }
+  return { value, audit };
+}
+
+function resolveSecrets(input, options = {}) {
+  return resolveSecretsWithAudit(input, options).value;
 }
 
 function redactSecrets(input) {
@@ -212,6 +249,11 @@ function redactSecrets(input) {
     if (isSecretRef(value)) return CLIENT_SECRET_PLACEHOLDER;
     if (!isPlainObject(value)) {
       if (isSecretField(key) && value) return CLIENT_SECRET_PLACEHOLDER;
+      if (typeof value === "string") {
+        return SECRET_VALUE_PATTERNS.reduce((current, pattern) => (
+          current.replace(new RegExp(pattern.source, pattern.flags), `<redacted:${pattern.kind}>`)
+        ), value);
+      }
       return value;
     }
     return Object.fromEntries(Object.entries(value).map(([childKey, child]) => [childKey, walk(child, childKey)]));
@@ -224,6 +266,14 @@ function scanPlaintextSecrets(input) {
   function walk(value, pathParts) {
     if (Array.isArray(value)) {
       value.forEach((item, index) => walk(item, [...pathParts, String(index)]));
+      return;
+    }
+    if (typeof value === "string") {
+      for (const pattern of SECRET_VALUE_PATTERNS) {
+        if (new RegExp(pattern.source, pattern.flags).test(value)) {
+          findings.push(`${pathParts.join(".") || "$"}:${pattern.kind}`);
+        }
+      }
       return;
     }
     if (!isPlainObject(value)) return;
@@ -274,4 +324,5 @@ module.exports = {
   protectSecrets,
   redactSecrets,
   resolveSecrets,
+  resolveSecretsWithAudit,
 };

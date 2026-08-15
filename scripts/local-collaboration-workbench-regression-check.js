@@ -80,6 +80,12 @@ async function main() {
   assert(wrapperSource.includes("stopCompletedMissionWorkers"), "wrapper must release completed Mission workers before starting a live presentation");
   assert(wrapperSource.includes("retireCompletedMissionTeams"), "wrapper must retire completed Team resources so the controller cannot recreate old workers");
   assert(wrapperSource.includes('method: "DELETE"'), "completed Team retirement must use the official Controller delete operation");
+  assert(wrapperSource.includes("LOCAL_COLLABORATION_COMPLETED_TEAM_RETIRE_UNREACHABLE"), "Team retirement must report an exact Controller reachability failure instead of a generic fetch error");
+  assert.match(
+    wrapperSource,
+    /await waitForProbe\(controllerStatusUrl,[\s\S]*?await retireCompletedMissionTeams\(\)/,
+    "wrapper must wait for the authenticated Controller proxy before retiring completed Teams",
+  );
   assert(wrapperSource.includes("waitForStableContainerTcp"), "wrapper must require stable internal storage and AI gateway ports");
   assert(wrapperSource.includes("waitForStableContainerHttp"), "wrapper must require the file store readiness endpoint to stay healthy");
   assert(wrapperSource.includes('["exec", containerName, "python3", "-c", probe]'), "container health probes must use the Python binary available in the pinned runtime");

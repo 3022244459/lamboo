@@ -190,7 +190,7 @@ function makeData(profile = {}) {
 
 const realPreflightConfigBySkillId = {
   composio_external_apps: { apiKey: "test-composio-key" },
-  google_workspace: { accessToken: "test-google-access-token" },
+  google_workspace: { accessToken: "test-google-access-token", connectionVerifiedAt: "2026-08-15T00:00:00.000Z" },
   azure_document_intelligence: {
     endpoint: "https://example-document-intelligence.cognitiveservices.azure.com",
     apiKey: "test-azure-document-key",
@@ -333,6 +333,12 @@ async function main() {
       });
       assert.equal(capability.status, "ready", `${id} should be ready when required configuration is present`);
       const preflight = await testSkillCapability(configuredRemote, id, { mode: "real" });
+      if (id === "google_workspace") {
+        assert.equal(preflight.toolRun.status, "blocked", "A placeholder Google token must fail the mandatory live provider preflight");
+        assert.equal(preflight.toolRun.output?.connectionVerified, false, "A rejected Google token must not be marked verified");
+        assert.equal(preflight.toolRun.output?.externalProviderContacted, true, "Google preflight should record the attempted provider contact");
+        continue;
+      }
       assert.equal(preflight.toolRun.status, "completed", `${id} real preflight should complete after configuration is present`);
       assert.equal(preflight.toolRun.output?.adapterMode, "real", `${id} preflight should identify real adapter mode`);
       assert.equal(preflight.toolRun.output?.preflightType, "configuration", `${id} remote preflight should only verify configuration by default`);
@@ -399,17 +405,26 @@ async function main() {
     updateSkillIntegrationConfig(googleActionData, "google_workspace", {
       enabled: true,
       accessToken: "dummy-access-token",
+      connectionVerifiedAt: "2026-08-15T00:00:00.000Z",
     });
+    const googleEmailApproval = await executeSkillCapability(googleActionData, "google_workspace", {
+      action: "send_email",
+      to: "owner@example.test",
+      subject: "Approval gate",
+      body: "This call must stop before contacting Google.",
+    }, { mode: "real" });
+    assert.equal(googleEmailApproval.toolRun.status, "approval_required", "Google Workspace email writes must require explicit approval");
+    assert.deepEqual(googleEmailApproval.toolRun.invocation?.permissions, ["network_write"], "Google Workspace writes must request only the action-specific write permission");
     const googleDriveMissing = await executeSkillCapability(googleActionData, "google_workspace", { action: "get_drive_file" }, { mode: "real" });
     assert.equal(googleDriveMissing.toolRun.status, "blocked", "Drive file action should block without fileId");
     assert.equal(googleDriveMissing.toolRun.output.code, "REAL_ADAPTER_INPUT_REQUIRED", "Drive file block should identify missing business input");
-    const googleSheetMissing = await executeSkillCapability(googleActionData, "google_workspace", { action: "append_sheet", values: [["lead", "risk"]] }, { mode: "real" });
+    const googleSheetMissing = await executeSkillCapability(googleActionData, "google_workspace", { action: "append_sheet", values: [["lead", "risk"]], approved: true }, { mode: "real" });
     assert.equal(googleSheetMissing.toolRun.status, "blocked", "Sheets append action should block without spreadsheetId");
     assert.equal(googleSheetMissing.toolRun.output.code, "REAL_ADAPTER_INPUT_REQUIRED", "Sheets block should identify missing business input");
-    const googleCalendarMissing = await executeSkillCapability(googleActionData, "google_workspace", { action: "create_calendar_event" }, { mode: "real" });
+    const googleCalendarMissing = await executeSkillCapability(googleActionData, "google_workspace", { action: "create_calendar_event", approved: true }, { mode: "real" });
     assert.equal(googleCalendarMissing.toolRun.status, "blocked", "Calendar event action should block without event fields");
     assert.equal(googleCalendarMissing.toolRun.output.code, "REAL_ADAPTER_INPUT_REQUIRED", "Calendar block should identify missing business input");
-    const googleDocMissing = await executeSkillCapability(googleActionData, "google_workspace", { action: "create_doc" }, { mode: "real" });
+    const googleDocMissing = await executeSkillCapability(googleActionData, "google_workspace", { action: "create_doc", approved: true }, { mode: "real" });
     assert.equal(googleDocMissing.toolRun.status, "blocked", "Docs create action should block without title");
     assert.equal(googleDocMissing.toolRun.output.code, "REAL_ADAPTER_INPUT_REQUIRED", "Docs block should identify missing business input");
 
@@ -844,10 +859,10 @@ async function main() {
       missionPlan: { ...wrongVideoWorkerPlan, verification: wrongVideoWorkerVerification },
       verification: wrongVideoWorkerVerification,
     });
-    assert.ok(
-      /任务尚未开始|执行前检查/.test(blockedVideoReply.ceoReply)
-        && !/This mission|Plan Verifier/i.test(blockedVideoReply.ceoReply),
-      "Blocked CEO reply should explain the verifier state in Chinese instead of repeating the original promise",
+    assert.equal(
+      blockedVideoReply,
+      null,
+      "Internal needs_replan feedback must stay inside the planner repair loop instead of becoming an owner-visible blocker",
     );
     await executeMissionPlanCapabilityAdapters(remotionDeliveryData, remotionDeliveryMission, remotionDeliveryPlan, {
       mode: "real",
@@ -1122,7 +1137,10 @@ async function main() {
     }
     const inferredVerification = verifyMissionPlan(inferredCapabilityPlan, buildCeoContextMemory("", null, makeData()), makeData());
     assert.ok(
-      inferredVerification.issues.some((issue) => issue.code === "SKILL_CAPABILITY_NOT_READY" && issue.target === "cloudflare_runtime"),
+      inferredVerification.issues.some((issue) => (
+        ["SKILL_CAPABILITY_NOT_READY", "MARKETPLACE_PLUGIN_CONNECTION_REQUIRED"].includes(issue.code)
+        && issue.target === "cloudflare_runtime"
+      )),
       "Plan Verifier should block inferred unconfigured Cloudflare deployment capability",
     );
 
@@ -1178,7 +1196,8 @@ async function main() {
       "Every morning monitor Gmail complaints.",
       {},
     );
-    assert.ok(skillIdsFromMissionPlan(gmailPlan).includes("google_workspace"), "Gmail plans should require Google Workspace capability");
+    assert.ok(skillIdsFromMissionPlan(gmailPlan).includes("gmail"), "Gmail plans should resolve to the least-privilege Gmail provider package");
+    assert.ok(!skillIdsFromMissionPlan(gmailPlan).includes("google_workspace"), "Gmail-only work must not request the legacy broad Google Workspace capability");
 
     const executorData = makeData();
     const multiSkillPlan = normalizeMissionPlan(
@@ -1188,7 +1207,7 @@ async function main() {
         understanding: "Monitor Gmail and a public web page, then generate a Markdown report.",
         ceoReply: "I will run the configured capabilities and report results.",
         requiredCapabilities: ["gmail", "firecrawl", "document_office"],
-        requiredTools: ["google_workspace", "firecrawl_web_access", "document_office"],
+        requiredTools: ["gmail", "firecrawl_web_access", "document_office"],
         tasks: [
           {
             worker: "Code Agent",
@@ -1200,7 +1219,7 @@ async function main() {
             dependsOn: [],
             reason: "Code Agent owns connectors and document output",
             accessPolicy: {
-              allowedToolIds: ["google_workspace", "firecrawl_web_access", "document_office"],
+              allowedToolIds: ["gmail", "firecrawl_web_access", "document_office"],
               deniedToolIds: [],
               requiredPermissions: [],
               dataClassifications: [],
@@ -1244,7 +1263,7 @@ async function main() {
       [
         "skill:document_office:execute",
         "skill:firecrawl_web_access:execute",
-        "skill:google_workspace:execute",
+        "skill:gmail:execute",
       ],
       "Mission Plan executor should dynamically call the required skill adapters",
     );
@@ -1256,11 +1275,16 @@ async function main() {
     const unconfiguredMission = { id: "mission_unconfigured_real_guard", title: "Unconfigured web watch", founderInput: "Monitor a web page price." };
     const unconfiguredRuns = await executeMissionPlanCapabilityAdapters(makeData(), unconfiguredMission, makeWatchPlan(["firecrawl_web_access"]));
     assert.ok(unconfiguredRuns.length >= 1, "production default should still attempt the required capability");
-    const firecrawlGuardRun = unconfiguredRuns.find((run) => run.tool === "skill:firecrawl_web_access:execute");
-    assert.ok(firecrawlGuardRun, "production guard should include the explicitly required Firecrawl capability");
-    assert.equal(firecrawlGuardRun.status, "blocked", "production default must block unconfigured external capabilities instead of silently using mock");
-    assert.equal(firecrawlGuardRun.output?.adapterMode, "real", "production default should use real adapter mode unless mock is explicitly requested");
-    assert.ok(firecrawlGuardRun.output?.missingConfig?.length, "blocked production execution should explain missing configuration");
+    const firecrawlGuardRun = unconfiguredRuns.find((run) => run.tool === "plugin_orchestrator:resolve");
+    assert.ok(firecrawlGuardRun, "production guard should resolve the explicitly required Firecrawl capability before execution");
+    assert.equal(firecrawlGuardRun.status, "blocked", "production default must pause for unconfigured external capabilities instead of silently using mock");
+    assert.equal(unconfiguredMission.status, "waiting_capability", "the original Mission should be checkpointed while capability setup is pending");
+    assert.equal(unconfiguredMission.pluginResolution?.continuedOriginalMission, false, "the Mission cannot be marked continued before provider setup succeeds");
+    assert.equal(unconfiguredMission.pluginResolution?.checkpoint?.resumeStrategy, "resume_exact_mission_plan_after_capability_ready_event");
+    assert.ok(
+      unconfiguredMission.pluginResolution?.resolution?.requested?.includes("firecrawl_web_access"),
+      "blocked production execution should retain the exact missing provider requirement",
+    );
 
     const context = buildCeoContextMemory(
       "Read this PDF, extract every price clause, and send the result to the customer.",

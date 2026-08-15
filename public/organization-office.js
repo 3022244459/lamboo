@@ -20,6 +20,10 @@
     blocked: 0xdc2626,
     done: 0x16a34a,
   };
+  // The panorama is a single designed scene, not a fluid dashboard grid. Keep
+  // its geometry tied to width so temporary CEO cards cannot flatten or grow
+  // rooms while a mission is being planned, blocked, resumed, or verified.
+  const officeSceneAspectRatio = 8 / 3;
   let activeScene = null;
   let generation = 0;
   const rememberedPositions = new Map();
@@ -63,6 +67,19 @@
     });
   }
 
+  function sceneRosterSignature(payload = {}) {
+    return JSON.stringify({
+      departments: (payload.organization?.departments || []).map((item) => [item.id, item.name, item.accent]),
+      roster: (payload.organization?.roster || []).filter((item) => item.enabled !== false).map((item) => [
+        item.id,
+        item.departmentId,
+        item.roleId,
+        item.displayName,
+        item.spriteKey,
+      ]),
+    });
+  }
+
   function roomRect(departmentId, width, height) {
     const source = roomLayout[departmentId] || roomLayout.executive;
     return {
@@ -82,11 +99,13 @@
       this.host = host;
       this.payload = payload;
       this.payloadSignature = scenePayloadSignature(payload);
+      this.rosterSignature = sceneRosterSignature(payload);
       this.onSelect = typeof onSelect === "function" ? onSelect : () => {};
       this.token = token;
       this.app = null;
       this.world = null;
       this.employeeNodes = new Map();
+      this.departmentStateNodes = new Map();
       this.handoffNodes = [];
       this.characterManifest = null;
       this.characterTextures = new Map();
@@ -98,6 +117,28 @@
       this.resizeFrame = 0;
       this.layoutWidth = 0;
       this.layoutHeight = 0;
+      this.transitionTimer = 0;
+      this.pendingPayload = null;
+      this.buildRevision = 0;
+    }
+
+    readLayoutSize() {
+      const width = Math.max(320, Math.round(this.host?.clientWidth || 960));
+      return {
+        width,
+        height: Math.max(120, Math.round(width / officeSceneAspectRatio)),
+      };
+    }
+
+    rememberEmployeePositions() {
+      const width = Math.max(1, this.layoutWidth);
+      const height = Math.max(1, this.layoutHeight);
+      for (const [employeeId, item] of this.employeeNodes) {
+        rememberedPositions.set(employeeId, {
+          normalizedX: item.node.x / width,
+          normalizedY: item.node.y / height,
+        });
+      }
     }
 
     async start() {
@@ -132,19 +173,23 @@
 
     async build() {
       if (!this.app || !this.world) return;
+      const revision = ++this.buildRevision;
+      if (this.employeeNodes.size) this.rememberEmployeePositions();
       this.world.removeChildren();
       this.employeeNodes.clear();
+      this.departmentStateNodes.clear();
       this.handoffNodes = [];
-      const width = Math.max(320, Math.round(this.host.clientWidth || 960));
-      const height = Math.max(260, Math.round(this.host.clientHeight || 560));
+      const { width, height } = this.readLayoutSize();
       this.layoutWidth = width;
       this.layoutHeight = height;
       this.drawArchitecturalShell(width, height);
       this.drawCorridors(width, height);
       const departments = this.payload.organization?.departments || [];
       for (const department of departments) this.drawDepartment(department, width, height);
-      this.characterManifest = await loadCharacterManifest();
-      await this.drawEmployees(width, height);
+      const characterManifest = await loadCharacterManifest();
+      if (this.destroyed || revision !== this.buildRevision) return;
+      this.characterManifest = characterManifest;
+      await this.drawEmployees(width, height, revision);
     }
 
     observeHostSize() {
@@ -153,9 +198,11 @@
         if (this.destroyed || this.resizeFrame) return;
         this.resizeFrame = global.requestAnimationFrame(async () => {
           this.resizeFrame = 0;
-          const width = Math.max(320, Math.round(this.host.clientWidth || 0));
-          const height = Math.max(260, Math.round(this.host.clientHeight || 0));
-          if (Math.abs(width - this.layoutWidth) < 2 && Math.abs(height - this.layoutHeight) < 2) return;
+          const { width } = this.readLayoutSize();
+          // Height changes here are usually caused by transient mission UI.
+          // The panorama scene only relayouts when its actual horizontal
+          // viewport changes.
+          if (Math.abs(width - this.layoutWidth) < 2) return;
           await this.build();
         });
       });
@@ -285,6 +332,7 @@
       state.anchor.set(1, 0);
       state.position.set(room.x + room.width - 9, room.y + 13);
       this.world.addChild(state);
+      this.departmentStateNodes.set(department.id, { node: state, accent });
       const deskRows = Math.max(1, Math.ceil(roster.length / 3));
       roster.forEach((employee, index) => {
         const column = index % 3;
@@ -418,7 +466,7 @@
       if (!this.reducedMotion && animation.textures.length > 1) item.sprite.play();
     }
 
-    async drawEmployees(width, height) {
+    async drawEmployees(width, height, revision = this.buildRevision) {
       const roster = (this.payload.organization?.roster || []).filter((employee) => employee.enabled !== false);
       const textureUrls = [...new Set(roster.flatMap((employee) => {
         const personas = this.characterManifest?.personas || {};
@@ -428,7 +476,7 @@
           : [`/assets/agents/${employee.spriteKey || "cs"}.png`];
       }))];
       await Promise.all(textureUrls.map((url) => PIXI.Assets.load(url).catch(() => null)));
-      if (this.destroyed) return;
+      if (this.destroyed || revision !== this.buildRevision) return;
       roster.forEach((employee, index) => {
         const node = new PIXI.Container();
         node.eventMode = "static";
@@ -474,7 +522,13 @@
         node.addChild(name);
         const target = this.employeeTarget(employee, index, width, height);
         const remembered = rememberedPositions.get(employee.id);
-        node.position.set(remembered?.x ?? target.x, remembered?.y ?? target.y);
+        const rememberedX = Number.isFinite(remembered?.normalizedX)
+          ? remembered.normalizedX * width
+          : target.x;
+        const rememberedY = Number.isFinite(remembered?.normalizedY)
+          ? remembered.normalizedY * height
+          : target.y;
+        node.position.set(rememberedX, rememberedY);
         node.on("pointertap", () => this.onSelect(employee.id));
         this.world.addChild(node);
         this.employeeNodes.set(employee.id, {
@@ -532,15 +586,75 @@
       }
     }
 
+    updateDepartmentStates() {
+      for (const department of this.payload.organization?.departments || []) {
+        const item = this.departmentStateNodes.get(department.id);
+        if (!item?.node) continue;
+        const roster = (this.payload.organization?.roster || []).filter((employee) => employee.departmentId === department.id && employee.enabled !== false);
+        const active = roster.filter((employee) => !["idle", "online", "done", "blocked"].includes(statusOf(this.payload, employee))).length;
+        item.node.text = active ? `${active}/${roster.length} active` : `${roster.length} ready`;
+        item.node.style.fill = active ? item.accent : 0x64748b;
+      }
+    }
+
+    applyEmployeePayload(payload, { forceDesk = false } = {}) {
+      this.payload = payload;
+      const rosterById = new Map((payload.organization?.roster || []).map((employee) => [employee.id, employee]));
+      for (const [employeeId, item] of this.employeeNodes) {
+        const employee = rosterById.get(employeeId);
+        if (!employee) continue;
+        const status = forceDesk ? (employee.roleId === "ceo" ? "online" : "idle") : statusOf(payload, employee);
+        item.employee = employee;
+        item.status = status;
+        item.target = forceDesk
+          ? this.employeeDeskPosition(employee, item.index, this.layoutWidth, this.layoutHeight)
+          : this.employeeTarget(employee, item.index, this.layoutWidth, this.layoutHeight);
+        item.node.accessibleTitle = `${employee.displayName || employee.title}: ${status}`;
+        item.indicator.clear()
+          .circle(-15, -5, 4)
+          .fill({ color: statusColors[status] || statusColors.idle })
+          .stroke({ color: 0xffffff, width: 1 });
+      }
+      this.updateDepartmentStates();
+    }
+
     update(payload) {
       const nextSignature = scenePayloadSignature(payload);
       if (nextSignature === this.payloadSignature) return this;
-      for (const [employeeId, item] of this.employeeNodes) {
-        rememberedPositions.set(employeeId, { x: item.node.x, y: item.node.y });
+      const nextRosterSignature = sceneRosterSignature(payload);
+      if (nextRosterSignature !== this.rosterSignature || !this.employeeNodes.size) {
+        this.rememberEmployeePositions();
+        if (this.transitionTimer) global.clearTimeout(this.transitionTimer);
+        this.transitionTimer = 0;
+        this.pendingPayload = null;
+        this.payload = payload;
+        this.payloadSignature = nextSignature;
+        this.rosterSignature = nextRosterSignature;
+        return this.build();
       }
-      this.payload = payload;
+
+      const nextMissionId = String(payload.missionId || "");
+      if (this.transitionTimer && nextMissionId === String(this.pendingPayload?.missionId || "")) {
+        this.pendingPayload = payload;
+        this.payloadSignature = nextSignature;
+        return this;
+      }
+      const previousMissionId = String(this.payload?.missionId || "");
       this.payloadSignature = nextSignature;
-      return this.build();
+      this.rosterSignature = nextRosterSignature;
+      if (previousMissionId && nextMissionId && previousMissionId !== nextMissionId) {
+        this.pendingPayload = payload;
+        this.applyEmployeePayload(payload, { forceDesk: true });
+        this.transitionTimer = global.setTimeout(() => {
+          this.transitionTimer = 0;
+          const pending = this.pendingPayload;
+          this.pendingPayload = null;
+          if (!this.destroyed && pending) this.applyEmployeePayload(pending);
+        }, this.reducedMotion ? 0 : 420);
+        return this;
+      }
+      this.applyEmployeePayload(payload);
+      return this;
     }
 
     destroy() {
@@ -549,15 +663,17 @@
       this.resizeObserver = null;
       if (this.resizeFrame) global.cancelAnimationFrame(this.resizeFrame);
       this.resizeFrame = 0;
-      for (const [employeeId, item] of this.employeeNodes) {
-        rememberedPositions.set(employeeId, { x: item.node.x, y: item.node.y });
-      }
+      if (this.transitionTimer) global.clearTimeout(this.transitionTimer);
+      this.transitionTimer = 0;
+      this.pendingPayload = null;
+      this.rememberEmployeePositions();
       if (this.host) delete this.host.dataset.officeReady;
       if (this.app?.canvas?.style) this.app.canvas.style.pointerEvents = "none";
       this.app?.destroy(true, { children: true });
       this.app = null;
       this.world = null;
       this.employeeNodes.clear();
+      this.departmentStateNodes.clear();
     }
   }
 
@@ -594,6 +710,16 @@
       ready: true,
       renderer: activeScene.app.renderer?.type || "webgl",
       employees: activeScene.employeeNodes.size,
+      missionId: String(activeScene.payload?.missionId || ""),
+      transitioning: Boolean(activeScene.transitionTimer),
+      employeeStates: employees.map((item) => ({
+        employeeId: item.employee.id,
+        status: item.status,
+        x: Math.round(item.node.x),
+        y: Math.round(item.node.y),
+        targetX: Math.round(item.target.x),
+        targetY: Math.round(item.target.y),
+      })),
       animatedEmployees: employees.filter((item) => item.sprite instanceof PIXI.AnimatedSprite).length,
       rolePersonaEmployees: employees.filter((item) => item.personaKey === item.employee.roleId).length,
       uniquePersonaKeys: [...new Set(employees.map((item) => item.personaKey))],
@@ -607,6 +733,10 @@
       reducedMotion: activeScene.reducedMotion,
       layoutWidth: activeScene.layoutWidth,
       layoutHeight: activeScene.layoutHeight,
+      layoutAspectRatio: activeScene.layoutHeight
+        ? Number((activeScene.layoutWidth / activeScene.layoutHeight).toFixed(4))
+        : 0,
+      expectedAspectRatio: officeSceneAspectRatio,
       hostWidth: Math.round(activeScene.host?.clientWidth || 0),
       hostHeight: Math.round(activeScene.host?.clientHeight || 0),
       canvasWidth: Math.round(activeScene.app?.canvas?.clientWidth || 0),

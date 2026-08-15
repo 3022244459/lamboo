@@ -9,6 +9,7 @@ const {
   createMissionShellFromPlan,
   executeCeoCommand,
   executeMissionPlanCapabilityAdapters,
+  installMarketplacePluginForWorkspace,
   missionPlanExecutionBlocker,
   normalizeMissionPlan,
   runMissionPipeline,
@@ -166,7 +167,7 @@ function plan(raw, prompt, context = {}) {
   );
 }
 
-function assertBlocked(planObject, data, expectedCode) {
+function assertBlocked(planObject, data, expectedCode, expectedExecutionCode = expectedCode) {
   const context = baseContext(data, planObject.understanding);
   const verification = verifyMissionPlan(planObject, context, data);
   assert.equal(verification.status, "blocked", `${expectedCode} scenario should be blocked`);
@@ -175,7 +176,7 @@ function assertBlocked(planObject, data, expectedCode) {
     `expected verifier issue ${expectedCode}`,
   );
   const blocker = missionPlanExecutionBlocker({ missionPlan: planObject, verification });
-  assert.equal(blocker.code, expectedCode, `${expectedCode} should become the execution blocker`);
+  assert.equal(blocker.code, expectedExecutionCode, `${expectedExecutionCode} should become the execution blocker`);
   return { context, verification, blocker };
 }
 
@@ -328,7 +329,7 @@ async function main() {
     },
     "每天早上 8 点监控 Gmail 里的客户投诉，最多给我 5 条",
   );
-  assertBlocked(gmailWatchPlan, makeData(), "SKILL_CAPABILITY_NOT_READY");
+  assertBlocked(gmailWatchPlan, makeData(), "SKILL_CAPABILITY_NOT_READY", "MARKETPLACE_PLUGIN_INSTALL_REQUIRED");
 
   const webWatchPlan = plan(
     {
@@ -742,10 +743,12 @@ async function main() {
     profile: {
       integrations: {
         google_workspace: { enabled: true, mode: "mock", refreshToken: "mock-refresh-token" },
+        gmail: { enabled: true, mode: "mock", refreshToken: "mock-refresh-token" },
         firecrawl_web_access: { enabled: true, mode: "mock", apiKey: "mock-firecrawl-key" },
       },
     },
   });
+  installMarketplacePluginForWorkspace(configuredData, "gmail", "skill-platform-e2e-regression");
   const readyPlan = plan(
     {
       missionTitle: "Gmail and price signal report",
@@ -783,11 +786,19 @@ async function main() {
     "读取 Gmail 和价格网页，生成 Markdown 报告",
   );
   const readyVerification = verifyMissionPlan(readyPlan, baseContext(configuredData, readyPlan.understanding), configuredData);
-  assert.equal(readyVerification.status, "ready", "configured mock capabilities should pass verifier");
+  assert.equal(
+    readyVerification.status,
+    "blocked",
+    `mock credentials must not make an external provider production-ready: ${JSON.stringify(readyVerification.issues || [])}`,
+  );
+  assert.ok(
+    readyVerification.issues.some((issue) => issue.code === "MARKETPLACE_PLUGIN_CONNECTION_REQUIRED" && issue.target === "gmail"),
+    "installed Gmail should remain blocked until real provider preflight passes",
+  );
   const mission = { id: "mission_e2e_ready", title: readyPlan.missionTitle, founderInput: readyPlan.understanding };
   const runs = await executeMissionPlanCapabilityAdapters(configuredData, mission, readyPlan, { mode: "mock" });
-  assert.equal(runs.length, 3, "ready E2E plan should execute three skill adapters");
-  assert.ok(runs.every((run) => run.status === "completed"), "ready E2E mock adapters should complete");
+  assert.equal(runs.length, 3, `isolated E2E mock mode should execute three skill adapters: ${runs.map((run) => run.tool).join(", ")}`);
+  assert.ok(runs.every((run) => run.status === "completed"), "isolated E2E mock adapters should complete");
   assert.ok(mission.skillExecutions?.length === 3, "mission should retain skill execution summaries");
 
   const launchData = makeData({

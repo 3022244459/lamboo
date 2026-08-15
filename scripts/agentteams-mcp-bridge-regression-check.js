@@ -6,6 +6,7 @@ const {
   TOOL_LIST_MISSION_SKILLS,
   handleAgentTeamsMcpMessage,
 } = require("../packages/agentteams-adapter/mcp-bridge");
+const { HICLAW_RUNTIME_REF } = require("../packages/agentteams-adapter");
 const {
   executeAgentTeamsMissionSkill,
   executeMissionWorkPackages,
@@ -13,6 +14,7 @@ const {
   listAgentTeamsMissionSkills,
   resolveAgentTeamsSkillInputReferences,
   resolveWorkPackageExecutionEngine,
+  syncMissionAgentTeamsExecution,
   validateAgentTeamsEvidenceRefs,
 } = require("../server");
 
@@ -265,6 +267,82 @@ async function checkMissionExecutionIntegration() {
   assert.strictEqual(resolveWorkPackageExecutionEngine({}), "local");
   assert.strictEqual(resolveWorkPackageExecutionEngine({ executionEngine: "agentteams" }), "agentteams");
   assert.strictEqual(resolveWorkPackageExecutionEngine({ executionEngine: "hiclaw" }), "agentteams");
+  const previousEngine = process.env.LAMBOO_WORK_PACKAGE_EXECUTION_ENGINE;
+  const previousForce = process.env.LAMBOO_FORCE_AGENTTEAMS_EXECUTION;
+  process.env.LAMBOO_WORK_PACKAGE_EXECUTION_ENGINE = "agentteams";
+  delete process.env.LAMBOO_FORCE_AGENTTEAMS_EXECUTION;
+  const smallLocalPlan = {
+    missionType: "app_build",
+    founderIntent: { executionMode: "one_time", requiresExternalAction: false, requestedSideEffects: [] },
+    requiredTools: [],
+    requiredPermissions: [],
+    tasks: [
+      { id: "build", requiredCapabilities: ["web_app"], accessPolicy: { allowedToolIds: [], requiredPermissions: [] } },
+      { id: "qa", dependsOn: ["build"], requiredCapabilities: ["acceptance_testing"], accessPolicy: { allowedToolIds: [], requiredPermissions: [] } },
+    ],
+    deliverables: [{ id: "app", type: "web_app", channel: "workspace", producerWorkPackageId: "build" }],
+  };
+  assert.strictEqual(
+    resolveWorkPackageExecutionEngine({ missionPlan: smallLocalPlan }),
+    "local",
+    "small workspace-only Missions must bypass the redundant AgentTeams manager planning pass",
+  );
+  assert.strictEqual(
+    resolveWorkPackageExecutionEngine({
+      missionPlan: {
+        ...smallLocalPlan,
+        missionType: "recurring_watch",
+        deliverables: [{ ...smallLocalPlan.deliverables[0], type: "watch_mission", cadence: { value: 1, unit: "day" } }],
+      },
+    }),
+    "agentteams",
+  );
+  assert.strictEqual(
+    resolveWorkPackageExecutionEngine({ missionPlan: { ...smallLocalPlan, deliverables: [{ ...smallLocalPlan.deliverables[0], channel: "public" }] } }),
+    "agentteams",
+  );
+  process.env.LAMBOO_FORCE_AGENTTEAMS_EXECUTION = "1";
+  assert.strictEqual(resolveWorkPackageExecutionEngine({ missionPlan: smallLocalPlan }), "agentteams");
+  if (previousEngine === undefined) delete process.env.LAMBOO_WORK_PACKAGE_EXECUTION_ENGINE;
+  else process.env.LAMBOO_WORK_PACKAGE_EXECUTION_ENGINE = previousEngine;
+  if (previousForce === undefined) delete process.env.LAMBOO_FORCE_AGENTTEAMS_EXECUTION;
+  else process.env.LAMBOO_FORCE_AGENTTEAMS_EXECUTION = previousForce;
+
+  const transientSyncData = {
+    missions: [{
+      id: "mission_transient_sync",
+      title: "Transient sync regression",
+      status: "running",
+      missionPlan: { tasks: [], deliverables: [] },
+      agentTeamsExecution: {
+        traceId: "trace_transient_sync",
+        status: "dispatched",
+        dispatch: { team: { leaderRoomId: "!leader:matrix.test" } },
+        bundle: { tasks: [] },
+        events: [],
+        syncToken: "",
+      },
+      workPackageExecution: { engine: "agentteams", status: "dispatched", completed: false, passed: false },
+    }],
+  };
+  const transientSync = await syncMissionAgentTeamsExecution(transientSyncData, 0, {
+    agentTeamsConfig: {
+      runtimeConfig: {
+        controllerUrl: "http://controller.test",
+        controllerToken: "controller-token",
+        matrixUrl: "http://matrix.test",
+        matrixAccessToken: "matrix-token",
+        runtimeRef: HICLAW_RUNTIME_REF,
+      },
+    },
+    fetchImpl: async () => { throw new Error("temporary connection reset"); },
+    matrixSyncAttempts: 1,
+    matrixSyncRetryIntervalMs: 0,
+  });
+  assert.strictEqual(transientSync.sync.code, "HICLAW_EVENT_SYNC_FAILED");
+  assert.strictEqual(transientSync.mission.status, "running", "a transient Matrix read failure must not become a business blocker");
+  assert.strictEqual(transientSync.mission.workPackageExecution.status, "degraded");
+  assert.strictEqual(transientSync.mission.workPackageExecution.retryable, true);
   const resolvedDocumentInput = resolveAgentTeamsSkillInputReferences({
     documentSources: [{ id: "docsrc_allowed", attachmentId: "file_allowed" }],
     attachments: [{ id: "file_allowed" }],
@@ -432,7 +510,7 @@ async function checkMissionExecutionIntegration() {
   assert.strictEqual(result.agentTeamsExecution.dispatch.completed, false);
   assert.strictEqual(result.agentTeamsExecution.bundle.identityCatalog.agents.length, 19);
   assert.strictEqual(result.agentTeamsExecution.bundle.tasks[0].assignedRoleId, "research_analyst");
-  assert.strictEqual(result.mission.status, "blocked");
+  assert.strictEqual(result.mission.status, "waiting_config");
   assert.strictEqual(result.execution.engine, "agentteams");
   assert.strictEqual(result.execution.completed, false);
 

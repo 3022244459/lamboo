@@ -1,0 +1,367 @@
+{
+  "airtable": {
+    "path": "/assets/plugin-icons/airtable.svg",
+    "label": "Airtable",
+    "brand": true
+  },
+  "asana": {
+    "path": "/assets/plugin-icons/asana.svg",
+    "label": "Asana",
+    "brand": true
+  },
+  "atlassian_rovo": {
+    "path": "/assets/plugin-icons/atlassian_rovo.svg",
+    "label": "Atlassian",
+    "brand": true
+  },
+  "box": {
+    "path": "/assets/plugin-icons/box.svg",
+    "label": "Box",
+    "brand": true
+  },
+  "clickup": {
+    "path": "/assets/plugin-icons/clickup.svg",
+    "label": "ClickUp",
+    "brand": true
+  },
+  "dropbox": {
+    "path": "/assets/plugin-icons/dropbox.svg",
+    "label": "Dropbox",
+    "brand": true
+  },
+  "gmail": {
+    "path": "/assets/plugin-icons/gmail.svg",
+    "label": "Gmail",
+    "brand": true
+  },
+  "google_calendar": {
+    "path": "/assets/plugin-icons/google_calendar.svg",
+    "label": "Google Calendar",
+    "brand": true
+  },
+  "google_drive": {
+    "path": "/assets/plugin-icons/google_drive.svg",
+    "label": "Google Drive",
+    "brand": true
+  },
+  "notion": {
+    "path": "/assets/plugin-icons/notion.svg",
+    "label": "Notion",
+    "brand": true
+  },
+  "linear": {
+    "path": "/assets/plugin-icons/linear.svg",
+    "label": "Linear",
+    "brand": true
+  },
+  "slack": {
+    "path": "/assets/plugin-icons/slack.svg",
+    "label": "Slack",
+    "brand": true
+  },
+  "teams": {
+    "path": "/assets/plugin-icons/teams.svg",
+    "label": "Microsoft Teams",
+    "brand": true
+  },
+  "outlook_email": {
+    "path": "/assets/plugin-icons/outlook_email.svg",
+    "label": "Microsoft Outlook",
+    "brand": true
+  },
+  "outlook_calendar": {
+    "path": "/assets/plugin-icons/outlook_calendar.svg",
+    "label": "Microsoft Outlook",
+    "brand": true
+  },
+  "sharepoint": {
+    "path": "/assets/plugin-icons/sharepoint.svg",
+    "label": "Microsoft SharePoint",
+    "brand": true
+  },
+  "zotero": {
+    "path": "/assets/plugin-icons/zotero.svg",
+    "label": "Zotero",
+    "brand": true
+  },
+  "canva": {
+    "path": "/assets/plugin-icons/canva.svg",
+    "label": "Canva",
+    "brand": true
+  },
+  "figma": {
+    "path": "/assets/plugin-icons/figma.svg",
+    "label": "Figma",
+    "brand": true
+  },
+  "canva_presentations": {
+    "path": "/assets/plugin-icons/canva_presentations.svg",
+    "label": "Google Slides",
+    "brand": true
+  },
+  "adobe": {
+    "path": "/assets/plugin-icons/adobe.svg",
+    "label": "Adobe",
+    "brand": true
+  },
+  "github": {
+    "path": "/assets/plugin-icons/github.svg",
+    "label": "GitHub",
+    "brand": true
+  },
+  "replit": {
+    "path": "/assets/plugin-icons/replit.svg",
+    "label": "Replit",
+    "brand": true
+  },
+  "supabase": {
+    "path": "/assets/plugin-icons/supabase.svg",
+    "label": "Supabase",
+    "brand": true
+  },
+  "neon_postgres": {
+    "path": "/assets/plugin-icons/neon_postgres.svg",
+    "label": "Neon",
+    "brand": true
+  },
+  "posthog": {
+    "path": "/assets/plugin-icons/posthog.svg",
+    "label": "PostHog",
+    "brand": true
+  },
+  "openai_developers": {
+    "path": "/assets/plugin-icons/openai_developers.svg",
+    "label": "OpenAI",
+    "brand": true
+  },
+  "codex_security": {
+    "path": "/assets/plugin-icons/codex_security.svg",
+    "label": "OpenAI",
+    "brand": true
+  },
+  "hubspot": {
+    "path": "/assets/plugin-icons/hubspot.svg",
+    "label": "HubSpot",
+    "brand": true
+  },
+  "apollo": {
+    "path": "/assets/plugin-icons/apollo.svg",
+    "label": "Apollo GraphQL",
+    "brand": true
+  },
+  "stripe": {
+    "path": "/assets/plugin-icons/stripe.svg",
+    "label": "Stripe",
+    "brand": true
+  },
+  "semrush": {
+    "path": "/assets/plugin-icons/semrush.svg",
+    "label": "Semrush",
+    "brand": true
+  },
+  "shopify": {
+    "path": "/assets/plugin-icons/shopify.svg",
+    "label": "Shopify",
+    "brand": true
+  },
+  "wix": {
+    "path": "/assets/plugin-icons/wix.svg",
+    "label": "Wix",
+    "brand": true
+  },
+  "vercel_runtime": {
+    "path": "/assets/plugin-icons/vercel_runtime.svg",
+    "label": "Vercel",
+    "brand": true
+  },
+  "netlify_runtime": {
+    "path": "/assets/plugin-icons/netlify_runtime.svg",
+    "label": "Netlify",
+    "brand": true
+  },
+  "cloudflare_runtime": {
+    "path": "/assets/plugin-icons/cloudflare_runtime.svg",
+    "label": "Cloudflare",
+    "brand": true
+  },
+  "sentry_observability": {
+    "path": "/assets/plugin-icons/sentry_observability.svg",
+    "label": "Sentry",
+    "brand": true
+  },
+  "better_auth_identity": {
+    "path": "/assets/plugin-icons/better_auth_identity.svg",
+    "label": "Better Auth",
+    "brand": true
+  },
+  "alibabacloud_iqs_search": {
+    "path": "/assets/plugin-icons/alibabacloud_iqs_search.svg",
+    "label": "Alibaba Cloud",
+    "brand": true
+  },
+  "alibabacloud_sls_query": {
+    "path": "/assets/plugin-icons/alibabacloud_sls_query.svg",
+    "label": "Alibaba Cloud",
+    "brand": true
+  },
+  "alibabacloud_tablestore_agent_storage": {
+    "path": "/assets/plugin-icons/alibabacloud_tablestore_agent_storage.svg",
+    "label": "Alibaba Cloud",
+    "brand": true
+  },
+  "azure_document_intelligence": {
+    "path": "/assets/plugin-icons/azure_document_intelligence.svg",
+    "label": "Microsoft Azure",
+    "brand": true
+  },
+  "product_design": {
+    "path": "/assets/plugin-icons/figma.svg",
+    "label": "product design",
+    "brand": false
+  },
+  "structured_work_product": {
+    "path": "/assets/plugin-icons/figma.svg",
+    "label": "structured work product",
+    "brand": false
+  },
+  "presentation_studio": {
+    "path": "/assets/plugin-icons/canva_presentations.svg",
+    "label": "presentation studio",
+    "brand": false
+  },
+  "remotion_video": {
+    "path": "/assets/plugin-icons/github.svg",
+    "label": "remotion video",
+    "brand": false
+  },
+  "image_generation": {
+    "path": "/assets/plugin-icons/canva.svg",
+    "label": "image generation",
+    "brand": false
+  },
+  "webapp_testing": {
+    "path": "/assets/plugin-icons/github.svg",
+    "label": "webapp testing",
+    "brand": false
+  },
+  "firecrawl_web_access": {
+    "path": "/assets/plugin-icons/cloudflare_runtime.svg",
+    "label": "firecrawl web access",
+    "brand": false
+  },
+  "web_research": {
+    "path": "/assets/plugin-icons/google_drive.svg",
+    "label": "web research",
+    "brand": false
+  },
+  "artifact_verification": {
+    "path": "/assets/plugin-icons/codex_security.svg",
+    "label": "artifact verification",
+    "brand": false
+  },
+  "artifact_validation": {
+    "path": "/assets/plugin-icons/codex_security.svg",
+    "label": "artifact validation",
+    "brand": false
+  },
+  "composio_external_apps": {
+    "path": "/assets/plugin-icons/atlassian_rovo.svg",
+    "label": "composio external apps",
+    "brand": false
+  },
+  "google_workspace": {
+    "path": "/assets/plugin-icons/google_drive.svg",
+    "label": "google workspace",
+    "brand": false
+  },
+  "document_office": {
+    "path": "/assets/plugin-icons/sharepoint.svg",
+    "label": "document office",
+    "brand": false
+  },
+  "courier_notifications": {
+    "path": "/assets/plugin-icons/gmail.svg",
+    "label": "courier notifications",
+    "brand": false
+  },
+  "typefully_social": {
+    "path": "/assets/plugin-icons/slack.svg",
+    "label": "typefully social",
+    "brand": false
+  },
+  "superpowers": {
+    "path": "/assets/plugin-icons/codex_security.svg",
+    "label": "superpowers",
+    "brand": false
+  },
+  "base44": {
+    "path": "/assets/plugin-icons/replit.svg",
+    "label": "base44",
+    "brand": false
+  },
+  "lovable": {
+    "path": "/assets/plugin-icons/replit.svg",
+    "label": "lovable",
+    "brand": false
+  },
+  "heygen": {
+    "path": "/assets/plugin-icons/canva.svg",
+    "label": "heygen",
+    "brand": false
+  },
+  "descript": {
+    "path": "/assets/plugin-icons/adobe.svg",
+    "label": "descript",
+    "brand": false
+  },
+  "granola": {
+    "path": "/assets/plugin-icons/notion.svg",
+    "label": "granola",
+    "brand": false
+  },
+  "monday_com": {
+    "path": "/assets/plugin-icons/asana.svg",
+    "label": "monday com",
+    "brand": false
+  },
+  "case_delivery_packager": {
+    "path": "/assets/plugin-icons/sharepoint.svg",
+    "label": "case delivery packager",
+    "brand": false
+  },
+  "complaint_intake_normalizer": {
+    "path": "/assets/plugin-icons/hubspot.svg",
+    "label": "complaint intake normalizer",
+    "brand": false
+  },
+  "enterprise_context_retrieval": {
+    "path": "/assets/plugin-icons/google_drive.svg",
+    "label": "enterprise context retrieval",
+    "brand": false
+  },
+  "enterprise_webhook_connector": {
+    "path": "/assets/plugin-icons/cloudflare_runtime.svg",
+    "label": "enterprise webhook connector",
+    "brand": false
+  },
+  "governed_business_action": {
+    "path": "/assets/plugin-icons/codex_security.svg",
+    "label": "governed business action",
+    "brand": false
+  },
+  "resolution_policy_planner": {
+    "path": "/assets/plugin-icons/notion.svg",
+    "label": "resolution policy planner",
+    "brand": false
+  },
+  "data_processing": {
+    "path": "/assets/plugin-icons/airtable.svg",
+    "label": "data processing",
+    "brand": false
+  },
+  "delivery_management": {
+    "path": "/assets/plugin-icons/asana.svg",
+    "label": "delivery management",
+    "brand": false
+  }
+}

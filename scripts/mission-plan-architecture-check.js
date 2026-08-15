@@ -170,6 +170,57 @@ assert(
 });
 
 const plannerBody = bodyOfFunction(server, "callDeepSeekMissionPlan");
+const founderIntentBody = bodyOfFunction(server, "interpretFounderIntent");
+const compactContextBody = bodyOfFunction(server, "compactCeoContextForModel");
+const normalizeModelTimeoutBody = bodyOfFunction(server, "normalizeModelGatewayError");
+const generateMissionPlanBody = bodyOfFunction(server, "generateMissionPlan");
+const planCeoMissionBody = bodyOfFunction(server, "planCeoMission");
+const executeCeoCommandProgressBody = bodyOfFunction(server, "executeCeoCommand");
+assert(
+  "CEO model context is bounded before planning",
+  /createContextEnvelope/.test(compactContextBody)
+    && /runtimeToolProjection/.test(compactContextBody)
+    && /contextEnvelope/.test(compactContextBody)
+    && /metrics:\s*envelope\.metrics/.test(compactContextBody),
+);
+assert(
+  "CEO planning requests do not blindly retry after timeout",
+  /maxAttempts:\s*1/.test(founderIntentBody)
+    && /maxAttempts:\s*2/.test(plannerBody)
+    && /retryOnInvalidJsonOnly:\s*true/.test(plannerBody),
+);
+assert(
+  "Model timeout is normalized into a recoverable gateway result",
+  /MODEL_GATEWAY_TIMEOUT/.test(normalizeModelTimeoutBody)
+    && /statusCode\s*=\s*504/.test(normalizeModelTimeoutBody)
+    && /retryable\s*=\s*true/.test(normalizeModelTimeoutBody),
+);
+assert(
+  "Invalid structured model output is normalized as a recoverable gateway result",
+  /function parseJsonObjectFromText\([\s\S]*?MODEL_GATEWAY_INVALID_JSON[\s\S]*?statusCode\s*=\s*502[\s\S]*?retryable\s*=\s*true/.test(server),
+);
+assert(
+  "Mission planner gateway receives compact context instead of the full workspace snapshot",
+  /const compactContextMemory = compactCeoContextForModel\(contextMemory\)/.test(generateMissionPlanBody)
+    && /contextMemory:\s*compactContextMemory/.test(generateMissionPlanBody),
+);
+assert(
+  "CEO planning progress reports operational stages without exposing model chain-of-thought",
+  /stage:\s*"context"/.test(planCeoMissionBody)
+    && /stage:\s*"intent"/.test(planCeoMissionBody)
+    && /stage:\s*"planning"/.test(planCeoMissionBody)
+    && /stage:\s*"verifying"/.test(generateMissionPlanBody)
+    && /stage:\s*"revising"/.test(generateMissionPlanBody)
+    && /stage:\s*"materializing"/.test(planCeoMissionBody)
+    && !/reasoningContent|chainOfThought|systemPrompt/.test(planCeoMissionBody),
+);
+assert(
+  "CEO command progress is bound to one command lifecycle",
+  /async function executeCeoCommand\(data, \{[\s\S]*progressId\s*=\s*""/.test(server)
+    && /reportCeoCommandProgress\(progressId, event\)/.test(executeCeoCommandProgressBody)
+    && /status:\s*result\.blocked \? "blocked" : "completed"/.test(executeCeoCommandProgressBody)
+    && /api\\\/ceo\\\/command-progress/.test(server),
+);
 assert(
   "CEO planner prompt rejects keyword routing",
   /Do not classify the request by keyword/.test(plannerBody),
@@ -316,9 +367,8 @@ assert(
 assert(
   "CEO API responses expose MissionPlan results instead of internal dispatch envelopes",
   /function ceoResultResponsePayload/.test(server)
-    && !/dispatch:\s*planned\.dispatch/.test(server)
-    && !/dispatch:\s*result\.dispatch/.test(server)
-    && !/dispatch:\s*error\.dispatch/.test(server)
+    && /const \{\s*dispatch,\s*\.\.\.payload\s*\}/.test(bodyOfFunction(server, "ceoResultResponsePayload"))
+    && !/dispatch\s*:/.test(bodyOfFunction(server, "ceoResultResponsePayload"))
     && !/return planned\.dispatch/.test(server),
 );
 const normalizeMissionBody = bodyOfFunction(server, "normalizeMission");
@@ -353,12 +403,12 @@ const submitMissionBody = bodyOfFunction(app, "submitMissionForm");
 assert(
   "CEO command form renders blocked MissionPlan instead of alerting like a generic failure",
   /ceoPlanPreviewMission = createCeoPlanPreviewMission\(error\.missionPlan/.test(submitMissionBody)
-    && /if \(!error\.missionPlan\) alert\(error\.message\)/.test(submitMissionBody),
+    && /else if \(!error\.missionPlan\)\s*\{\s*alert\(error\.message\)/.test(submitMissionBody),
 );
 assert(
   "CEO command form stops execution when API returns a blocked MissionPlan payload",
   /if \(payload\.blocked && payload\.missionPlan\)/.test(submitMissionBody)
-    && /ceoPlanPreviewMission = createCeoPlanPreviewMission\(payload\.missionPlan/.test(submitMissionBody)
+    && /ceoPlanPreviewMission = payload\.mission\?\.id[\s\S]*?createCeoPlanPreviewMission\(payload\.missionPlan/.test(submitMissionBody)
     && /return;\s*\}\s*if \(payload\.watchMission\)/s.test(submitMissionBody),
 );
 
@@ -690,7 +740,8 @@ assert(
 assert(
   "Answer-only follow-up returns a CEO reply instead of leaving the mission running",
   /hasExecutableFollowUpWork/.test(followUpBody)
-    && /const hasExecutableFollowUpWork = missionPlanStageKeys\.length > 0/.test(followUpBody)
+    && /const hasExecutableFollowUpWork = hasExecutableMissionWork/.test(followUpBody)
+    && /missionPlanHasExecutableWork\(missionPlan\)/.test(followUpBody)
     && /normalizedMission\.status\s*=\s*"answered"/.test(followUpBody)
     && /ceoReply:\s*normalizedMission\.ceoReply/.test(followUpBody),
 );
@@ -1095,12 +1146,12 @@ const appDeliveryRequiredStagesBody = bodyOfFunction(app, "getAppDeliveryRequire
 const appDeliveryReadyBody = bodyOfFunction(app, "isAppDeliveryReady");
 const buildAppDeliverableActionBody = bodyOfFunction(app, "buildAppDeliverableAction");
 assert(
-  "App deliverables require the full worker release gate before launch",
+  "App deliverables trust the server release gate and never reinterpret later follow-up acceptance",
   /\["design", "code", "qa", "cs"\]\.forEach/.test(appDeliveryRequiredStagesBody)
-    && /getAppDeliveryRequiredStages\(mission\)/.test(appDeliveryReadyBody)
-    && /allRequiredDone/.test(appDeliveryReadyBody)
-    && /isQaArtifactPassedForDelivery\(mission\)/.test(appDeliveryReadyBody)
-    && /Boolean\(delivery\.hasApp && delivery\.appUrl\) && allRequiredDone && qaPassed && !isUpdating/.test(appDeliveryReadyBody)
+    && /delivery\.status === "ready"/.test(appDeliveryReadyBody)
+    && /delivery\.allAgentsDone !== false/.test(appDeliveryReadyBody)
+    && /Boolean\(delivery\.hasApp && delivery\.appUrl\)/.test(appDeliveryReadyBody)
+    && /canonicalReady && !isUpdating/.test(appDeliveryReadyBody)
     && /isAppDeliveryReady\(mission,\s*delivery\)/.test(buildAppDeliverableActionBody)
     && /isAppDeliveryReady\(mission,\s*delivery\)/.test(legacyCanvasDockBody),
 );
@@ -1183,13 +1234,37 @@ assert(
   /ceoBlueprintPreview\s*=\s*blueprintFromMissionPlanPayload\(payload,\s*prompt\)/.test(submitBody),
 );
 assert(
-  "Frontend submit runs agents only from MissionPlan tasks",
-  /const planStages = stageKeysFromMissionPlan\(plan\)/.test(submitBody)
-    && /const stages = planStages/.test(submitBody)
+  "Frontend submit runs generic MissionPlan work packages even without legacy stage keys",
+  /missionPlanHasExecutableWork\(plan\)/.test(submitBody)
+    && /payload\.executionReady === true/.test(submitBody)
+    && /runMissionSequentially\(payload\.mission\.id/.test(submitBody)
     && !/payload\.dispatchStages/.test(submitBody)
     && !/isWatchResponse/.test(submitBody),
 );
+assert(
+  "Generic work-package runner does not require legacy stage keys",
+  !/if \(!stageKeys\.length\) return/.test(bodyOfFunction(app, "runMissionSequentially"))
+    && /\/work-packages\/run/.test(bodyOfFunction(app, "runMissionSequentially")),
+);
+assert(
+  "Explicit conversation mode binds every owner turn to the selected Mission and can resume generic work",
+  /const boundPlanned = bindPlannedCommandToConversation\(planned, currentMission, conversationMode, ownerInputContext\)/.test(server)
+    && /ownerInputContext:\s*body\.ownerInputContext \|\| null/.test(server)
+    && /conversationMode:\s*body\.conversationMode \|\| ""/.test(server)
+    && /mode === "continue_current"/.test(bodyOfFunction(server, "bindPlannedCommandToConversation"))
+    && /shouldCreateNewMission:\s*false/.test(bodyOfFunction(server, "bindPlannedCommandToConversation"))
+    && /mode === "new_session"/.test(bodyOfFunction(server, "bindPlannedCommandToConversation"))
+    && /missionPlanHasExecutableWork\(result\.missionPlan/.test(bodyOfFunction(server, "executeCeoCommand")),
+);
+assert(
+  "A blocked first turn is persisted as a resumable Mission conversation",
+  /return persistBlockedMissionPlan\(data, prompt, planned\)/.test(server)
+    && /mission\.status = capabilityIssue \? "waiting_capability" : waitingForInput \? "waiting_input" : "blocked"/.test(server)
+    && /state:\s*"WAITING_CAPABILITY"/.test(server)
+    && /continuedOriginalMission:\s*false/.test(server),
+);
 const blockerDetailsBody = bodyOfFunction(app, "getMissionPlanBlockerDetails");
+const blockerClassifierBody = bodyOfFunction(app, "missionVerifierIssueBlockerDetail");
 const blockerActionBody = blockAfter(app, 'document.querySelectorAll("[data-mission-blocker-action]")');
 const approvalPanelBody = bodyOfFunction(app, "renderEnterpriseApprovalPanel");
 const integrationConfigBody = bodyOfFunction(app, "openIntegrationPluginConfiguration");
@@ -1200,6 +1275,23 @@ assert(
     && /needs_input/.test(blockerDetailsBody)
     && /needs_approval/.test(app)
     && /plan_invalid/.test(app),
+);
+assert(
+  "Frontend only opens approval UI for concrete approval codes",
+  /BUSINESS_ACTION.*TOOL_EXECUTION.*AGENTTEAMS.*LAMBOO_MCP.*APPROVAL_REQUIRED/s.test(blockerClassifierBody)
+    && !/if \(\/APPROVAL\|PERMISSION\|TWO_FACTOR\|2FA\|AUTHORIZATION\//.test(blockerClassifierBody),
+);
+assert(
+  "Permission denials and security verification open permission settings instead of fake approval",
+  /PERMISSION_NOT_GRANTED/.test(blockerClassifierBody)
+    && /needs_access/.test(blockerClassifierBody)
+    && /actionKind:\s*"open_settings"/.test(blockerClassifierBody)
+    && /action === "open_settings"/.test(blockerActionBody),
+);
+assert(
+  "Repeated verifier issues are deduplicated by the owner-visible action",
+  /detail\.type.*detail\.actionKind.*detail\.description/.test(blockerDetailsBody)
+    && !/detail\.actionTarget.*detail\.description/.test(blockerDetailsBody),
 );
 assert(
   "Mission blocker card uses typed actions instead of a generic Integrations jump",

@@ -1,0 +1,11 @@
+{
+  "protocolVersion": "lamboo.provider-release-lock.v1",
+  "packages": {
+    "github": { "version": "1.0.0", "integrity": "sha256-drvQR77yyRAzJAKYCv2wU58qJokfajnL65qy4dE15Y4=" },
+    "gmail": { "version": "1.0.0", "integrity": "sha256-ZBNfLIobzU+7J5OzkwYIj6GuTP7odzAPOe5fCE26KOw=" },
+    "google_drive": { "version": "1.0.0", "integrity": "sha256-msuzIXzkl2CP+RzKTXXN3u7euojlQCGpX6yIpL4fQps=" },
+    "figma": { "version": "1.0.0", "integrity": "sha256-pRRY7LslrdwTBY3S4XGiKPMCHKF0TMRhQYh5uwj4Gck=" },
+    "canva": { "version": "1.0.0", "integrity": "sha256-LpfGXSnDQwlqwluAQSxO+IVI/jjtbCv7sZWhIfsw0XU=" },
+    "google_calendar": { "version": "1.1.0", "integrity": "sha256-QqdX3Yq+vLG+u+b07ruFHvFESbyAB2xbbSDjBHWs2mM=" }
+  }
+}

@@ -650,16 +650,29 @@ function normalizedExecutionStatus(value = "") {
   return "idle";
 }
 
+function missionRuntimeIsActive(mission = {}) {
+  const rawStatus = String(mission.status || "").trim().toLowerCase();
+  if (/^(?:blocked|failed|error|rejected|done|ready|completed|success|passed|auto_completed|answered|waiting_input|needs_input|paused|cancelled|canceled)$/.test(rawStatus)) {
+    return false;
+  }
+  const plan = missionPlanFromRecord(mission) || {};
+  const missingInformation = Array.isArray(plan.missingInformation) ? plan.missingInformation.filter(Boolean) : [];
+  if (plan.requiresUserInput === true && missingInformation.length) return false;
+  if (String(plan.verification?.status || "").toLowerCase() === "blocked") return false;
+  return ["working", "thinking"].includes(normalizedExecutionStatus(rawStatus));
+}
+
 function activeMissionRecord(missions = [], agentRuns = []) {
   const sorted = [...missions].sort((a, b) => timeValue(b.updatedAt || b.createdAt) - timeValue(a.updatedAt || a.createdAt));
+  const candidates = sorted.filter((mission) => missionRuntimeIsActive(mission));
   const activeRunMissionIds = new Set(
     agentRuns
       .filter((run) => ["working", "thinking"].includes(normalizedExecutionStatus(run.status)))
       .map((run) => String(run.missionId || ""))
       .filter(Boolean),
   );
-  return sorted.find((mission) => activeRunMissionIds.has(String(mission.id || "")))
-    || sorted.find((mission) => ["working", "thinking"].includes(normalizedExecutionStatus(mission.status)))
+  return candidates.find((mission) => activeRunMissionIds.has(String(mission.id || "")))
+    || candidates[0]
     || null;
 }
 
@@ -777,9 +790,11 @@ function buildOrganizationRuntimeState(data = {}) {
 
   const assignmentByStage = new Map(assignments.map((assignment) => [assignment.legacyStageKey, assignment]).filter(([stageKey]) => stageKey));
   const assignmentByTask = new Map(assignments.map((assignment) => [assignment.taskId, assignment]));
-  const eventRuns = organizationRuns.some((run) => String(run.missionId || "") === String(activeMission?.id || ""))
-    ? organizationRuns
-    : agentRuns;
+  const eventRuns = activeMission
+    ? (organizationRuns.some((run) => String(run.missionId || "") === String(activeMission.id || ""))
+      ? organizationRuns
+      : agentRuns)
+    : [];
   const events = eventRuns
     .filter((run) => !activeMission || String(run.missionId || "") === String(activeMission.id || ""))
     .slice()

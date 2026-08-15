@@ -1,0 +1,31 @@
+{
+  "protocolVersion": "lamboo.plugin.v1",
+  "id": "google_calendar",
+  "name": "Google Calendar",
+  "version": "1.1.0",
+  "description": "Read authorized calendars and create or delete an event only when an approved Mission explicitly requests it.",
+  "category": "productivity",
+  "publisher": { "name": "lamboo", "url": "https://developers.google.com/calendar" },
+  "capabilities": ["google_calendar", "calendar_events", "meeting_scheduling"],
+  "components": {
+    "skills": ["google_calendar_event_operations"],
+    "tools": ["google_calendar.list_events", "google_calendar.get_event", "google_calendar.create_event", "google_calendar.delete_event"]
+  },
+  "runtime": { "type": "oauth_api", "entry": "server://provider-adapters/google_calendar" },
+  "auth": {
+    "type": "oauth2",
+    "required": true,
+    "scopes": ["openid", "email", "profile", "https://www.googleapis.com/auth/calendar.events"],
+    "configSchema": { "type": "object", "required": ["accessToken"] }
+  },
+  "permissions": [
+    { "id": "network_read", "actions": ["get_profile", "list_events", "get_event"], "scopes": ["calendar.events.read"], "risk": "low" },
+    { "id": "network_write", "actions": ["create_event", "delete_event"], "scopes": ["calendar.events.write"], "risk": "approval_required" },
+    { "id": "secret_read", "actions": ["oauth_token", "oauth_refresh_token"], "scopes": ["workspace_vault"], "risk": "approval_required" }
+  ],
+  "source": { "type": "first_party" },
+  "smokeTest": { "mode": "real_preflight", "action": "get_profile", "expectedStatus": 200 },
+  "healthCheck": { "action": "get_profile" },
+  "deliverableTypes": ["provider_result", "calendar_event_record"],
+  "docsUrl": "https://developers.google.com/calendar/api/guides/auth"
+}

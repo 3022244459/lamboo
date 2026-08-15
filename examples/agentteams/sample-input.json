@@ -1,0 +1,48 @@
+{
+  "id": "mission_sample_customer_response",
+  "title": "客户问题分析、回复与独立验收",
+  "planVersion": "mission-plan.v2",
+  "tasks": [
+    {
+      "id": "analyze_request",
+      "executionProtocol": "universal-agent.v1",
+      "goal": "分析合成客户问题并形成处理建议",
+      "requiredCapabilities": [
+        "customer_success",
+        "customer_service"
+      ],
+      "dependsOn": [],
+      "inputs": [
+        "request://mission_sample_customer_response"
+      ],
+      "expectedOutput": "结构化问题分析与处理建议",
+      "acceptanceCriteria": [
+        "事实、风险和建议字段完整",
+        "不包含真实客户或账号信息"
+      ]
+    },
+    {
+      "id": "qa_acceptance",
+      "executionProtocol": "universal-agent.v1",
+      "goal": "独立核验分析结果和证据",
+      "requiredCapabilities": [
+        "artifact_validation",
+        "regression_testing"
+      ],
+      "dependsOn": [
+        "analyze_request"
+      ],
+      "inputs": [
+        "work-package://analyze_request"
+      ],
+      "expectedOutput": "独立 QA 验收记录",
+      "acceptanceCriteria": [
+        "上游产物真实存在",
+        "验收结论可以追溯到同一 Mission 的 ToolRun"
+      ],
+      "reworkTargets": [
+        "analyze_request"
+      ]
+    }
+  ]
+}

@@ -140,24 +140,62 @@ function collectSecretRefs(value, result = []) {
 async function main() {
   const projectRoot = path.resolve(__dirname, "..");
   const clientSource = fs.readFileSync(path.join(projectRoot, "public", "app.js"), "utf8");
+  const serverSource = fs.readFileSync(path.join(projectRoot, "server.js"), "utf8");
+  const officeVisualSource = fs.readFileSync(path.join(projectRoot, "scripts", "organization-office-visual-check.js"), "utf8");
   assert.match(clientSource, /data-integration-connect-start=/);
+  assert.match(clientSource, /authorizationLink\.click\(\)/, "ready OAuth providers must jump directly to the official authorization page through a real same-page link");
+  assert.match(clientSource, /integrationConnectionError/, "OAuth callback failures must return to the product instead of exposing raw API JSON");
+  assert.match(clientSource, /pack = pack && typeof pack === "object" \? pack : \{\};/, "OAuth restore must tolerate an unavailable Industry Pack while state refresh is in flight");
+  assert.match(serverSource, /fetchIntegrationOAuthResponse/, "OAuth token and profile requests must tolerate transient network failures");
+  assert.match(serverSource, /normalizeSkillId\(skill\.id\) === "google_workspace"/, "Google Workspace must not be ready before a real provider preflight");
+  assert.match(clientSource, /getIntegrationConnectionSessionForManagement/, "connected plugins must reopen their existing connection session for management");
+  assert.match(clientSource, /if \(integrationPlugin && !integrationPlugin\.systemFoundation && !integrationPlugin\.ready\)/, "only unconnected Integration Center plugins may start a new connection transaction in one click");
+  assert.match(clientSource, /plugin\.ready[\s\S]*?getIntegrationConnectionSessionForManagement\(skillId\)/, "the Manage action must show existing connection details instead of restarting OAuth");
+  assert.match(clientSource, /这不是你的账号问题，也不需要你提供 Token/, "missing platform OAuth must not be presented as a customer credential problem");
+  assert.match(clientSource, /void startIntegrationConnection\(skillId\)/, "Plugin Marketplace connect must start the connection transaction in one click");
+  assert.match(clientSource, /step === "provider_setup" \|\| session\.strategy === "oauth_admin_setup"/, "provider setup must not fake three completed customer authorization steps");
   assert.match(clientSource, /data-detail-id="integration:\$\{escapeHtml\(skillId\)\}:advanced"/);
   assert.match(clientSource, /只绑定当前 lamboo 账号与工作区/);
+  assert.match(clientSource, /skillModule\("vercel_runtime"/);
+  assert.match(clientSource, /name: "Vercel Deployment"/);
+  assert.match(clientSource, /handleMissionCredentialReply/);
+  assert(clientSource.includes('setupUrl: "https://vercel.com/account/tokens"'), "Vercel must expose a real configuration entry");
+  assert(clientSource.includes('vercel_runtime: /\\bvcp_[A-Za-z0-9_-]{20,}\\b/'), "Vercel vcp_ tokens must be recognized before CEO planning");
+  assert(clientSource.includes('stage: "configuring"'), "credential submission must expose a configuring state");
+  assert(clientSource.includes('stage: "deploying"'), "same-Mission continuation must expose a deploying state");
+  assert(clientSource.includes("await runMissionSequentially(mission.id)"), "credential setup must continue the exact same Mission id");
+  assert(serverSource.includes('status: resumeReady ? "ready_to_resume" : "reverified"'), "server must preserve an auditable same-Mission resume state");
+  assert.doesNotMatch(clientSource, /正在判断目标(?:与|和本次)任务边界/);
+  assert.doesNotMatch(serverSource, /正在判断目标(?:与|和本次)任务边界/);
+  assert.doesNotMatch(officeVisualSource, /正在判断目标(?:与|和本次)任务边界/);
 
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lamboo-integration-connection-"));
   const authSecret = `integration-${crypto.randomBytes(24).toString("hex")}`;
   const tokenA = `session-a-${crypto.randomBytes(24).toString("base64url")}`;
   const tokenB = `session-b-${crypto.randomBytes(24).toString("base64url")}`;
+  const vercelTokenA = `vcp_${crypto.randomBytes(24).toString("base64url")}`;
   const apiKeyA = `composio-a-${crypto.randomBytes(18).toString("hex")}`;
   const apiKeyB = `composio-b-${crypto.randomBytes(18).toString("hex")}`;
   const oauthAccessToken = `google-access-${crypto.randomBytes(18).toString("hex")}`;
   const oauthRefreshToken = `google-refresh-${crypto.randomBytes(18).toString("hex")}`;
+  let oauthTokenAttempts = 0;
+  let gmailProfileAttempts = 0;
   const port = await availablePort();
   const oauthPort = await availablePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const oauthBaseUrl = `http://127.0.0.1:${oauthPort}`;
   const oauthServer = http.createServer((req, res) => {
+    if (req.url === "/v2/user" && req.method === "GET" && req.headers.authorization === `Bearer ${vercelTokenA}`) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ user: { id: "vercel-owner-a", username: "owner-a" } }));
+      return;
+    }
     if (req.url === "/token" && req.method === "POST") {
+      oauthTokenAttempts += 1;
+      if (oauthTokenAttempts === 1) {
+        req.socket.destroy();
+        return;
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
         access_token: oauthAccessToken,
@@ -172,6 +210,20 @@ async function main() {
         sub: "google-owner-a",
         email: "owner-a@workspace.test",
         name: "Owner A",
+      }));
+      return;
+    }
+    if (req.url === "/gmail/v1/users/me/profile" && req.method === "GET" && req.headers.authorization === `Bearer ${oauthAccessToken}`) {
+      gmailProfileAttempts += 1;
+      if (gmailProfileAttempts === 1) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        emailAddress: "owner-a@workspace.test",
+        messagesTotal: 12,
+        threadsTotal: 7,
       }));
       return;
     }
@@ -201,6 +253,8 @@ async function main() {
     LAMBOO_GOOGLE_OAUTH_TOKEN_URL: `${oauthBaseUrl}/token`,
     LAMBOO_GOOGLE_OAUTH_RESOURCE_URL: `${oauthBaseUrl}/userinfo`,
     LAMBOO_GOOGLE_OAUTH_REDIRECT_URI: `${baseUrl}/api/integrations/connections/oauth/callback/google_workspace`,
+    GOOGLE_GMAIL_API_BASE_URL: oauthBaseUrl,
+    VERCEL_API_BASE_URL: oauthBaseUrl,
   };
   Object.assign(process.env, runtimeEnv);
   const runtime = require("../server");
@@ -225,6 +279,74 @@ async function main() {
   };
   createAccount("acct_integration_a", "owner-a@workspace.test", "Owner A", "Workspace A", tokenA);
   createAccount("acct_integration_b", "owner-b@workspace.test", "Owner B", "Workspace B", tokenB);
+  rootData.accountWorkspaces.acct_integration_a.missions.push({
+    id: "mission_vercel_credential",
+    title: "发布投票网页",
+    founderInput: "把已经完成的投票网页发布到 Vercel",
+    goal: "发布投票网页",
+    status: "blocked",
+    missionPlan: {
+      id: "plan_vercel_credential",
+      missionTitle: "发布投票网页",
+      missionType: "app_deployment",
+      understanding: "把已经完成的投票网页发布到 Vercel",
+      shouldCreateNewMission: false,
+      requiresUserInput: false,
+      requiredCapabilities: ["vercel_runtime", "artifact_validation"],
+      requiredTools: ["vercel_runtime"],
+      requiredPermissions: [],
+      blockingConfig: [],
+      tasks: [{
+        id: "task_deploy_vercel",
+        stageKey: "code",
+        worker: "Code Agent",
+        agent: "Code Agent",
+        goal: "将已验收的投票网页发布到 Vercel",
+        requiredCapabilities: ["vercel_runtime"],
+        requiredTools: ["vercel_runtime"],
+        expectedOutput: "经过可达性检查的公网地址",
+        acceptanceCriteria: ["公网地址可以访问", "原 Mission 保留部署记录"],
+        executionProtocol: "universal-agent.v1",
+        outputContract: { type: "web_app", artifactRequired: true, formats: ["url"] },
+        acceptanceContract: { criteria: ["公网地址可以访问"], reviewerCapabilities: ["artifact_validation"] },
+      }, {
+        id: "task_verify_vercel",
+        stageKey: "qa",
+        worker: "QA Agent",
+        agent: "QA Agent",
+        goal: "独立检查公网地址、投票交互和部署记录",
+        requiredCapabilities: ["artifact_validation"],
+        requiredTools: [],
+        dependsOn: ["task_deploy_vercel"],
+        expectedOutput: "部署验收报告",
+        acceptanceCriteria: ["公网地址可以访问", "验收结论有证据"],
+        executionProtocol: "universal-agent.v1",
+        outputContract: { type: "qa_report", artifactRequired: true, formats: ["json"] },
+        acceptanceContract: { criteria: ["验收结论有证据"] },
+      }],
+      deliverables: [{
+        id: "public_app",
+        type: "web_app",
+        title: "投票网页公网地址",
+        ownerVisibleResult: "可分享的 Vercel 链接",
+        channel: "public",
+        deploymentTarget: "vercel_runtime",
+        producerWorkPackageId: "task_deploy_vercel",
+        status: "planned",
+      }],
+      verification: {
+        status: "blocked",
+        issues: [{
+          code: "DEPLOYMENT_PROVIDER_CONFIG_REQUIRED",
+          severity: "blocking",
+          target: "vercel_runtime",
+          message: "Vercel needs configuration",
+        }],
+      },
+    },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
   runtime.saveData(rootData);
 
   const output = [];
@@ -238,6 +360,41 @@ async function main() {
 
   try {
     await waitForServer(baseUrl, child, output);
+
+    const crossMissionCredential = await requestJson(baseUrl, "/api/missions/mission_vercel_credential/integration-credential", {
+      method: "POST",
+      token: tokenB,
+      body: { skillId: "vercel_runtime", field: "accessToken", credential: apiKeyB },
+    });
+    assert.equal(crossMissionCredential.response.status, 404, crossMissionCredential.text);
+
+    const missionCredential = await requestJson(baseUrl, "/api/missions/mission_vercel_credential/integration-credential", {
+      method: "POST",
+      token: tokenA,
+      body: { skillId: "vercel_runtime", field: "accessToken", credential: vercelTokenA },
+    });
+    assert.equal(missionCredential.response.status, 200, missionCredential.text);
+    assert.equal(missionCredential.payload.connected, true);
+    assert.equal(
+      missionCredential.payload.resumeReady,
+      true,
+      `valid Vercel credentials must make the original Mission ready to resume: ${JSON.stringify(missionCredential.payload.verification || {})}`,
+    );
+    assert.equal(missionCredential.payload.mission.id, "mission_vercel_credential", "credential setup must not create or switch to another Mission");
+    assert.equal(missionCredential.payload.mission.status, "queued");
+    assert.equal(missionCredential.payload.mission.integrationResume.status, "ready_to_resume");
+    assert.equal(missionCredential.payload.mission.integrationResume.continuedOriginalMission, false);
+    assert.equal(missionCredential.payload.toolRun.output.connectionVerified, true);
+    assert.doesNotMatch(missionCredential.text, new RegExp(vercelTokenA));
+    assert.equal(missionCredential.payload.state.profile.integrations.vercel_runtime.accessToken, "<configured>");
+
+    const disallowedMissionCredentialField = await requestJson(baseUrl, "/api/missions/mission_vercel_credential/integration-credential", {
+      method: "POST",
+      token: tokenA,
+      body: { skillId: "vercel_runtime", field: "accountLabel", credential: apiKeyA },
+    });
+    assert.equal(disallowedMissionCredentialField.response.status, 400);
+    assert.equal(disallowedMissionCredentialField.payload.code, "MISSION_INTEGRATION_CREDENTIAL_FIELD_NOT_ALLOWED");
 
     const startA = await requestJson(baseUrl, "/api/integrations/connections/start", {
       method: "POST",
@@ -362,6 +519,7 @@ async function main() {
     );
     assert.equal(callback.response.status, 302, callback.text);
     assert.match(String(callback.response.headers.get("location") || ""), /integrationConnection=/);
+    assert.equal(oauthTokenAttempts, 2, "OAuth token exchange must retry one transient network failure in place");
 
     const replay = await requestJson(
       baseUrl,
@@ -382,6 +540,39 @@ async function main() {
     assert.doesNotMatch(googleSession.text, new RegExp(oauthAccessToken));
     assert.doesNotMatch(googleSession.text, new RegExp(oauthRefreshToken));
 
+    const googleStateBeforeVerification = await requestJson(baseUrl, "/api/state", { token: tokenA });
+    const googleCapabilityBeforeVerification = googleStateBeforeVerification.payload.skillCapabilities
+      .find((item) => item.id === "google_workspace");
+    assert.equal(googleCapabilityBeforeVerification.status, "needs_config");
+    assert.equal(googleCapabilityBeforeVerification.configured, false, "OAuth token storage alone must not make Google Workspace ready");
+    assert.equal(googleCapabilityBeforeVerification.productionStatus, "needs_config");
+
+    const googleResourceId = googleSession.payload.session.resources[0].id;
+    const googleSelect = await requestJson(
+      baseUrl,
+      `/api/integrations/connections/${encodeURIComponent(googleStart.payload.session.id)}/resources`,
+      {
+        method: "POST",
+        token: tokenA,
+        body: { resourceIds: [googleResourceId] },
+      },
+    );
+    assert.equal(googleSelect.response.status, 200, googleSelect.text);
+    const googleVerify = await requestJson(
+      baseUrl,
+      `/api/integrations/connections/${encodeURIComponent(googleStart.payload.session.id)}/verify`,
+      { method: "POST", token: tokenA, body: {} },
+    );
+    assert.equal(googleVerify.response.status, 200, googleVerify.text);
+    assert.equal(googleVerify.payload.session.status, "connected");
+    assert.equal(googleVerify.payload.result.connectionVerified, true);
+    assert.equal(gmailProfileAttempts, 2, "Read-only Google provider preflight must retry one transient network failure in place");
+
+    const googleStateAfterVerification = await requestJson(baseUrl, "/api/state", { token: tokenA });
+    const googleCapabilityAfterVerification = googleStateAfterVerification.payload.skillCapabilities
+      .find((item) => item.id === "google_workspace");
+    assert.equal(googleCapabilityAfterVerification.status, "ready");
+
     const persisted = JSON.parse(fs.readFileSync(path.join(tempRoot, "workflow-data.json"), "utf8"));
     const refsA = collectSecretRefs(persisted.accountWorkspaces.acct_integration_a);
     const refsB = collectSecretRefs(persisted.accountWorkspaces.acct_integration_b);
@@ -389,6 +580,7 @@ async function main() {
     assert(refsB.length >= 1, "Owner B should have its own encrypted plugin reference");
     assert.equal(refsA.some((ref) => refsB.includes(ref)), false, "Different account secrets must never share vault references");
     const persistedText = JSON.stringify(persisted);
+    assert.doesNotMatch(persistedText, new RegExp(vercelTokenA));
     assert.doesNotMatch(persistedText, new RegExp(apiKeyA));
     assert.doesNotMatch(persistedText, new RegExp(apiKeyB));
     assert.doesNotMatch(persistedText, new RegExp(oauthAccessToken));
@@ -398,6 +590,9 @@ async function main() {
       ok: true,
       guidedConnection: true,
       officialOAuthConnection: true,
+      oauthTransientNetworkRetry: true,
+      providerPreflightTransientNetworkRetry: true,
+      oauthFailureReturnsToProduct: true,
       accountWorkspaceIsolation: true,
       crossTenantReadBlocked: true,
       crossTenantWriteBlocked: true,
@@ -406,6 +601,11 @@ async function main() {
       browserSecretRedaction: true,
       accountScopedVaultReferences: true,
       frontendCannotOverrideTenant: true,
+      missionCredentialBypassesPlanner: true,
+      vercelVcpTokenRecognized: true,
+      sameMissionReadyToResume: true,
+      configuringAndDeployingStatesVisible: true,
+      vercelProviderVerifiedReadOnly: true,
     }, null, 2));
   } finally {
     await stopChild(child);

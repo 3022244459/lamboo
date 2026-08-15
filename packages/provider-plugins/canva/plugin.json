@@ -1,0 +1,31 @@
+{
+  "protocolVersion": "lamboo.plugin.v1",
+  "id": "canva",
+  "name": "Canva",
+  "version": "1.0.0",
+  "description": "List authorized Canva designs and create a new design only through an explicitly approved task.",
+  "category": "creativity",
+  "publisher": { "name": "lamboo", "url": "https://www.canva.dev" },
+  "capabilities": ["canva_designs", "visual_content"],
+  "components": {
+    "skills": ["canva_design_operations"],
+    "tools": ["canva.list_designs", "canva.get_design", "canva.create_design"]
+  },
+  "runtime": { "type": "oauth_api", "entry": "server://provider-adapters/canva" },
+  "auth": {
+    "type": "oauth2_pkce",
+    "required": true,
+    "scopes": ["profile:read", "design:meta:read", "design:content:write"],
+    "configSchema": { "type": "object", "required": ["accessToken"] }
+  },
+  "permissions": [
+    { "id": "network_read", "actions": ["list_designs", "get_design"], "scopes": ["design:meta:read"], "risk": "low" },
+    { "id": "network_write", "actions": ["create_design"], "scopes": ["design:content:write"], "risk": "approval_required" },
+    { "id": "secret_read", "actions": ["oauth_token", "oauth_refresh_token"], "scopes": ["workspace_vault"], "risk": "approval_required" }
+  ],
+  "source": { "type": "first_party" },
+  "smokeTest": { "mode": "real_preflight", "action": "get_profile", "expectedStatus": 200 },
+  "healthCheck": { "action": "get_profile" },
+  "deliverableTypes": ["provider_result", "design_record"],
+  "docsUrl": "https://www.canva.dev/docs/connect/authentication/"
+}

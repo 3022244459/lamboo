@@ -1,0 +1,31 @@
+{
+  "protocolVersion": "lamboo.plugin.v1",
+  "id": "github",
+  "name": "GitHub",
+  "version": "1.0.0",
+  "description": "Read repositories, issues and pull requests, and perform explicitly approved repository actions.",
+  "category": "development",
+  "publisher": { "name": "lamboo", "url": "https://github.com" },
+  "capabilities": ["github_repositories", "pull_requests", "issues"],
+  "components": {
+    "skills": ["github_repository_operations"],
+    "tools": ["github.list_repositories", "github.list_issues", "github.list_pull_requests", "github.create_issue"]
+  },
+  "runtime": { "type": "oauth_api", "entry": "server://provider-adapters/github" },
+  "auth": {
+    "type": "oauth2",
+    "required": true,
+    "scopes": ["read:user", "repo"],
+    "configSchema": { "type": "object", "required": ["accessToken"] }
+  },
+  "permissions": [
+    { "id": "network_read", "actions": ["list_repositories", "list_issues", "list_pull_requests"], "scopes": ["github.com"], "risk": "low" },
+    { "id": "network_write", "actions": ["create_issue"], "scopes": ["github.com"], "risk": "approval_required" },
+    { "id": "secret_read", "actions": ["oauth_token"], "scopes": ["workspace_vault"], "risk": "approval_required" }
+  ],
+  "source": { "type": "first_party" },
+  "smokeTest": { "mode": "real_preflight", "action": "get_current_user", "expectedStatus": 200 },
+  "healthCheck": { "action": "get_current_user" },
+  "deliverableTypes": ["provider_result", "repository_record", "issue_record"],
+  "docsUrl": "https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps"
+}

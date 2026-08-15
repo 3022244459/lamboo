@@ -154,7 +154,9 @@ function runModelContextCheck() {
   const projectedBytes = Buffer.byteLength(JSON.stringify(projected));
   assert(projectedBytes < completeBytes * 0.7, "model projection must remove redundant control-plane data");
   assert(projected.organization.roles.length >= 15, "dynamic role pool must remain visible to the CEO planner");
-  assert(projected.skillCapabilities.length >= 10, "capability availability must survive model projection");
+  assert(Array.isArray(projected.runtimeToolProjection), "the compiler must expose an explicit task-relevant tool projection");
+  assert.strictEqual(projected.runtimeToolProjection.length, 0, "a generic request without a capability contract must not expose every runtime tool");
+  assert(projected.contextEnvelope?.digest, "the four-layer context envelope must be auditable");
   assert(projected.accountControl.subscription.plan, "subscription constraints must survive model projection");
   return { completeBytes, projectedBytes };
 }

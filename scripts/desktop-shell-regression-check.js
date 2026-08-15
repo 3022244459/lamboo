@@ -29,6 +29,11 @@ function main() {
   assert.match(mainSource, /requestSingleInstanceLock/, "desktop shell should enforce a single app instance");
   assert.match(mainSource, /ensureDesktopDeviceId/, "desktop shell should persist a stable device id");
   assert.match(mainSource, /APP_DEVICE_ID:\s*desktopDeviceId/, "desktop shell should pass device id into Local Runtime");
+  assert.match(mainSource, /function desktopRuntimePaths\(\)/, "desktop shell should resolve writable runtime paths outside the installed app bundle");
+  assert.match(mainSource, /LAMBOO_DATA_DIR:\s*process\.env\.LAMBOO_DATA_DIR \|\| runtimePaths\.dataDir/, "desktop shell should store mutable runtime data under userData");
+  assert.match(mainSource, /LAMBOO_RUNTIME_STATE_DIR:\s*process\.env\.LAMBOO_RUNTIME_STATE_DIR \|\| runtimePaths\.runtimeStateDir/, "desktop shell should store checkpoints under userData");
+  assert.match(mainSource, /CODEX_OUTPUT_ROOT:\s*process\.env\.CODEX_OUTPUT_ROOT \|\| runtimePaths\.outputRoot/, "desktop shell should store deliverables under userData");
+  assert.match(mainSource, /LAMBOO_TMP_DIR:\s*process\.env\.LAMBOO_TMP_DIR \|\| runtimePaths\.tmpDir/, "desktop shell should store temporary files under userData");
   assert.match(mainSource, /contextIsolation:\s*true/, "Electron window must enable context isolation");
   assert.match(mainSource, /nodeIntegration:\s*false/, "Electron window must disable nodeIntegration");
   assert.match(mainSource, /sandbox:\s*true/, "Electron window should use renderer sandbox");

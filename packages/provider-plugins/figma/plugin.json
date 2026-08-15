@@ -1,0 +1,30 @@
+{
+  "protocolVersion": "lamboo.plugin.v1",
+  "id": "figma",
+  "name": "Figma",
+  "version": "1.0.0",
+  "description": "Read authorized Figma files, metadata and comments for design review and design-to-code tasks.",
+  "category": "creativity",
+  "publisher": { "name": "lamboo", "url": "https://developers.figma.com" },
+  "capabilities": ["figma_files", "figma_comments", "design_to_code"],
+  "components": {
+    "skills": ["figma_design_context"],
+    "tools": ["figma.get_file", "figma.get_file_metadata", "figma.list_comments"]
+  },
+  "runtime": { "type": "oauth_api", "entry": "server://provider-adapters/figma" },
+  "auth": {
+    "type": "oauth2",
+    "required": true,
+    "scopes": ["current_user:read", "file_content:read", "file_metadata:read", "file_comments:read"],
+    "configSchema": { "type": "object", "required": ["accessToken"] }
+  },
+  "permissions": [
+    { "id": "network_read", "actions": ["get_file", "get_file_metadata", "list_comments"], "scopes": ["api.figma.com"], "risk": "low" },
+    { "id": "secret_read", "actions": ["oauth_token"], "scopes": ["workspace_vault"], "risk": "approval_required" }
+  ],
+  "source": { "type": "first_party" },
+  "smokeTest": { "mode": "real_preflight", "action": "get_current_user", "expectedStatus": 200 },
+  "healthCheck": { "action": "get_current_user" },
+  "deliverableTypes": ["provider_result", "design_context"],
+  "docsUrl": "https://developers.figma.com/docs/rest-api/oauth-apps/"
+}

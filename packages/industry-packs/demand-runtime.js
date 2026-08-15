@@ -31,6 +31,8 @@ function createItem(type, title, detail, severity = "medium", meta = {}) {
 }
 
 function buildCommerceOperationsReport(input = {}) {
+  const conversationRows = asArray(input.conversationRows);
+  const afterSalesRows = asArray(input.afterSalesRows);
   const inventoryRows = asArray(input.inventoryRows);
   const orderRows = asArray(input.orderRows);
   const reviewRows = asArray(input.reviewRows);
@@ -39,6 +41,39 @@ function buildCommerceOperationsReport(input = {}) {
   const risks = [];
   const opportunities = [];
   const todos = [];
+
+  for (const row of conversationRows) {
+    const riskLevel = String(row.riskLevel || row.risk || "").toLowerCase();
+    const sentiment = String(row.sentiment || "").toLowerCase();
+    if (["high", "critical"].includes(riskLevel) || ["negative", "angry"].includes(sentiment) || row.requiresHuman === true) {
+      risks.push(createItem(
+        "customer_service_risk",
+        "Customer service handoff required",
+        `${row.customerName || row.customerId || "customer"} conversation requires a human review.`,
+        riskLevel === "critical" ? "critical" : "high",
+        row,
+      ));
+      todos.push(createItem("human_handoff", "Assign customer-service owner", "Review the cited conversation and prepare a policy-grounded reply.", "high", row));
+    }
+  }
+
+  for (const row of afterSalesRows) {
+    const riskLevel = String(row.riskLevel || row.risk || "").toLowerCase();
+    const escalation = row.compensationThreat === true
+      || row.platformIntervention === true
+      || row.badReviewThreat === true
+      || ["high", "critical"].includes(riskLevel);
+    if (escalation) {
+      risks.push(createItem(
+        "after_sales_escalation",
+        "After-sales escalation",
+        `${row.orderNo || row.ticketId || "after-sales case"} requires human approval and evidence review.`,
+        riskLevel === "critical" ? "critical" : "high",
+        row,
+      ));
+      todos.push(createItem("after_sales_ticket", "Create reviewed after-sales ticket", "Collect order, conversation, media, policy, and approval evidence before any compensation action.", "high", row));
+    }
+  }
 
   for (const row of inventoryRows) {
     const available = toNumber(row.available);
@@ -104,6 +139,8 @@ function buildCommerceOperationsReport(input = {}) {
     opportunities: limitItems(opportunities, 5),
     todos: limitItems(todos, 5),
     sourceCounts: {
+      conversationRows: conversationRows.length,
+      afterSalesRows: afterSalesRows.length,
       inventoryRows: inventoryRows.length,
       orderRows: orderRows.length,
       reviewRows: reviewRows.length,

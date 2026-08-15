@@ -3,15 +3,22 @@ const path = require("node:path");
 
 const {
   applyMissionFollowUp,
+  bindPlannedCommandToConversation,
+  bindPlannedCommandToOwnerInputContext,
   blockedCeoResultFromError,
   buildCeoContextMemory,
+  buildMissionFinalArtifactIntegrityReport,
   createMissionFromPlannedCommand,
   createMissionShellFromPlan,
   executePlannedCeoCommand,
+  extractOwnerClarificationItems,
   executeCeoCommand,
   executeMissionStage,
   inferDeliveryRequirements,
   missionPlanExecutionBlocker,
+  missionPlanNeedsInternalRepair,
+  missionPlanHasExecutableWork,
+  persistBlockedMissionPlan,
   normalizeMissionPlan,
   normalizeMissionPlanCritique,
   reconcileMissionPlanDeterministicContracts,
@@ -235,6 +242,51 @@ function runDeterministicContractReconciliationCheck() {
   const qaReportVerification = verifyMissionPlan(qaReportPlan, { founderCommand: "Deliver the QA report." }, testData());
   assert("Independent reviewer can materialize its declared QA report", !qaReportVerification.issues.some((issue) => issue.code === "DELIVERABLE_WITHOUT_PRODUCER"));
 
+  const chineseAcceptancePlan = normalizeMissionPlan({
+    missionTitle: "晚餐投票程序",
+    missionType: "app_generation",
+    shouldCreateNewMission: true,
+    tasks: [
+      {
+        id: "implement-poll",
+        executionProtocol: "universal-agent.v1",
+        requiredCapabilities: ["frontend_development", "web_app"],
+        goal: "实现中餐、西餐和藏餐三个选项的投票页面。",
+        outputContract: { type: "web_app", formats: ["html"], artifactRequired: true },
+      },
+      {
+        id: "accept-poll",
+        executionProtocol: "universal-agent.v1",
+        requiredCapabilities: ["acceptance_testing", "artifact_validation"],
+        dependsOn: ["implement-poll"],
+        goal: "独立验收投票页面并生成验收报告。",
+        expectedOutput: "投票页面验收报告",
+        outputContract: { type: "report", formats: ["markdown"], artifactRequired: true },
+      },
+    ],
+    deliverables: [
+      { id: "poll-app", type: "web_app", title: "晚餐投票页面", outputFormat: "html", producerWorkPackageId: "implement-poll" },
+      { id: "acceptance", type: "report", title: "投票页面验收报告", outputFormat: "markdown", producerWorkPackageId: "implement-poll" },
+    ],
+  }, "做一个晚餐投票程序，想知道公司员工想吃中餐、西餐还是藏餐", {
+    founderCommand: "做一个晚餐投票程序，想知道公司员工想吃中餐、西餐还是藏餐",
+  });
+  reconcileMissionPlanDeterministicContracts(chineseAcceptancePlan, {
+    founderCommand: "做一个晚餐投票程序，想知道公司员工想吃中餐、西餐还是藏餐",
+  });
+  assert(
+    "Chinese acceptance report stays bound to the independent reviewer",
+    chineseAcceptancePlan.deliverables.find((item) => item.id === "acceptance")?.producerWorkPackageId === "accept-poll",
+  );
+  const chineseAcceptanceVerification = verifyMissionPlan(chineseAcceptancePlan, {
+    founderCommand: "做一个晚餐投票程序，想知道公司员工想吃中餐、西餐还是藏餐",
+  }, testData());
+  assert(
+    "Chinese acceptance evidence does not trigger producer repair",
+    !chineseAcceptanceVerification.issues.some((issue) => issue.code === "DELIVERABLE_WITHOUT_PRODUCER"),
+    JSON.stringify(chineseAcceptanceVerification.issues),
+  );
+
   const unauthorizedEmailPlan = normalizeMissionPlan({
     missionTitle: "Workspace report",
     missionType: "document_generation",
@@ -307,6 +359,64 @@ function runDeterministicContractReconciliationCheck() {
       && partialBusinessFactsPlan.tasks[0].acceptanceCriteria?.some((item) => item.includes("待核验")),
   );
 
+  const readOnlyDraftWithInventedPermissions = normalizeMissionPlan({
+    missionTitle: "售后异常处理建议与客户回复草稿",
+    missionType: "customer_complaint_resolution",
+    shouldCreateNewMission: true,
+    requiredPermissions: [
+      { capabilityId: "better_auth_identity", permission: "customer:read", role: "", requiresTwoFactor: true },
+      { capabilityId: "better_auth_identity", permission: "refund:approve", role: "", requiresTwoFactor: true },
+    ],
+    tasks: [{
+      id: "draft-resolution",
+      executionProtocol: "universal-agent.v1",
+      requiredCapabilities: ["business_analysis", "customer_success"],
+      goal: "根据老板提供的事实形成处理建议和客户回复草稿，不执行退款、不联系客户。",
+      outputContract: { type: "document", formats: ["markdown"], artifactRequired: true },
+      requiredPermissions: [{ capabilityId: "better_auth_identity", permission: "refund:approve" }],
+      accessPolicy: { allowedToolIds: [], requiredPermissions: ["refund:approve"] },
+      approvalPolicy: { required: false },
+    }],
+    deliverables: [{
+      id: "resolution-draft",
+      type: "document",
+      outputFormat: "markdown",
+      channel: "workspace",
+      producerWorkPackageId: "draft-resolution",
+    }],
+    founderIntent: {
+      outcomeMode: "execute",
+      executionMode: "one_time",
+      dataScope: "none",
+      requestedOutcome: "生成售后处理建议和客户回复草稿",
+      requestedArtifacts: ["document"],
+      requestedSideEffects: [],
+      requestedDataSources: [],
+      requiresExternalAction: false,
+    },
+  }, "根据以下事实给我处理建议和客户回复草稿，不要执行退款，也不要联系客户。", {
+    founderCommand: "根据以下事实给我处理建议和客户回复草稿，不要执行退款，也不要联系客户。",
+  });
+  reconcileMissionPlanDeterministicContracts(readOnlyDraftWithInventedPermissions, {
+    founderCommand: "根据以下事实给我处理建议和客户回复草稿，不要执行退款，也不要联系客户。",
+  });
+  const readOnlyDraftVerification = verifyMissionPlan(readOnlyDraftWithInventedPermissions, {
+    founderCommand: "根据以下事实给我处理建议和客户回复草稿，不要执行退款，也不要联系客户。",
+  }, testData());
+  assert(
+    "Workspace-only analysis removes model-invented permission approvals",
+    readOnlyDraftWithInventedPermissions.requiredPermissions.length === 0
+      && readOnlyDraftWithInventedPermissions.tasks.every((task) => (
+        (task.requiredPermissions || []).length === 0
+        && (task.accessPolicy?.requiredPermissions || []).length === 0
+      )),
+  );
+  assert(
+    "Workspace-only analysis is not blocked by fake permission approvals",
+    !readOnlyDraftVerification.issues.some((issue) => /PERMISSION|TWO_FACTOR|2FA/.test(issue.code)),
+    JSON.stringify(readOnlyDraftVerification.issues),
+  );
+
   const finalReportGatePlan = normalizeMissionPlan({
     missionTitle: "最终售后处理报告",
     missionType: "document_generation",
@@ -338,6 +448,34 @@ function runDeterministicContractReconciliationCheck() {
     !finalReportGateVerification.issues.some((issue) => issue.code === "DELIVERABLE_WITHOUT_ACCEPTANCE"),
     JSON.stringify(finalReportGateVerification.issues),
   );
+}
+
+function runStructuredOwnerReplyIntegrityCheck() {
+  const report = buildMissionFinalArtifactIntegrityReport({
+    missionPlan: {
+      tasks: [{
+        id: "return-link",
+        outputContract: {
+          type: "owner_reply",
+          artifactRequired: false,
+          requiredFields: ["url"],
+        },
+      }],
+      deliverables: [{
+        id: "workspace-link",
+        type: "owner_reply",
+        title: "投票页面链接",
+        channel: "workspace",
+        producerWorkPackageId: "return-link",
+      }],
+    },
+    workPackageArtifacts: [{
+      workPackageId: "return-link",
+      artifact: { result: { url: "/outputs/mission-dinner-poll/" } },
+    }],
+  });
+  assert("Structured link delivery does not require an invented TXT file", report.passed === true, JSON.stringify(report.failed));
+  assert("Structured link delivery records result-field evidence", report.checks.some((check) => check.code === "MISSION_DELIVERABLE_STRUCTURED_RESULT" && check.passed));
 }
 
 function cleanupMissionOutput(mission) {
@@ -403,6 +541,48 @@ function runPlannerWorkPackageBudgetNormalizationCheck() {
   assert(
     "An explicit founder cost ceiling remains a hard mission budget",
     explicitOwnerBudget.executionBudget.maxCostCny === 0.01,
+  );
+
+  const repairedPlan = reconcileMissionPlanDeterministicContracts(normalizeMissionPlan({
+    missionTitle: "QA budget reconciliation",
+    missionType: "app_build",
+    executionBudget: { maxTokens: 5000, maxCostCny: 0.5, maxDurationMs: 120000 },
+    tasks: [{
+      id: "build-app",
+      executionProtocol: "universal-agent.v1",
+      requiredCapabilities: ["frontend_development", "web_app"],
+      goal: "Build the runnable local app.",
+      expectedOutput: "A runnable local app.",
+      acceptanceCriteria: ["The app starts locally."],
+      outputContract: { type: "web_app", formats: ["html"], artifactRequired: true },
+      acceptanceContract: { criteria: ["The app starts locally."], reviewerCapabilities: ["acceptance_testing"] },
+      budget: { estimatedTokens: 5000, maxTokens: 5000, maxCostCny: 0.5, maxDurationMs: 120000 },
+    }],
+    deliverables: [{
+      id: "local-app",
+      type: "web_app",
+      outputFormat: "html",
+      producerWorkPackageId: "build-app",
+    }],
+  }, "Build a runnable local app and verify it.", {
+    founderCommand: "Build a runnable local app and verify it.",
+  }), {
+    founderCommand: "Build a runnable local app and verify it.",
+  });
+  const repairedEstimatedTokens = repairedPlan.tasks.reduce((sum, task) => sum + Number(task.budget?.estimatedTokens || 0), 0);
+  assert(
+    "Deterministic QA gates expand planner-owned aggregate budget instead of invalidating the repaired Mission",
+    repairedPlan.tasks.length === 2
+      && repairedPlan.executionBudget.maxTokens >= repairedEstimatedTokens
+      && repairedPlan.workPackageGraph.validation.status === "ready"
+      && repairedPlan.staffing.assignments.length === repairedPlan.tasks.length,
+    JSON.stringify({
+      tasks: repairedPlan.tasks.map((task) => task.id),
+      executionBudget: repairedPlan.executionBudget,
+      graphBudget: repairedPlan.workPackageGraph.budget,
+      staffing: repairedPlan.staffing,
+      contractReconciliations: repairedPlan.contractReconciliations,
+    }),
   );
 }
 
@@ -525,6 +705,171 @@ function runUnjustifiedNotificationCapabilityCheck() {
   assert(
     "Verifier rejects notification capability without a concrete notification deliverable",
     verification.issues.some((issue) => issue.code === "UNJUSTIFIED_NOTIFICATION_CAPABILITY" && issue.severity === "replan"),
+  );
+}
+
+function runLocalVotingPlanPrunesOptionalExternalCapabilityCheck() {
+  const founderCommand = "根据我上传的员工名单，做一个‘本月业绩之星’匿名投票小程序，同时提供老板查看实时票数和排名的后台；其他规则按常见企业投票场景合理决定，不用再问我，先完成一个本地可运行、可验收的版本。";
+  const plan = normalizeMissionPlan({
+    missionTitle: "本月业绩之星匿名投票",
+    missionType: "app_build",
+    understanding: founderCommand,
+    relationToPrevious: "new",
+    shouldCreateNewMission: true,
+    requiresUserInput: false,
+    requiredCapabilities: ["courier_notifications"],
+    requiredTools: ["courier_notifications"],
+    blockingConfig: ["COURIER_AUTH_TOKEN"],
+    tasks: [
+      {
+        id: "design-voting-flow",
+        stageKey: "design",
+        worker: "Design Agent",
+        roleId: "ux_designer",
+        departmentId: "design",
+        goal: "设计匿名投票页和老板实时排名后台。",
+        accessPolicy: { allowedToolIds: ["courier_notifications"], requiredPermissions: [] },
+        outputContract: { type: "design_spec", formats: ["json"], artifactRequired: true },
+        acceptanceContract: { criteria: ["包含投票与后台两条流程"], reviewerCapabilities: ["quality_review"] },
+      },
+      {
+        id: "build-local-voting-app",
+        stageKey: "code",
+        worker: "Code Agent",
+        roleId: "frontend_engineer",
+        departmentId: "engineering",
+        goal: "读取上传名单并实现本地可运行的匿名投票应用与实时排名后台。",
+        dependsOn: ["design-voting-flow"],
+        requiredCapabilities: ["courier_notifications"],
+        accessPolicy: { allowedToolIds: ["courier_notifications"], requiredPermissions: [] },
+        outputContract: { type: "web_app", formats: ["html", "css", "javascript"], artifactRequired: true },
+        acceptanceContract: { criteria: ["本地可启动", "匿名投票和排名数据一致"], reviewerCapabilities: ["acceptance_testing"] },
+      },
+      {
+        id: "qa-local-voting-app",
+        stageKey: "qa",
+        worker: "QA Agent",
+        roleId: "qa_engineer",
+        departmentId: "quality",
+        goal: "验收名单导入、匿名投票、重复投票限制、实时票数和排名。",
+        dependsOn: ["build-local-voting-app"],
+        accessPolicy: { allowedToolIds: [], requiredPermissions: [] },
+        outputContract: { type: "qa_report", formats: ["json"], artifactRequired: true },
+        acceptanceContract: { criteria: ["所有核心场景通过"], reviewerCapabilities: ["acceptance_testing"] },
+      },
+    ],
+    deliverables: [{
+      id: "local-voting-app",
+      type: "web_app",
+      channel: "local",
+      outputFormat: "html",
+      producerWorkPackageId: "build-local-voting-app",
+      ownerVisibleResult: "本地可运行的匿名投票页和老板实时排名后台；验收报告证明系统已通过核心场景测试",
+    }],
+    founderIntent: {
+      outcomeMode: "execute",
+      executionMode: "one_time",
+      userLanguage: "zh-CN",
+      requestedOutcome: founderCommand,
+      requestedArtifacts: ["web_app"],
+      requestedSideEffects: [],
+      dataScope: "external",
+      requestedDataSources: ["configured"],
+      requiresExternalAction: false,
+      requiresFreshExternalData: true,
+    },
+  }, founderCommand, {
+    founderCommand,
+    uploadedAttachments: [{ id: "attachment_candidates", name: "lamboo-本月业绩之星候选名单.xlsx", type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }],
+  });
+  const serializedExecutionContracts = JSON.stringify({
+    requiredCapabilities: plan.requiredCapabilities,
+    requiredTools: plan.requiredTools,
+    requiredPermissions: plan.requiredPermissions,
+    blockingConfig: plan.blockingConfig,
+    tasks: plan.tasks,
+    workPackageGraph: plan.workPackageGraph,
+    staffing: plan.staffing,
+  });
+  const verification = verifyMissionPlan(plan, {
+    founderCommand,
+    founderIntent: plan.founderIntent,
+    uploadedAttachments: [{ id: "attachment_candidates", name: "lamboo-本月业绩之星候选名单.xlsx", type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }],
+    profile: { email: { enabled: false }, deployment: { ready: false } },
+  }, testData());
+  assert(
+    "Local voting work removes unrequested Courier from every execution contract",
+    !serializedExecutionContracts.includes("courier_notifications") && !serializedExecutionContracts.includes("COURIER_AUTH_TOKEN"),
+    serializedExecutionContracts,
+  );
+  assert(
+    "Local voting work records deterministic minimum-tool repair",
+    plan.contractReconciliations.some((item) => item.code === "UNJUSTIFIED_OPTIONAL_EXTERNAL_CAPABILITY_REMOVED" && item.skillId === "courier_notifications"),
+    JSON.stringify(plan.contractReconciliations),
+  );
+  assert(
+    "Local voting work never reaches the owner as an optional external-capability blocker",
+    !verification.issues.some((issue) => ["UNJUSTIFIED_OPTIONAL_EXTERNAL_CAPABILITY", "UNJUSTIFIED_NOTIFICATION_CAPABILITY", "SKILL_CAPABILITY_NOT_READY"].includes(issue.code) && /courier|notification/i.test(`${issue.target || ""} ${issue.message || ""}`)),
+    JSON.stringify(verification.issues),
+  );
+  assert(
+    "Internal real-time voting state is not mistaken for a fresh public web ranking",
+    !verification.issues.some((issue) => issue.code === "FRESH_EXTERNAL_EVIDENCE_REQUIRED"),
+    JSON.stringify(verification.issues),
+  );
+  assert(
+    "Planned acceptance wording is not mistaken for an already-completed CEO claim",
+    !verification.issues.some((issue) => issue.code === "PRETENDS_EXECUTION_DONE"),
+    JSON.stringify(verification.issues),
+  );
+  assert("Local voting work remains executable after minimum-tool repair", missionPlanHasExecutableWork(plan));
+
+  const bloatedLocalMvp = JSON.parse(JSON.stringify(plan));
+  bloatedLocalMvp.tasks.push({
+    id: "write-voting-readme",
+    executionProtocol: "universal-agent.v1",
+    goal: "Write a separate README for the local voting app.",
+    dependsOn: ["build-local-voting-app"],
+    requiredCapabilities: ["document_generation"],
+    outputContract: { type: "readme", formats: ["markdown"], artifactRequired: true },
+    acceptanceContract: { reviewerCapabilities: ["acceptance_testing"] },
+    budget: { estimatedTokens: 1200, estimatedCostCny: 0.01 },
+  });
+  bloatedLocalMvp.deliverables.push(
+    {
+      id: "voting-design-spec",
+      type: "design_spec",
+      title: "投票应用 UI/UX 设计说明",
+      outputFormat: "json",
+      channel: "workspace",
+      producerWorkPackageId: "design-voting-flow",
+    },
+    {
+      id: "voting-readme",
+      type: "readme",
+      title: "本地运行 README",
+      outputFormat: "markdown",
+      channel: "workspace",
+      producerWorkPackageId: "write-voting-readme",
+    },
+  );
+  const compactLocalMvp = reconcileMissionPlanDeterministicContracts(bloatedLocalMvp, { founderCommand });
+  assert(
+    "A small local MVP internalizes unrequested design and README deliverables",
+    compactLocalMvp.deliverables.length === 1
+      && compactLocalMvp.deliverables[0].id === "local-voting-app"
+      && !compactLocalMvp.tasks.some((task) => task.id === "write-voting-readme")
+      && !compactLocalMvp.tasks.some((task) => task.id === "design-voting-flow")
+      && compactLocalMvp.tasks.length === 2
+      && compactLocalMvp.contractReconciliations.some((item) => (
+        item.code === "LOCAL_APP_PREPARATORY_WORK_PACKAGE_INTERNALIZED"
+        && item.workPackageId === "design-voting-flow"
+      )),
+    JSON.stringify({
+      tasks: compactLocalMvp.tasks.map((task) => task.id),
+      deliverables: compactLocalMvp.deliverables.map((item) => item.id),
+      reconciliations: compactLocalMvp.contractReconciliations,
+    }),
   );
 }
 
@@ -1457,6 +1802,54 @@ function runExecutorRefusesUnreadyMissionPlanCheck() {
     missingInfoError = error;
   }
   assert("Executor refuses missing-information MissionPlan before running workers", missingInfoError?.code === "MISSING_REQUIRED_INFORMATION");
+}
+
+function runInternalReplanNeverPersistsAsOwnerBlockerCheck() {
+  const data = testData();
+  const issue = {
+    code: "PLAN_CRITIQUE_REPLAN",
+    message: "The plan needs an internal worker or deliverable adjustment.",
+    severity: "replan",
+    target: "missionPlan",
+  };
+  const verification = {
+    status: "needs_replan",
+    issues: [issue],
+    blocking: [],
+    replan: [issue],
+    internalRepair: { status: "exhausted", attempts: 2, history: [] },
+  };
+  const missionPlan = {
+    missionTitle: "Internal repair only",
+    missionType: "customer_service_resolution",
+    understanding: "The owner supplied all required facts.",
+    ceoReply: "The supplied facts are complete.",
+    requiresUserInput: false,
+    missingInformation: [],
+    blockingConfig: [],
+    tasks: [{ stageKey: "cs", worker: "Craft Agent", goal: "Prepare the response." }],
+    deliverables: [{ type: "owner_reply", ownerVisibleResult: "Customer response draft." }],
+    verification,
+  };
+  assert("needs_replan is recognized as internal repair", missionPlanNeedsInternalRepair(verification));
+  let repairError = null;
+  try {
+    persistBlockedMissionPlan(data, "继续当前任务", {
+      missionPlan,
+      verification,
+      dispatch: { missionPlan },
+    });
+  } catch (error) {
+    repairError = error;
+  }
+  assert(
+    "Internal replan exhaustion is not persisted as an owner-visible blocked Mission",
+    repairError?.code === "MISSION_PLAN_REPAIR_EXHAUSTED" && data.missions.length === 0,
+  );
+  assert(
+    "Internal replan exhaustion is not converted into a blocked CEO result",
+    blockedCeoResultFromError(repairError) === null,
+  );
 }
 
 function runContextMemoryOperationalProfileCheck() {
@@ -2788,6 +3181,148 @@ async function runOwnerReplyFollowUpIgnoresLegacyDispatchStagesCheck() {
   );
 }
 
+async function runOwnerClarificationReplacesStaleMissionBlockersCheck() {
+  const data = testData();
+  const currentMission = {
+    id: "mission_clarification_state",
+    title: "售后异常处理",
+    domain: "customer_complaint",
+    status: "waiting_input",
+    founderInput: "处理订单投诉",
+    missionPlan: {
+      requiresUserInput: true,
+      missingInformation: ["旧问题：请补充订单详情", "旧问题：请补充物流原因"],
+      verification: { status: "blocked" },
+    },
+    codeArtifact: { id: "existing_artifact", title: "已完成的事实摘要" },
+    createdAt: "2026-08-04T01:00:00.000Z",
+    updatedAt: "2026-08-04T01:00:00.000Z",
+  };
+  data.missions = [currentMission];
+  const ceoReply = `为确保处理方案完整，请确认以下关键点：
+1. 客户要求退款并补偿 2000 元，我们是否需要按此诉求评估，还是你有其他赔付方案？
+2. 关于未收货退款和补偿审批，是否需要我同步跟进审批流程，还是等你通知再启动？
+3. 内部建议和客户回复草案是否需要考虑客户公开投诉的风险，并据此调整策略？`;
+  const parsed = extractOwnerClarificationItems(ceoReply);
+  assert("CEO clarification parser extracts every numbered decision", parsed.length === 3, JSON.stringify(parsed));
+  const plan = normalizeMissionPlan({
+    missionTitle: "售后处理关键确认",
+    missionType: "owner_reply",
+    shouldCreateNewMission: false,
+    ceoReply,
+    tasks: [],
+    deliverables: [{ type: "owner_reply", ownerVisibleResult: ceoReply }],
+  }, "补充信息：8 月 6 日送达，退款需财务审批", { currentMission });
+  plan.verification = { status: "ready", issues: [], blocking: [], replan: [] };
+  const result = await executePlannedCeoCommand(data, {
+    prompt: "补充信息：8 月 6 日送达，退款需财务审批",
+    currentMission,
+    currentIndex: 0,
+    planned: {
+      missionPlan: plan,
+      verification: plan.verification,
+      dispatch: { missionPlan: plan, provider: "test", reason: "Need owner decisions before continuing." },
+    },
+  });
+  assert("Clarification stays attached to the current mission", result.commandMode === "follow_up" && result.mission.id === currentMission.id);
+  assert("Clarification pauses the current mission", result.mission.status === "waiting_input");
+  assert("Latest clarification replaces stale blocker questions", result.mission.followUps[0].missionPlan.missingInformation.length === 3 && !result.mission.followUps[0].missionPlan.missingInformation.some((item) => /旧问题/.test(item)));
+  assert("Clarification never dispatches workers", result.executionStages.length === 0);
+  assert("Clarification preserves completed artifacts", result.mission.codeArtifact?.id === "existing_artifact");
+  assert("Workspace mission record is updated atomically", data.missions[0].followUps[0].missionPlan.missingInformation.length === 3);
+}
+
+async function runOwnerClarificationResumesGenericWorkPackagesCheck() {
+  const data = testData();
+  const currentMission = {
+    id: "mission_generic_clarification_resume",
+    title: "售后异常闭环",
+    domain: "customer_complaint",
+    status: "waiting_input",
+    founderInput: "处理订单售后异常并交付报告",
+    goal: "完成事实核验、处理建议和独立验收。",
+    missionPlan: {
+      requiresUserInput: true,
+      missingInformation: ["客户联系人"],
+      tasks: [],
+      verification: { status: "blocked" },
+    },
+    createdAt: "2026-08-04T01:00:00.000Z",
+    updatedAt: "2026-08-04T01:00:00.000Z",
+  };
+  data.missions = [currentMission];
+  const plan = normalizeMissionPlan({
+    missionTitle: "售后异常闭环",
+    missionType: "business_operation",
+    understanding: "把补充事实并入原任务，然后生成状态摘要并独立验收。",
+    shouldCreateNewMission: true,
+    relationToPrevious: "new_goal",
+    tasks: [
+      {
+        id: "update-record",
+        worker: "Data Operations Specialist",
+        roleId: "data_operations_specialist",
+        departmentId: "engineering",
+        executionProtocol: "universal-agent.v1",
+        goal: "更新当前 Mission 的订单记录并生成状态摘要。",
+        outputContract: { type: "document", formats: ["markdown"], artifactRequired: true },
+        acceptanceContract: { criteria: ["联系人仅用于内部存档。"], reviewerCapabilities: ["acceptance_testing"] },
+      },
+      {
+        id: "verify-record",
+        worker: "Release Verification Manager",
+        roleId: "release_verification_manager",
+        departmentId: "quality",
+        executionProtocol: "universal-agent.v1",
+        dependsOn: ["update-record"],
+        goal: "独立核验更新后的状态摘要。",
+        outputContract: { type: "qa_report", formats: ["markdown"], artifactRequired: true },
+        acceptanceContract: { criteria: ["状态摘要与补充事实一致。"], reviewerCapabilities: ["acceptance_testing"] },
+      },
+    ],
+    deliverables: [{
+      id: "updated-status",
+      type: "document",
+      outputFormat: "markdown",
+      channel: "workspace",
+      producerWorkPackageId: "update-record",
+      ownerVisibleResult: "订单补充联系人信息后的状态摘要。",
+    }],
+  }, "联系人是李经理，电话 13800000000。", { currentMission });
+  plan.verification = { status: "ready", issues: [], blocking: [], replan: [] };
+  const planned = {
+    missionPlan: plan,
+    verification: plan.verification,
+    dispatch: {
+      missionTitle: plan.missionTitle,
+      domain: plan.missionType,
+      intentSummary: plan.understanding,
+      missionPlan: plan,
+      contextResolution: {},
+      requiredTools: [],
+      reason: "Resume the current Mission after owner clarification.",
+      provider: "test",
+    },
+  };
+  const bound = bindPlannedCommandToOwnerInputContext(planned, currentMission, {
+    kind: "mission_clarification",
+    missionId: currentMission.id,
+    label: "补充信息",
+    target: "客户联系人",
+  });
+  assert("Clarification context forces the planner back onto the original Mission", bound.missionPlan.shouldCreateNewMission === false && bound.missionPlan.contextUsed.currentMissionId === currentMission.id);
+  assert("Stage-less universal work is recognized as executable", missionPlanHasExecutableWork(bound.missionPlan) === true);
+  const result = await executePlannedCeoCommand(data, {
+    prompt: "联系人是李经理，电话 13800000000。",
+    currentMission,
+    currentIndex: 0,
+    planned: bound,
+    autoRun: false,
+  });
+  assert("Clarification resumes the original Mission instead of creating a data-update Mission", result.commandMode === "follow_up" && result.mission.id === currentMission.id && data.missions.length === 1);
+  assert("Generic work packages are queued even without legacy stages", result.executionReady === true && result.executionStages.length === 0 && result.mission.status === "queued");
+}
+
 async function runManualStageEndpointRespectsMissionPlanTasksCheck() {
   const data = testData();
   const plan = {
@@ -2828,6 +3363,98 @@ async function runManualStageEndpointRespectsMissionPlanTasksCheck() {
   assert(
     "Only MissionPlan task stage is queued",
     data.agentRuns.filter((run) => run.missionId === result.mission.id).map((run) => run.stageKey).join(",") === "code",
+  );
+}
+
+function runExplicitMissionConversationBindingCheck() {
+  const currentMission = { id: "mission_conversation_1", title: "订单投诉处理", status: "waiting_input" };
+  const plan = {
+    missionTitle: "被模型误判的新任务",
+    missionType: "customer_service_resolution",
+    understanding: "补充当前订单信息。",
+    shouldCreateNewMission: true,
+    relationToPrevious: "new",
+    tasks: [],
+    deliverables: [],
+    verification: { status: "ready", issues: [], blocking: [], replan: [] },
+  };
+  const planned = {
+    missionPlan: plan,
+    verification: plan.verification,
+    dispatch: { missionTitle: plan.missionTitle, missionPlan: plan },
+  };
+  const continued = bindPlannedCommandToConversation(planned, currentMission, "continue_current", null);
+  assert(
+    "Explicit current conversation overrides planner new-Mission guess",
+    continued.missionPlan.shouldCreateNewMission === false
+      && continued.missionPlan.relationToPrevious === "follow_up"
+      && continued.missionPlan.contextUsed.currentMissionId === currentMission.id,
+  );
+  const newSession = bindPlannedCommandToConversation({
+    ...planned,
+    missionPlan: { ...plan, shouldCreateNewMission: false, relationToPrevious: "follow_up" },
+  }, null, "new_session", null);
+  assert(
+    "Explicit new conversation overrides planner follow-up guess",
+    newSession.missionPlan.shouldCreateNewMission === true
+      && newSession.missionPlan.relationToPrevious === "new"
+      && newSession.missionPlan.contextUsed.conversationMode === "new_session",
+  );
+}
+
+async function runBlockedPlanPersistsConversationCheck() {
+  const data = testData();
+  const issue = {
+    code: "MISSING_REQUIRED_INFORMATION",
+    severity: "blocking",
+    target: "order.logisticsStatus",
+    message: "请补充订单当前物流状态。",
+  };
+  const verification = { status: "blocked", issues: [issue], blocking: [issue], replan: [] };
+  const plan = {
+    missionTitle: "订单投诉处理",
+    missionType: "customer_service_resolution",
+    understanding: "核验订单投诉并生成处理建议。",
+    ceoReply: "请补充订单当前物流状态。",
+    shouldCreateNewMission: true,
+    relationToPrevious: "new",
+    requiresUserInput: true,
+    missingInformation: ["订单当前物流状态"],
+    blockingConfig: [],
+    tasks: [],
+    deliverables: [],
+    verification,
+  };
+  const result = await createMissionFromPlannedCommand("处理订单投诉", data, {
+    missionPlan: plan,
+    verification,
+    dispatch: {
+      missionTitle: plan.missionTitle,
+      domain: plan.missionType,
+      missionPlan: plan,
+      contextResolution: {},
+      requiredTools: [],
+      reason: "Wait for owner facts.",
+      provider: "test",
+    },
+  }, false);
+  assert(
+    "Blocked first turn is persisted as a resumable Mission conversation",
+    result.blocked === true
+      && result.mission?.id
+      && result.mission.status === "waiting_input"
+      && data.missions.some((mission) => mission.id === result.mission.id),
+  );
+  const followUp = persistBlockedMissionPlan(data, "物流仍在中转仓", {
+    missionPlan: { ...plan, shouldCreateNewMission: false, relationToPrevious: "follow_up" },
+    verification,
+    dispatch: { missionTitle: plan.missionTitle, missionPlan: plan, contextResolution: {} },
+  }, result.mission, 0);
+  assert(
+    "Blocked follow-up remains attached to the selected Mission",
+    followUp.mission.id === result.mission.id
+      && data.missions.length === 1
+      && followUp.mission.followUps?.[0]?.prompt === "物流仍在中转仓",
   );
 }
 
@@ -3210,9 +3837,11 @@ function runDirectReplyContractAndLocalizationMatrixCheck() {
 }
 
 async function main() {
+  runExplicitMissionConversationBindingCheck();
   runDynamicWorkPackageResultSchemaCheck();
   runDeterministicVerifierAuthorityCheck();
   runDeterministicContractReconciliationCheck();
+  runStructuredOwnerReplyIntegrityCheck();
   runDocumentPlanCheck();
   runDocumentDesignPlanCheck();
   runAppPlanCheck();
@@ -3225,6 +3854,7 @@ async function main() {
   runPermissionVerifierCheck();
   runPlannerWorkPackageBudgetNormalizationCheck();
   runUnjustifiedNotificationCapabilityCheck();
+  runLocalVotingPlanPrunesOptionalExternalCapabilityCheck();
   runFreshResearchEvidenceCheck();
   runVideoCraftHandoffBoundaryCheck();
   runOptionalImageCapabilityBoundaryCheck();
@@ -3239,6 +3869,7 @@ async function main() {
   runPreviousReferenceMustFollowUpCheck();
   runBlockedCeoResultEnvelopeCheck();
   runExecutorRefusesUnreadyMissionPlanCheck();
+  runInternalReplanNeverPersistsAsOwnerBlockerCheck();
   runContextMemoryOperationalProfileCheck();
   runContextMemoryKeepsCurrentMissionPlanCheck();
   runNewGoalMarkedAsFollowUpVerifierCheck();
@@ -3255,7 +3886,10 @@ async function main() {
   await runMissionPlanIgnoresLegacyDispatchFieldsCheck();
   await runNewGoalInExistingConversationCreatesNewMissionCheck();
   await runOwnerReplyFollowUpIgnoresLegacyDispatchStagesCheck();
+  await runOwnerClarificationReplacesStaleMissionBlockersCheck();
+  await runOwnerClarificationResumesGenericWorkPackagesCheck();
   await runManualStageEndpointRespectsMissionPlanTasksCheck();
+  await runBlockedPlanPersistsConversationCheck();
   runMissionPlanCsArtifactCheck();
   runMissionPlanDocumentUsesPlanContentCheck();
   await runMissionPlanMarkdownDeliverableMatchesCeoPromiseCheck();

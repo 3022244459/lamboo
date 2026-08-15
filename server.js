@@ -57,6 +57,7 @@ const {
   protectSecrets,
   redactSecrets,
   resolveSecrets,
+  resolveSecretsWithAudit,
 } = require("./packages/local-secret-store");
 const {
   estimateModelCostCny,
@@ -85,10 +86,28 @@ const {
   writeJsonAtomicSync,
 } = require("./packages/workflow-outbox");
 const {
+  acquireMissionWorkspaceLease,
+  checkpointMissionExecution,
+  completeMissionExecution,
+  createFileReceiptStore,
+  credentialFailure,
+  ensureMissionWorkspace,
+  failMissionExecution,
+  heartbeatMissionWorkspaceLease,
+  listRecoverableMissionWorkspaces,
+  markMissionExecutionRunning,
+  queueMissionExecution,
+  releaseMissionWorkspaceLease,
+} = require("./packages/durable-execution-kernel");
+const {
   buildIndustryCeoContext,
+  buildIndustryProductionLoopMissionPlan,
   buildIndustryProductBlueprint,
+  evaluateIndustryProductionLoop,
+  executeIndustryClosure,
   getIndustryPack,
   getIndustryPacks,
+  renderIndustryClosureMarkdown,
   resolveIndustryPackFromText,
 } = require("./packages/industry-packs");
 const {
@@ -107,6 +126,70 @@ const {
   writeCapabilityResolutionReport,
 } = require("./packages/skill-runtime");
 const {
+  buildMissionDeliverableManifest,
+  ensureMissionLifecycle,
+  recordMissionEvent,
+  transitionMissionLifecycle,
+} = require("./packages/mission-kernel");
+const {
+  PLUGIN_PROTOCOL_VERSION,
+  PLUGIN_LIFECYCLE_STATE,
+  resolvePluginPolicy,
+} = require("./packages/plugin-runtime");
+const {
+  ensurePluginRegistryStore,
+  registerPluginPublisher,
+  publisherTrustStore,
+  submitPluginPackage,
+  reviewPluginSubmission,
+  publishPluginSubmission,
+  catalogForTenant: buildPublishedPluginCatalog,
+  normalizePluginInstallation: normalizeRegistryPluginInstallation,
+  installPublishedPlugin,
+  planPluginUpdate,
+  activatePluginUpdate,
+  rollbackPluginInstallation,
+  publicRegistryState,
+} = require("./packages/plugin-registry");
+const {
+  readPluginPackage,
+  verifyPluginPackage,
+  writePluginPackage,
+  extractPluginPackage,
+} = require("./packages/plugin-sdk");
+const {
+  PLUGIN_ORCHESTRATOR_PROTOCOL_VERSION,
+  normalizePluginPricing,
+  rankCapabilityProviders,
+  buildFallbackDecision,
+  providerExecutionTelemetry,
+  buildProviderHealthSnapshot,
+  buildPluginRecommendations,
+  createPluginQuote,
+  activatePluginEntitlement,
+  recordPluginUsage,
+  summarizePluginCommerce,
+} = require("./packages/plugin-orchestrator");
+
+const INTERNAL_PROVIDER_BINDING = Symbol("lamboo.internal-provider-binding");
+const INTERNAL_PROVIDER_FALLBACK = Symbol("lamboo.internal-provider-fallback");
+const {
+  MCP_PROTOCOL_VERSION,
+  registerMcpPlugin,
+  callRegisteredMcpTool,
+} = require("./packages/mcp-plugin-runtime");
+const {
+  BUNDLED_PROVIDER_PACKAGES,
+  getBundledProviderPackage,
+  marketplaceOptionsForBundledProvider,
+  verifyBundledProviderPackage,
+} = require("./packages/provider-plugins");
+const {
+  buildProviderReconciliationPlan,
+  normalizeProviderOperationResult,
+} = require("./packages/provider-operation-runtime");
+const LAMBOO_PACKAGE_VERSION = require("./package.json").version;
+const {
   buildDeliveryAcceptanceReport,
   buildWorkPackageAcceptanceReport,
   decideRework,
@@ -118,6 +201,25 @@ const {
   organizationContextForModel,
   staffMissionPlan,
 } = require("./packages/organization-runtime");
+const {
+  applyCompiledMissionPlan,
+  compileMissionPlan,
+  createContextEnvelope,
+  resolveConversationBoundary,
+  routeModelRequest,
+} = require("./packages/mission-compiler");
+const {
+  renderRegisteredPrompt,
+} = require("./packages/prompt-registry");
+const {
+  buildExecutionTrace,
+  buildTrustAssessment,
+} = require("./packages/trust-kernel");
+const {
+  auditExternalOperationReceipts,
+  auditTenantIsolation,
+  buildProductionOperationsState,
+} = require("./packages/production-operations-kernel");
 const {
   UNIVERSAL_EXECUTION_PROTOCOL,
   buildWorkPackageGraph,
@@ -153,6 +255,71 @@ let mammothModule = null;
 let xlsxModule = null;
 let mailParserModule = null;
 let jsZipModule = null;
+
+const ceoCommandProgressStore = new Map();
+const CEO_COMMAND_PROGRESS_TTL_MS = 10 * 60 * 1000;
+
+function normalizeCeoCommandProgressId(value = "") {
+  const id = String(value || "").trim();
+  return /^[a-zA-Z0-9_-]{8,120}$/.test(id) ? id : "";
+}
+
+function pruneCeoCommandProgressStore(referenceTime = Date.now()) {
+  for (const [progressId, progress] of ceoCommandProgressStore.entries()) {
+    const updatedAt = Date.parse(progress.updatedAt || progress.startedAt || "") || 0;
+    if (!updatedAt || referenceTime - updatedAt > CEO_COMMAND_PROGRESS_TTL_MS) {
+      ceoCommandProgressStore.delete(progressId);
+    }
+  }
+}
+
+function reportCeoCommandProgress(progressId = "", event = {}) {
+  const id = normalizeCeoCommandProgressId(progressId);
+  if (!id) return null;
+  pruneCeoCommandProgressStore();
+  const timestamp = new Date().toISOString();
+  const previous = ceoCommandProgressStore.get(id) || {
+    id,
+    status: "running",
+    startedAt: timestamp,
+    updatedAt: timestamp,
+    current: null,
+    events: [],
+  };
+  const normalizedEvent = {
+    stage: String(event.stage || "planning").trim(),
+    label: String(event.label || "CEO 正在规划").trim(),
+    detail: String(event.detail || "").trim(),
+    status: String(event.status || "running").trim(),
+    at: timestamp,
+  };
+  const events = Array.isArray(previous.events) ? [...previous.events] : [];
+  const last = events[events.length - 1];
+  if (last?.stage === normalizedEvent.stage) events[events.length - 1] = normalizedEvent;
+  else events.push(normalizedEvent);
+  const next = {
+    ...previous,
+    status: ["completed", "blocked", "failed"].includes(normalizedEvent.status)
+      ? normalizedEvent.status
+      : "running",
+    updatedAt: timestamp,
+    current: normalizedEvent,
+    // Keep the complete owner-visible planning trace for a normal command.
+    // The UI used to collapse every plan into five synthetic phases, which
+    // made later verifier repairs and materialization steps disappear. 200 is
+    // only a defensive memory ceiling; it is not a presentation limit.
+    events: events.slice(-200),
+  };
+  ceoCommandProgressStore.set(id, next);
+  return next;
+}
+
+function getCeoCommandProgress(progressId = "") {
+  const id = normalizeCeoCommandProgressId(progressId);
+  if (!id) return null;
+  pruneCeoCommandProgressStore();
+  return ceoCommandProgressStore.get(id) || null;
+}
 
 function loadEnvFile(filePath) {
   if (!fs.existsSync(filePath)) return;
@@ -207,9 +374,11 @@ const HOST = process.env.HOST || "127.0.0.1";
 const DATA_DIR = portableConfiguredPath(process.env.LAMBOO_DATA_DIR, path.join(__dirname, "data"));
 const RUNTIME_STATE_DIR = portableConfiguredPath(process.env.LAMBOO_RUNTIME_STATE_DIR, DATA_DIR);
 const DATA_FILE = portableConfiguredPath(process.env.LAMBOO_RUNTIME_DATA_FILE, path.join(RUNTIME_STATE_DIR, "workflow-data.json"));
-const TMP_DIR = path.join(__dirname, "tmp");
+const TMP_DIR = portableConfiguredPath(process.env.LAMBOO_TMP_DIR, path.join(DATA_DIR, "tmp"));
 const SKILL_MANIFESTS_DIR = path.join(__dirname, "skills");
 const INSTALLED_SKILLS_DIR = path.join(DATA_DIR, "skill-runtime", "installed");
+const PLUGIN_REGISTRY_ARTIFACT_DIR = path.join(DATA_DIR, "plugin-registry", "artifacts");
+const INSTALLED_PLUGIN_RELEASE_DIR = path.join(DATA_DIR, "plugin-runtime", "installed");
 const PUBLIC_DIR = path.join(__dirname, "public");
 const AI_PROVIDER = String(process.env.AI_PROVIDER || "mock").toLowerCase();
 const DESIGN_PROVIDER = String(process.env.DESIGN_PROVIDER || "").toLowerCase();
@@ -345,10 +514,60 @@ function applyKnowledgeRetentionAcrossWorkspaces(data = {}, options = {}) {
   };
 }
 
+const runtimeDataSnapshotCache = {
+  data: null,
+  mtimeMs: -1,
+};
+let requestWorkspaceSnapshotCache = new WeakMap();
+let clientStateSnapshotCache = new WeakMap();
+
+function cacheRuntimeDataSnapshot(data = null) {
+  if (!data || typeof data !== "object") return;
+  let mtimeMs = -1;
+  try {
+    mtimeMs = fs.statSync(DATA_FILE).mtimeMs;
+  } catch {
+    // The next snapshot read will rebuild the cache if the file disappears.
+  }
+  const changed = runtimeDataSnapshotCache.data !== data || runtimeDataSnapshotCache.mtimeMs !== mtimeMs;
+  runtimeDataSnapshotCache.data = data;
+  runtimeDataSnapshotCache.mtimeMs = mtimeMs;
+  if (changed) {
+    requestWorkspaceSnapshotCache = new WeakMap();
+    clientStateSnapshotCache = new WeakMap();
+  }
+}
+
+function loadRuntimeDataSnapshot() {
+  ensureDataFile();
+  let mtimeMs = -1;
+  try {
+    mtimeMs = fs.statSync(DATA_FILE).mtimeMs;
+  } catch {
+    return loadData();
+  }
+  if (runtimeDataSnapshotCache.data && runtimeDataSnapshotCache.mtimeMs === mtimeMs) {
+    return runtimeDataSnapshotCache.data;
+  }
+  const data = loadData();
+  cacheRuntimeDataSnapshot(data);
+  return data;
+}
+
 function loadData() {
   ensureDataFile();
   const raw = fs.readFileSync(DATA_FILE, "utf8").replace(/^\uFEFF/, "");
-  const normalized = normalizeRuntimeData(resolveSecrets(JSON.parse(raw), { baseDir: DATA_DIR }));
+  const secretResolution = resolveSecretsWithAudit(JSON.parse(raw), { baseDir: DATA_DIR });
+  const normalized = normalizeRuntimeData(secretResolution.value);
+  normalized.runtimeCredentialHealth = {
+    version: secretResolution.audit.version,
+    status: secretResolution.audit.status,
+    provider: secretResolution.audit.provider,
+    configuredRefCount: secretResolution.audit.configuredRefs.length,
+    missingRefCount: secretResolution.audit.missingRefs.length,
+    unreadableRefCount: secretResolution.audit.unreadableRefs.length,
+    checkedAt: secretResolution.audit.checkedAt,
+  };
   const knowledgeRetention = applyKnowledgeRetentionAcrossWorkspaces(normalized);
   const legacyMigration = ensureLegacyRootOwnerAccountRecord(normalized);
   const isolationRepair = repairInheritedWorkspaceData(normalized);
@@ -367,6 +586,7 @@ function loadData() {
   } catch {
     // Callback cache is an optimization; regular API loading should not fail because of it.
   }
+  cacheRuntimeDataSnapshot(normalized);
   return normalized;
 }
 
@@ -569,6 +789,7 @@ const INTEGRATION_CONNECTION_ALLOWED_FIELDS = new Set([
   "refreshToken",
   "clientId",
   "clientSecret",
+  "oauthTokenExpiresAt",
   "searchKey",
   "serviceAccountJson",
 ]);
@@ -585,6 +806,42 @@ const INTEGRATION_CONNECTION_DEFINITIONS = {
     estimate: "约 1 分钟",
     permissions: ["读取你选择的 Gmail、Drive、日历与文档", "仅在任务明确要求时发送邮件或修改文件"],
     required: [["accessToken"], ["serviceAccountJson"], ["clientId", "clientSecret", "refreshToken"]],
+  },
+  gmail: {
+    administrator: "Google Workspace 管理员或邮箱账号本人",
+    estimate: "约 1 分钟",
+    permissions: ["读取当前账号的 Gmail 邮件", "仅在任务明确要求并通过动作审批后发送邮件"],
+    required: [["accessToken"], ["clientId", "clientSecret", "refreshToken"]],
+  },
+  google_drive: {
+    administrator: "Google Workspace 管理员或网盘账号本人",
+    estimate: "约 1 分钟",
+    permissions: ["读取当前账号明确授权的 Drive 文件与元数据", "不在未授权时宣称已读取文件"],
+    required: [["accessToken"], ["clientId", "clientSecret", "refreshToken"]],
+  },
+  google_calendar: {
+    administrator: "Google Workspace 管理员或日历账号本人",
+    estimate: "约 1 分钟",
+    permissions: ["读取当前账号明确授权的日历事件", "仅在任务明确要求并通过动作审批后创建日程"],
+    required: [["accessToken"], ["clientId", "clientSecret", "refreshToken"]],
+  },
+  github: {
+    administrator: "GitHub 组织管理员或账号本人",
+    estimate: "约 1 分钟",
+    permissions: ["读取已授权仓库、Issue 与 Pull Request", "写入 Issue 等动作仍需任务级审批"],
+    required: [["accessToken"]],
+  },
+  figma: {
+    administrator: "Figma 团队管理员或账号本人",
+    estimate: "约 1 分钟",
+    permissions: ["读取已授权的设计文件、元数据与评论", "将设计上下文交给代码与 QA Agent"],
+    required: [["accessToken"]],
+  },
+  canva: {
+    administrator: "Canva 团队管理员或账号本人",
+    estimate: "约 1 分钟",
+    permissions: ["读取已授权的设计元数据", "仅在任务明确要求并通过动作审批后创建设计"],
+    required: [["accessToken"]],
   },
   azure_document_intelligence: {
     administrator: "Azure 资源管理员",
@@ -648,7 +905,1923 @@ const INTEGRATION_CONNECTION_DEFINITIONS = {
   },
 };
 
-function integrationConnectionDefinition(skillId = "", capability = {}, env = process.env, origin = "") {
+const PLUGIN_MARKETPLACE_CATEGORY_LABELS = Object.freeze({
+  productivity: "效率与协作",
+  creativity: "创意与内容",
+  development: "开发与数据",
+  business: "销售与经营",
+  deployment: "部署与监控",
+  commerce: "电商与客户服务",
+  core: "lamboo 内置能力",
+});
+
+const PLUGIN_MARKETPLACE_ICON_FILES = Object.freeze({
+  monday_com: "monday_com.png",
+  granola: "granola.png",
+  product_design: "product_design.png",
+  heygen: "heygen.png",
+  descript: "descript.png",
+  remotion_video: "remotion_video.png",
+  image_generation: "image_generation.png",
+  superpowers: "superpowers.png",
+  base44: "base44.png",
+  lovable: "lovable.png",
+});
+
+function marketplacePluginIcon(id = "", name = "") {
+  const normalizedId = normalizeSkillId(id);
+  const fileName = PLUGIN_MARKETPLACE_ICON_FILES[normalizedId] || `${normalizedId}.svg`;
+  return {
+    src: `/assets/plugin-icons/${fileName}`,
+    alt: `${name || normalizedId || "Plugin"} 图标`,
+  };
+}
+
+function marketplacePlugin(id, name, provider, category, summary, options = {}) {
+  const installedByDefault = Boolean(options.installedByDefault);
+  const installPackage = options.installPackage && typeof options.installPackage === "object"
+    ? { ...options.installPackage }
+    : null;
+  // A catalog card is discoverable metadata. It becomes installable only when
+  // the server has a concrete, versioned package source that the installer can
+  // verify. Merely routing several brand names through one generic connector
+  // is not evidence that the named provider is supported.
+  const installable = !installedByDefault
+    && Boolean(installPackage?.sourceType && installPackage?.version && installPackage?.integrity);
+  return {
+    id: normalizeSkillId(id),
+    name,
+    provider,
+    icon: marketplacePluginIcon(id, name),
+    category,
+    categoryLabel: PLUGIN_MARKETPLACE_CATEGORY_LABELS[category] || category,
+    summary,
+    capabilities: Array.isArray(options.capabilities) && options.capabilities.length
+      ? options.capabilities
+      : [normalizeSkillId(id)],
+    runtimeSkillId: normalizeSkillId(options.runtimeSkillId || options.configSkillId || ""),
+    configSkillId: normalizeSkillId(options.configSkillId || options.runtimeSkillId || ""),
+    connectionMode: options.connectionMode || "managed_connector",
+    installedByDefault,
+    installable,
+    installPackage,
+    publisherVerified: Boolean(options.publisherVerified),
+    catalogState: installedByDefault ? "installed" : installable ? "installable" : "discoverable",
+    source: {
+      type: options.sourceType || "managed_connector",
+      docsUrl: options.docsUrl || "",
+    },
+    permissions: Array.isArray(options.permissions) && options.permissions.length
+      ? options.permissions
+      : ["network_read", "network_write", "secret_read"],
+    requiresApproval: options.requiresApproval !== false,
+    pricing: normalizePluginPricing(options.pricing || { model: "free" }),
+  };
+}
+
+// This is the owner-visible discovery directory. It intentionally includes
+// providers that Lamboo may support later. A directory entry is never an
+// installed package or an effective runtime capability by itself.
+const PLUGIN_MARKETPLACE_CATALOG = Object.freeze([
+  marketplacePlugin("google_calendar", "Google Calendar", "Google", "productivity", "读取日程并在任务明确要求时创建会议或提醒。", marketplaceOptionsForBundledProvider("google_calendar")),
+  marketplacePlugin("google_drive", "Google Drive", "Google", "productivity", "读取、整理和共享云端文件。", marketplaceOptionsForBundledProvider("google_drive")),
+  marketplacePlugin("gmail", "Gmail", "Google", "productivity", "读取邮件并在任务明确要求时发送邮件。", marketplaceOptionsForBundledProvider("gmail")),
+  marketplacePlugin("notion", "Notion", "Notion", "productivity", "读取和维护知识库、文档与项目页面。", { capabilities: ["notion_pages", "knowledge_workspace"] }),
+  marketplacePlugin("linear", "Linear", "Linear", "productivity", "创建、更新和跟踪产品研发事项。", { capabilities: ["linear_issues", "project_tracking"] }),
+  marketplacePlugin("clickup", "ClickUp", "ClickUp", "productivity", "把任务和对话同步到 ClickUp 工作空间。", { capabilities: ["clickup_tasks", "project_tracking"] }),
+  marketplacePlugin("asana", "Asana", "Asana", "productivity", "创建项目任务、负责人和截止时间。", { capabilities: ["asana_tasks", "project_tracking"] }),
+  marketplacePlugin("monday_com", "Monday.com", "Monday.com", "productivity", "管理看板、项目和跨团队协作。", { capabilities: ["monday_boards", "project_tracking"] }),
+  marketplacePlugin("slack", "Slack", "Slack", "productivity", "读取频道上下文并发送经过批准的消息。", { capabilities: ["slack_messages", "team_notifications"] }),
+  marketplacePlugin("teams", "Microsoft Teams", "Microsoft", "productivity", "协作消息、会议和团队通知。", { capabilities: ["teams_messages", "team_notifications"] }),
+  marketplacePlugin("outlook_email", "Outlook Email", "Microsoft", "productivity", "读取、整理并发送 Outlook 邮件。", { capabilities: ["outlook_mail", "email_delivery"] }),
+  marketplacePlugin("outlook_calendar", "Outlook Calendar", "Microsoft", "productivity", "管理 Outlook 日历、会议和提醒。", { capabilities: ["outlook_calendar", "meeting_scheduling"] }),
+  marketplacePlugin("sharepoint", "SharePoint", "Microsoft", "productivity", "访问企业站点、文档库和共享资料。", { capabilities: ["sharepoint_files", "enterprise_knowledge"] }),
+  marketplacePlugin("box", "Box", "Box", "productivity", "访问、保存和共享企业文件。", { capabilities: ["box_files", "file_sharing"] }),
+  marketplacePlugin("dropbox", "Dropbox", "Dropbox", "productivity", "访问、保存和共享 Dropbox 文件。", { capabilities: ["dropbox_files", "file_sharing"] }),
+  marketplacePlugin("airtable", "Airtable", "Airtable", "productivity", "读取和更新表格化业务数据库。", { capabilities: ["airtable_records", "business_database"] }),
+  marketplacePlugin("atlassian_rovo", "Atlassian Rovo", "Atlassian", "productivity", "连接 Jira、Confluence 和企业知识搜索。", { capabilities: ["jira_issues", "confluence_pages", "enterprise_search"] }),
+  marketplacePlugin("granola", "Granola", "Granola", "productivity", "整理会议记录、结论和待办事项。", { capabilities: ["meeting_notes", "action_items"] }),
+  marketplacePlugin("zotero", "Zotero", "Zotero", "productivity", "读取文献库并整理来源与引用。", { capabilities: ["research_library", "citations"] }),
+
+  marketplacePlugin("canva", "Canva", "Canva", "creativity", "读取设计并在明确审批后创建企业设计素材。", marketplaceOptionsForBundledProvider("canva")),
+  marketplacePlugin("figma", "Figma", "Figma", "creativity", "连接设计文件、评论和设计到代码流程。", marketplaceOptionsForBundledProvider("figma")),
+  marketplacePlugin("product_design", "Product Design", "lamboo", "creativity", "探索产品体验、原型和视觉方向。", { capabilities: ["product_design", "prototype_design"], runtimeSkillId: "structured_work_product", configSkillId: "structured_work_product", installedByDefault: true, installable: false, requiresApproval: false, connectionMode: "built_in", permissions: [] }),
+  marketplacePlugin("canva_presentations", "Presentation Studio", "Canva / Google Slides", "creativity", "生成、编辑和审阅演示文稿。", { capabilities: ["presentations", "slide_decks"] }),
+  marketplacePlugin("heygen", "HeyGen", "HeyGen", "creativity", "创建数字人讲解和业务视频。", { capabilities: ["avatar_video", "presenter_video"] }),
+  marketplacePlugin("descript", "Descript", "Descript", "creativity", "通过文本编辑音视频和字幕。", { capabilities: ["video_editing", "transcription"] }),
+  marketplacePlugin("adobe", "Adobe", "Adobe", "creativity", "设计、组合和编辑文档与媒体。", { capabilities: ["creative_assets", "document_editing"] }),
+  marketplacePlugin("remotion_video", "Remotion", "Remotion", "creativity", "生成产品宣传视频和交付说明 MP4。", { capabilities: ["video_generation", "mp4_render"], runtimeSkillId: "remotion_video", configSkillId: "remotion_video", installedByDefault: true, installable: false, requiresApproval: false, connectionMode: "built_in", permissions: ["filesystem_write", "native_binary"] }),
+  marketplacePlugin("image_generation", "Image Generation", "lamboo", "creativity", "生成图片、插图和视觉素材。", { capabilities: ["image_generation", "visual_assets"], runtimeSkillId: "image_generation", configSkillId: "image_generation", installedByDefault: true, installable: false, requiresApproval: false, connectionMode: "built_in", permissions: ["network_write"] }),
+
+  marketplacePlugin("github", "GitHub", "GitHub", "development", "访问代码仓库、Issue 和 Pull Request；写操作需要审批。", marketplaceOptionsForBundledProvider("github")),
+  marketplacePlugin("replit", "Replit", "Replit", "development", "创建和运行云端开发项目。", { capabilities: ["replit_projects", "cloud_development"] }),
+  marketplacePlugin("supabase", "Supabase", "Supabase", "development", "连接数据库、鉴权、存储和边缘函数。", { capabilities: ["supabase_database", "auth", "storage"] }),
+  marketplacePlugin("neon_postgres", "Neon Postgres", "Neon", "development", "连接 Serverless Postgres 数据库。", { capabilities: ["postgres_database", "sql_queries"] }),
+  marketplacePlugin("posthog", "PostHog", "PostHog", "development", "读取产品分析、事件和实验数据。", { capabilities: ["product_analytics", "experiments"] }),
+  marketplacePlugin("openai_developers", "OpenAI Developers", "OpenAI", "development", "读取官方开发文档并辅助构建 OpenAI 应用。", { capabilities: ["openai_docs", "api_development"] }),
+  marketplacePlugin("codex_security", "Codex Security", "OpenAI", "development", "检查代码安全问题和高风险变更。", { capabilities: ["code_security", "security_review"] }),
+  marketplacePlugin("superpowers", "Superpowers", "Community", "development", "扩展工程协作与开发工作流。", { capabilities: ["developer_workflows", "engineering_assistance"] }),
+
+  marketplacePlugin("hubspot", "HubSpot", "HubSpot", "business", "管理客户、线索、交易和营销记录。", { capabilities: ["crm_contacts", "sales_pipeline"] }),
+  marketplacePlugin("apollo", "Apollo.io", "Apollo.io", "business", "查找和维护销售线索与客户资料。", { capabilities: ["sales_leads", "prospect_data"] }),
+  marketplacePlugin("stripe", "Stripe", "Stripe", "business", "读取支付、订阅和客户账单状态。", { capabilities: ["payments", "subscriptions"], permissions: ["network_read", "secret_read", "payment_read"] }),
+  marketplacePlugin("semrush", "Semrush", "Semrush", "business", "查询 SEO、关键词和竞争情报。", { capabilities: ["seo_research", "keyword_analysis"] }),
+  marketplacePlugin("shopify", "Shopify", "Shopify", "commerce", "连接订单、商品、库存和商家客服。", { capabilities: ["shopify_orders", "inventory", "customer_service"] }),
+  marketplacePlugin("wix", "Wix", "Wix", "business", "管理网站内容、表单和业务数据。", { capabilities: ["wix_sites", "website_content"] }),
+  marketplacePlugin("base44", "Base44", "Base44", "development", "创建和维护 AI 应用项目。", { capabilities: ["app_building", "cloud_projects"] }),
+  marketplacePlugin("lovable", "Lovable", "Lovable", "development", "创建和迭代 Web 应用。", { capabilities: ["web_app_building", "cloud_projects"] }),
+
+  marketplacePlugin("vercel_runtime", "Vercel", "Vercel", "deployment", "把网页和小应用发布为可分享的公网地址。", { capabilities: ["public_web_deployment", "preview_deployment"], runtimeSkillId: "vercel_runtime", configSkillId: "vercel_runtime", installedByDefault: true, installable: false }),
+  marketplacePlugin("netlify_runtime", "Netlify", "Netlify", "deployment", "发布静态网站和 Web 应用。", { capabilities: ["static_site_deployment", "public_url"], runtimeSkillId: "netlify_runtime", configSkillId: "netlify_runtime", installedByDefault: true, installable: false }),
+  marketplacePlugin("cloudflare_runtime", "Cloudflare", "Cloudflare", "deployment", "使用 Workers、Pages 和定时任务运行应用。", { capabilities: ["edge_deployment", "scheduled_jobs"], runtimeSkillId: "cloudflare_runtime", configSkillId: "cloudflare_runtime", installedByDefault: true, installable: false }),
+  marketplacePlugin("sentry_observability", "Sentry", "Sentry", "deployment", "监控生产错误并回流 QA 任务。", { capabilities: ["error_monitoring", "issue_triage"], runtimeSkillId: "sentry_observability", configSkillId: "sentry_observability", installedByDefault: true, installable: false }),
+]);
+
+function normalizeMarketplacePluginInstallation(value = {}) {
+  return {
+    pluginId: normalizeSkillId(value.pluginId || value.id || ""),
+    status: ["installed", "disabled"].includes(String(value.status || "").toLowerCase())
+      ? String(value.status).toLowerCase()
+      : "installed",
+    installedAt: value.installedAt || now(),
+    installedBy: String(value.installedBy || "owner").slice(0, 120),
+    version: String(value.version || "").trim(),
+    integrity: String(value.integrity || "").trim(),
+    installRecordId: String(value.installRecordId || "").trim(),
+  };
+}
+
+function marketplacePluginInstallations(data = {}) {
+  data.marketplacePluginInstallations = Array.isArray(data.marketplacePluginInstallations)
+    ? data.marketplacePluginInstallations.map(normalizeMarketplacePluginInstallation).filter((item) => item.pluginId)
+    : [];
+  return data.marketplacePluginInstallations;
+}
+
+function pluginPolicies(data = {}) {
+  const source = data.pluginPolicies && typeof data.pluginPolicies === "object"
+    ? data.pluginPolicies
+    : {};
+  data.pluginPolicies = {
+    version: "plugin-policy-store.v1",
+    system: source.system && typeof source.system === "object"
+      ? source.system
+      : {
+          default: {
+            effect: "allow",
+            installation: "allow",
+            approvalMode: "delegate",
+            autoInstallLowRisk: true,
+          },
+        },
+    organization: source.organization && typeof source.organization === "object" ? source.organization : {},
+    workspace: source.workspace && typeof source.workspace === "object" ? source.workspace : {},
+    roles: source.roles && typeof source.roles === "object" ? source.roles : {},
+    users: source.users && typeof source.users === "object" ? source.users : {},
+    updatedAt: source.updatedAt || "",
+  };
+  return data.pluginPolicies;
+}
+
+function currentPluginPolicyIdentity(data = {}, options = {}) {
+  const account = data.accountControl?.account || {};
+  const userId = String(options.userId || account.accountId || account.email || "local_owner").trim();
+  const roles = normalizeList(options.roles || account.roles || data.organizationRuntime?.currentMember?.roles || ["owner"])
+    .map(normalizeSkillId)
+    .filter(Boolean);
+  return { userId, roles: roles.length ? roles : ["owner"] };
+}
+
+function currentPluginTenantContext(data = {}, options = {}) {
+  const account = data.accountControl?.account || {};
+  const identity = currentPluginPolicyIdentity(data, options);
+  const workspaceId = normalizeSkillId(
+    options.workspaceId
+      || account.workspaceId
+      || workspaceAccountId(data)
+      || account.accountId
+      || "local_workspace",
+  );
+  const organizationId = normalizeSkillId(
+    options.organizationId
+      || account.organizationId
+      || data.organizationRuntime?.organizationId
+      || workspaceId,
+  );
+  return {
+    accountId: normalizeSkillId(options.accountId || account.accountId || workspaceAccountId(data) || "local_account"),
+    organizationId,
+    workspaceId,
+    userId: normalizeSkillId(identity.userId || "local_owner"),
+    roles: identity.roles,
+  };
+}
+
+function pluginRegistryRuntimeContext(options = {}) {
+  return {
+    lambooVersion: LAMBOO_PACKAGE_VERSION,
+    platform: options.platform || process.platform,
+    arch: options.arch || process.arch,
+  };
+}
+
+function pluginReleaseInstallations(data = {}) {
+  data.pluginReleaseInstallations = Array.isArray(data.pluginReleaseInstallations)
+    ? data.pluginReleaseInstallations.map(normalizeRegistryPluginInstallation).filter((item) => item.pluginId)
+    : [];
+  return data.pluginReleaseInstallations;
+}
+
+function pluginRegistryStateForClient(data = {}) {
+  const store = ensurePluginRegistryStore(data);
+  return publicRegistryState(
+    store,
+    currentPluginTenantContext(data),
+    pluginRegistryRuntimeContext(),
+    pluginReleaseInstallations(data),
+  );
+}
+
+function findPublishedPluginCatalogEntry(data = {}, pluginId = "") {
+  const normalizedId = normalizeSkillId(pluginId);
+  return buildPublishedPluginCatalog(
+    ensurePluginRegistryStore(data),
+    currentPluginTenantContext(data),
+    pluginRegistryRuntimeContext(),
+  ).find((entry) => normalizeSkillId(entry.pluginId) === normalizedId) || null;
+}
+
+function pluginRuntimeSmokeEvidence(manifest = {}, input = {}) {
+  const mcpDeclared = Boolean(manifest.components?.mcpServers?.length);
+  const runtimeRegistered = input.runtimeRegistered === true
+    || (mcpDeclared && input.mcpRegistrationStatus === "ready")
+    || (manifest.runtime?.type === "native" && input.nativeAdapterRegistered === true);
+  return {
+    status: input.status === "passed" ? "passed" : "blocked",
+    mode: String(input.mode || "runtime_registration"),
+    runtimeRegistered,
+    connectionVerified: input.connectionVerified === true,
+    mcpDeclared,
+    adapterType: manifest.runtime?.type || "native",
+    evidenceId: String(input.evidenceId || ""),
+    checkedAt: now(),
+  };
+}
+
+function effectiveWorkspacePluginPolicy(data = {}, pluginId = "", options = {}) {
+  const policies = pluginPolicies(data);
+  const identity = currentPluginPolicyIdentity(data, options);
+  return resolvePluginPolicy({
+    pluginId,
+    action: options.action || "",
+    roles: identity.roles,
+    missionPolicy: options.missionPolicy || {},
+    policies: {
+      system: policies.system,
+      organization: policies.organization,
+      workspace: policies.workspace,
+      roles: policies.roles,
+      user: policies.users?.[identity.userId] || policies.users?.[normalizeSkillId(identity.userId)] || {},
+    },
+  });
+}
+
+function assertWorkspacePluginPolicy(data = {}, pluginId = "", options = {}) {
+  const decision = effectiveWorkspacePluginPolicy(data, pluginId, options);
+  const allowed = options.installation ? decision.installAllowed : options.action ? decision.actionAllowed : decision.enabled;
+  if (!allowed) {
+    const error = new Error(options.installation
+      ? "This plugin cannot be installed under the current workspace policy."
+      : options.action
+        ? "This plugin action is disabled by the current workspace policy."
+        : "This plugin is disabled by the current workspace policy.");
+    error.statusCode = 403;
+    error.code = decision.reason;
+    error.details = decision;
+    throw error;
+  }
+  return decision;
+}
+
+function updateWorkspacePluginPolicy(data = {}, pluginId = "", input = {}) {
+  const normalizedId = normalizeSkillId(pluginId);
+  if (!PLUGIN_MARKETPLACE_CATALOG.some((plugin) => plugin.id === normalizedId)) {
+    const error = new Error("Plugin was not found in the marketplace catalog.");
+    error.statusCode = 404;
+    error.code = "MARKETPLACE_PLUGIN_NOT_FOUND";
+    throw error;
+  }
+  const policies = pluginPolicies(data);
+  policies.workspace.plugins = policies.workspace.plugins && typeof policies.workspace.plugins === "object"
+    ? policies.workspace.plugins
+    : {};
+  const effect = ["allow", "deny", "inherit"].includes(String(input.effect || "").toLowerCase())
+    ? String(input.effect).toLowerCase()
+    : "inherit";
+  const installation = ["allow", "deny", "inherit"].includes(String(input.installation || "").toLowerCase())
+    ? String(input.installation).toLowerCase()
+    : "inherit";
+  const approvalMode = ["request", "delegate", "inherit"].includes(String(input.approvalMode || "").toLowerCase())
+    ? String(input.approvalMode).toLowerCase()
+    : "inherit";
+  policies.workspace.plugins[normalizedId] = {
+    effect,
+    installation,
+    approvalMode,
+    autoInstallLowRisk: typeof input.autoInstallLowRisk === "boolean" ? input.autoInstallLowRisk : null,
+    allowedActions: normalizeList(input.allowedActions).map((item) => String(item || "").toLowerCase()),
+    deniedActions: normalizeList(input.deniedActions).map((item) => String(item || "").toLowerCase()),
+    reason: String(input.reason || "Workspace owner policy").slice(0, 300),
+    updatedAt: now(),
+    updatedBy: String(input.updatedBy || "owner").slice(0, 120),
+  };
+  policies.updatedAt = now();
+  return effectiveWorkspacePluginPolicy(data, normalizedId);
+}
+
+function pluginMcpRegistrations(data = {}) {
+  data.pluginMcpRegistrations = Array.isArray(data.pluginMcpRegistrations)
+    ? data.pluginMcpRegistrations.filter((item) => item && item.pluginId && item.serverId).slice(0, 200)
+    : [];
+  return data.pluginMcpRegistrations;
+}
+
+function publicPluginMcpRegistration(registration = {}) {
+  const expired = registration.expiresAt && Date.parse(registration.expiresAt) <= Date.now();
+  return {
+    pluginId: registration.pluginId || "",
+    pluginVersion: registration.pluginVersion || "",
+    serverId: registration.serverId || "",
+    protocolVersion: registration.protocolVersion || MCP_PROTOCOL_VERSION,
+    transport: "streamable_http",
+    status: registration.status === "ready" && expired ? "stale" : registration.status || "blocked",
+    code: registration.code || "",
+    message: registration.message || "",
+    registeredAt: registration.registeredAt || "",
+    expiresAt: registration.expiresAt || "",
+    cacheScope: registration.cacheScope || "private",
+    endpointConfigured: Boolean(registration.endpoint),
+    authConfigured: !registration.auth || registration.auth.type === "none" || Boolean(registration.auth.secretRef),
+    tools: (registration.tools || []).map((tool) => ({
+      id: tool.id,
+      name: tool.name,
+      title: tool.title || tool.name,
+      description: tool.description || "",
+      inputSchema: tool.inputSchema || { type: "object" },
+      outputSchema: tool.outputSchema || null,
+      annotations: tool.annotations || {},
+      permissions: tool.permissions || [],
+      approvalRequired: (tool.permissions || []).some((permission) => (
+        ["high", "critical"].includes(String(permission.risk || "").toLowerCase())
+        || ["network_write", "filesystem_write", "filesystem_delete", "payment_write", "account_automation", "browser_automation", "shell_exec", "native_binary", "secret_read"].includes(permission.id)
+      )),
+      pluginId: registration.pluginId || tool.pluginId || "",
+      serverId: registration.serverId || tool.serverId || "",
+    })),
+    excludedTools: (registration.excludedTools || []).map((item) => ({
+      name: item.name || "",
+      errors: item.errors || [],
+      policyFiltered: Boolean(item.policyFiltered),
+    })),
+  };
+}
+
+function pluginManifestForMcpRegistration(data = {}, pluginId = "") {
+  const normalizedId = normalizeSkillId(pluginId);
+  const bundled = getBundledProviderPackage(normalizedId);
+  if (bundled) {
+    const verification = verifyBundledProviderPackage(normalizedId);
+    if (!verification.valid) return null;
+    return {
+      manifest: bundled.manifest,
+      verification: { packageVerified: true, source: "release_locked_desktop_bundle" },
+    };
+  }
+  const record = (data.pluginPackageManifests || []).find((item) => (
+    normalizeSkillId(item.pluginId || item.manifest?.id) === normalizedId
+    && item.packageVerification?.status === "passed"
+    && item.smokeTest?.status === "passed"
+    && item.securityReview?.status === "passed"
+  ));
+  if (record?.manifest) {
+    return {
+      manifest: record.manifest,
+      verification: { packageVerified: true, source: record.source || "isolated_install" },
+    };
+  }
+  const installation = pluginReleaseInstallations(data).find((item) => (
+    normalizeSkillId(item.pluginId) === normalizedId
+    && item.currentRelease?.manifest
+    && item.currentRelease?.integrity
+  ));
+  if (!installation?.currentRelease?.manifest) return null;
+  return {
+    manifest: installation.currentRelease.manifest,
+    verification: {
+      packageVerified: true,
+      source: "published_plugin_registry",
+      integrity: installation.currentRelease.integrity,
+      releaseId: installation.currentRelease.id,
+    },
+  };
+}
+
+function mcpSecretResolver(data = {}) {
+  return async (secretRef = "") => {
+    const ref = String(secretRef || "").trim();
+    if (!ref) return "";
+    const integrations = data.profile?.integrations || {};
+    if (ref.startsWith("integration:")) {
+      const [, pluginId, field = "accessToken"] = ref.split(":");
+      const value = integrations[normalizeSkillId(pluginId)]?.[field];
+      return typeof value === "string" ? value : "";
+    }
+    const configured = data.pluginMcpSecrets?.[ref];
+    return typeof configured === "string" ? configured : "";
+  };
+}
+
+async function registerInstalledPluginMcpServers(data = {}, pluginId = "", options = {}) {
+  const normalizedId = normalizeSkillId(pluginId);
+  assertWorkspacePluginPolicy(data, normalizedId);
+  const plugin = PLUGIN_MARKETPLACE_CATALOG.find((item) => item.id === normalizedId);
+  const publishedInstallation = pluginReleaseInstallations(data).find((item) => (
+    normalizeSkillId(item.pluginId) === normalizedId
+    && ["installed_pending_runtime", "installed_unauthorized", "available", "degraded"].includes(item.status)
+  ));
+  if (plugin && !isMarketplacePluginInstalled(data, plugin) && !publishedInstallation && options.stagedRelease !== true) {
+    const error = new Error("Plugin must be installed before MCP servers can be registered.");
+    error.statusCode = 409;
+    error.code = "MCP_PLUGIN_INSTALL_REQUIRED";
+    throw error;
+  }
+  const packageRecord = options.manifestOverride
+    ? {
+        manifest: options.manifestOverride,
+        verification: {
+          packageVerified: options.packageVerified === true,
+          source: "staged_published_plugin_release",
+        },
+      }
+    : pluginManifestForMcpRegistration(data, normalizedId);
+  if (!packageRecord) {
+    const error = new Error("No verified installed plugin manifest is available for MCP registration.");
+    error.statusCode = 409;
+    error.code = "MCP_PLUGIN_VERIFIED_MANIFEST_REQUIRED";
+    throw error;
+  }
+  if (!packageRecord.manifest?.components?.mcpServers?.length) {
+    const error = new Error("This plugin package does not declare an MCP server.");
+    error.statusCode = 409;
+    error.code = "MCP_SERVER_NOT_DECLARED";
+    throw error;
+  }
+  const registrations = await registerMcpPlugin(packageRecord.manifest, packageRecord.verification, {
+    timeoutMs: Number(options.timeoutMs || 15000),
+    resolveSecret: mcpSecretResolver(data),
+  });
+  if (options.persistRegistration === false) return registrations;
+  persistPluginMcpRegistrationResults(data, normalizedId, registrations);
+  return registrations;
+}
+
+function persistPluginMcpRegistrationResults(data = {}, pluginId = "", registrations = []) {
+  const normalizedId = normalizeSkillId(pluginId);
+  const store = pluginMcpRegistrations(data);
+  for (const registration of registrations) {
+    const index = store.findIndex((item) => item.pluginId === registration.pluginId && item.serverId === registration.serverId);
+    if (index >= 0) store.splice(index, 1, registration);
+    else store.unshift(registration);
+  }
+  data.toolRuns = data.toolRuns || [];
+  data.toolRuns.unshift(normalizeToolRun({
+    tool: "plugin_runtime:mcp_register",
+    status: registrations.every((item) => item.status === "ready") ? "completed" : "blocked",
+    input: { pluginId: normalizedId },
+    output: {
+      pluginId: normalizedId,
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      registrations: registrations.map(publicPluginMcpRegistration),
+      registeredToolCount: registrations.flatMap((item) => item.tools || []).length,
+    },
+  }));
+  return registrations;
+}
+
+async function executeRegisteredPluginMcpTool(data = {}, toolId = "", args = {}, options = {}) {
+  let registration = pluginMcpRegistrations(data).find((item) => (
+    item.status === "ready" && (item.tools || []).some((tool) => tool.id === toolId || tool.name === toolId)
+  ));
+  if (!registration) {
+    const error = new Error("MCP tool is not registered.");
+    error.statusCode = 404;
+    error.code = "MCP_TOOL_NOT_REGISTERED";
+    throw error;
+  }
+  if (registration.expiresAt && Date.parse(registration.expiresAt) <= Date.now()) {
+    await registerInstalledPluginMcpServers(data, registration.pluginId, options);
+    registration = pluginMcpRegistrations(data).find((item) => (
+      item.status === "ready" && (item.tools || []).some((tool) => tool.id === toolId || tool.name === toolId)
+    ));
+    if (!registration) {
+      const error = new Error("MCP tool registration expired and refresh did not restore it.");
+      error.statusCode = 409;
+      error.code = "MCP_TOOL_REGISTRATION_REFRESH_FAILED";
+      throw error;
+    }
+  }
+  const tool = registration.tools.find((item) => item.id === toolId || item.name === toolId);
+  const action = tool.name;
+  const policy = assertWorkspacePluginPolicy(data, registration.pluginId, {
+    action,
+    missionPolicy: options.missionPolicy || {},
+  });
+  const missionAccess = missionSkillAccessPolicy(data, {
+    missionId: options.missionId || "",
+    workPackageId: options.workPackageId || "",
+    missionPlan: options.missionPlan || null,
+  }, registration.pluginId);
+  if (!missionAccess.passed) {
+    const error = new Error(missionAccess.message || "Mission tool access policy blocked MCP execution.");
+    error.statusCode = 403;
+    error.code = missionAccess.code || "MISSION_TOOL_ACCESS_BLOCKED";
+    error.details = missionAccess;
+    throw error;
+  }
+  const highRiskPermissions = (tool.permissions || []).filter((permission) => (
+    ["high", "critical"].includes(String(permission.risk || "").toLowerCase())
+    || ["network_write", "filesystem_write", "filesystem_delete", "payment_write", "account_automation", "browser_automation", "shell_exec", "native_binary", "secret_read"].includes(permission.id)
+  ));
+  const approval = options.approval && typeof options.approval === "object" ? options.approval : {};
+  const approvalGranted = options.approved === true || approval.status === "approved";
+  if ((tool.annotations?.destructiveHint === true || highRiskPermissions.length) && !approvalGranted) {
+    const error = new Error("This MCP tool is destructive and requires explicit approval.");
+    error.statusCode = 409;
+    error.code = "MCP_TOOL_APPROVAL_REQUIRED";
+    error.details = { permissions: highRiskPermissions, annotations: tool.annotations || {} };
+    throw error;
+  }
+  const result = await callRegisteredMcpTool(registration, tool.name, args || {}, {
+    timeoutMs: Number(options.timeoutMs || 30000),
+    resolveSecret: mcpSecretResolver(data),
+    authorize: async () => ({ allowed: policy.actionAllowed, code: policy.reason }),
+    inputResponses: options.inputResponses || {},
+    requestState: options.requestState || "",
+  });
+  data.toolRuns = data.toolRuns || [];
+  data.toolRuns.unshift(normalizeToolRun({
+    tool: `mcp:${registration.pluginId}:${registration.serverId}:${tool.name}`,
+    missionId: options.missionId || "",
+    status: result?.isError || result?.resultType === "input_required" ? "blocked" : "completed",
+    input: { toolId: tool.id, arguments: args || {} },
+    output: {
+      result,
+      protocolVersion: registration.protocolVersion,
+      pluginId: registration.pluginId,
+      missionAccess,
+      approval: approvalGranted
+        ? { approved: true, approvalId: approval.id || "", approvedBy: approval.approvedBy || options.approvedBy || "workspace_owner" }
+        : null,
+    },
+  }));
+  return { registration: publicPluginMcpRegistration(registration), tool, result };
+}
+
+function isMarketplacePluginInstalled(data = {}, plugin = {}) {
+  if (plugin.installedByDefault) return true;
+  return marketplacePluginInstallations(data).some((item) => (
+    item.pluginId === plugin.id && item.status === "installed"
+  )) || pluginReleaseInstallations(data).some((item) => (
+    normalizeSkillId(item.pluginId) === normalizeSkillId(plugin.id)
+    && normalizeSkillId(item.workspaceId) === currentPluginTenantContext(data).workspaceId
+    && ["installed_pending_runtime", "installed_unauthorized", "available", "running", "degraded"].includes(item.status)
+  ));
+}
+
+function buildMarketplacePluginCatalogForClient(data = {}) {
+  const registry = buildSkillCapabilityRegistry(data, { includeUnreadyInstalled: true });
+  const runtimeById = new Map(registry.map((item) => [normalizeSkillId(item.id), item]));
+  const catalogEntries = PLUGIN_MARKETPLACE_CATALOG.map((plugin) => {
+    const installed = isMarketplacePluginInstalled(data, plugin);
+    const policy = effectiveWorkspacePluginPolicy(data, plugin.id);
+    const runtime = runtimeById.get(plugin.runtimeSkillId) || null;
+    const builtIn = plugin.connectionMode === "built_in";
+    const directRuntime = plugin.runtimeSkillId === plugin.id;
+    const ready = installed && (builtIn || directRuntime) && runtime?.status === "ready";
+    const configuredRuntime = installed && directRuntime && runtime?.status === "ready";
+    const awaitingProviderPreflight = installed
+      && directRuntime
+      && (runtime?.missingConfig || []).some((item) => String(item || "").endsWith("_provider_preflight"));
+    const catalogOnly = !installed && !plugin.installable;
+    const mcpRegistrations = pluginMcpRegistrations(data).filter((item) => item.pluginId === plugin.id);
+    const status = !policy.enabled
+      ? "disabled_by_policy"
+      : catalogOnly
+      ? "discoverable"
+      : !installed
+        ? "installable"
+        : ready
+          ? "ready"
+          : awaitingProviderPreflight
+            ? "needs_verification"
+            : "needs_auth";
+    return {
+      ...plugin,
+      installed,
+      registered: installed,
+      status,
+      realStatus: catalogOnly
+        ? "not_available"
+        : !installed
+          ? "install_required"
+          : ready
+            ? "real_ready"
+            : awaitingProviderPreflight
+              ? "provider_preflight_required"
+              : "needs_oauth",
+      runtimeStatus: runtime?.status || "unavailable",
+      runtimeConfigured: Boolean(configuredRuntime),
+      effective: ready && policy.enabled,
+      verified: ready,
+      installAction: !policy.enabled || (!installed && !policy.installAllowed)
+        ? "policy_blocked"
+        : catalogOnly ? "learn_more" : !installed ? "install" : ready ? "manage" : "connect",
+      ownerStatusLabel: !policy.enabled
+        ? "已被工作区策略禁用"
+        : !installed && !policy.installAllowed
+          ? "工作区禁止安装"
+          : catalogOnly
+        ? "目录可见 · 尚未接入"
+        : !installed
+          ? "可安装"
+          : ready
+            ? "已验证 · 可用"
+            : awaitingProviderPreflight
+              ? "已授权 · 待验证"
+              : "已安装 · 待授权",
+      source: catalogOnly
+        ? { ...plugin.source, type: "ecosystem_directory" }
+        : plugin.source,
+      connection: catalogOnly
+        ? {
+            registered: false,
+            surface: "unavailable",
+            interactive: false,
+            required: [],
+            administrator: "",
+            estimate: "",
+            permissions: plugin.permissions || [],
+            ownerAction: "Lamboo 尚无已验证的安装包或 Runtime Adapter；当前只能浏览，不能执行任务",
+            docsUrl: plugin.source?.docsUrl || "",
+            setupUrl: "",
+          }
+        : runtime
+        ? compactSkillCapabilityForClient(runtime).connection
+        : {
+            registered: false,
+            surface: catalogOnly ? "unavailable" : plugin.connectionMode === "managed_connector" ? "guided_setup" : "server_admin",
+            interactive: !catalogOnly && plugin.connectionMode === "managed_connector",
+            required: [],
+            administrator: "企业应用管理员",
+            estimate: "约 2 分钟",
+            permissions: plugin.permissions || [],
+            ownerAction: catalogOnly
+              ? "Lamboo 尚无已验证的安装包或 Runtime Adapter；当前只能浏览，不能执行任务"
+              : "先安装到当前工作区，再连接服务商账号",
+            docsUrl: plugin.source?.docsUrl || "",
+            setupUrl: "",
+          },
+      policy: {
+        enabled: policy.enabled,
+        installAllowed: policy.installAllowed,
+        approvalMode: policy.approvalMode,
+        autoInstallLowRisk: policy.autoInstallLowRisk,
+        deniedActions: policy.deniedActions,
+        allowedActions: policy.allowedActions,
+        reason: policy.reason,
+        scopeOrder: policy.scopeOrder,
+      },
+      mcp: {
+        declared: mcpRegistrations.length > 0,
+        registeredServerCount: mcpRegistrations.filter((item) => item.status === "ready").length,
+        registeredToolCount: mcpRegistrations.flatMap((item) => item.status === "ready" ? item.tools || [] : []).length,
+        status: mcpRegistrations.some((item) => item.status === "ready")
+          ? "ready"
+          : mcpRegistrations.some((item) => item.status === "needs_config") ? "needs_config"
+            : mcpRegistrations.length ? "blocked" : "not_declared",
+      },
+    };
+  });
+
+  // A bundled or locally installed runtime capability must also be discoverable
+  // in the owner-facing catalog. This keeps the marketplace complete even when
+  // a new reusable skill was added after the static curated directory shipped.
+  const curatedIds = new Set(catalogEntries.map((entry) => normalizeSkillId(entry.id)));
+  const dynamicEntries = registry
+    .filter((capability) => !curatedIds.has(normalizeSkillId(capability.id)))
+    .map((capability) => {
+      const clientCapability = compactSkillCapabilityForClient(capability);
+      const ready = clientCapability.status === "ready";
+      const policy = effectiveWorkspacePluginPolicy(data, capability.id);
+      const mcpRegistrations = pluginMcpRegistrations(data).filter((item) => item.pluginId === capability.id);
+      return {
+        id: normalizeSkillId(capability.id),
+        name: capability.name || capability.id,
+        provider: capability.provider || "lamboo",
+        icon: marketplacePluginIcon(capability.id, capability.name || capability.id),
+        category: capability.category || "core",
+        categoryLabel: PLUGIN_MARKETPLACE_CATEGORY_LABELS[capability.category]
+          || PLUGIN_MARKETPLACE_CATEGORY_LABELS.core,
+        summary: clientCapability.ownerVisibleSummary || skillOwnerSummaryForClient(capability),
+        capabilities: capability.capabilities || [],
+        runtimeSkillId: normalizeSkillId(capability.id),
+        configSkillId: normalizeSkillId(capability.id),
+        connectionMode: capability.builtIn || capability.requiresConfig === false ? "built_in" : "direct_runtime",
+        installable: false,
+        installPackage: null,
+        catalogState: "installed",
+        installed: true,
+        registered: true,
+        status: !policy.enabled ? "disabled_by_policy" : ready ? "ready" : "needs_config",
+        realStatus: !policy.enabled ? "policy_blocked" : ready ? "real_ready" : "needs_config",
+        runtimeStatus: capability.status || "unavailable",
+        runtimeConfigured: ready,
+        effective: ready && policy.enabled,
+        verified: ready,
+        installAction: ready ? "manage" : "connect",
+        ownerStatusLabel: !policy.enabled ? "已被工作区策略禁用" : ready ? "已可用" : "已安装，待连接",
+        source: {
+          type: capability.installedSkill ? "installed_skill" : capability.builtIn ? "first_party" : "runtime_registry",
+          docsUrl: capability.officialSkill?.documentationUrl || "",
+        },
+      permissions: capability.permissions || [],
+      pricing: normalizePluginPricing(capability.pricing || capability.commercial || { model: "free" }),
+      requiresApproval: Boolean(!capability.builtIn && capability.requiresConfig !== false),
+        connection: clientCapability.connection,
+        policy: {
+          enabled: policy.enabled,
+          installAllowed: policy.installAllowed,
+          approvalMode: policy.approvalMode,
+          autoInstallLowRisk: policy.autoInstallLowRisk,
+          deniedActions: policy.deniedActions,
+          allowedActions: policy.allowedActions,
+          reason: policy.reason,
+          scopeOrder: policy.scopeOrder,
+        },
+        mcp: {
+          declared: mcpRegistrations.length > 0,
+          registeredServerCount: mcpRegistrations.filter((item) => item.status === "ready").length,
+          registeredToolCount: mcpRegistrations.flatMap((item) => item.status === "ready" ? item.tools || [] : []).length,
+          status: mcpRegistrations.some((item) => item.status === "ready") ? "ready" : "not_declared",
+        },
+      };
+    });
+  const existingIds = new Set([...catalogEntries, ...dynamicEntries].map((entry) => normalizeSkillId(entry.id)));
+  const publishedEntries = buildPublishedPluginCatalog(
+    ensurePluginRegistryStore(data),
+    currentPluginTenantContext(data),
+    pluginRegistryRuntimeContext(),
+  )
+    .filter((entry) => !existingIds.has(normalizeSkillId(entry.pluginId)))
+    .map((entry) => {
+      const releaseInstallation = pluginReleaseInstallations(data).find((item) => (
+        normalizeSkillId(item.pluginId) === normalizeSkillId(entry.pluginId)
+        && normalizeSkillId(item.workspaceId) === currentPluginTenantContext(data).workspaceId
+      ));
+      const latest = entry.latestRelease;
+      const installed = Boolean(releaseInstallation?.currentRelease);
+      const runtimeReady = ["available", "running"].includes(releaseInstallation?.status);
+      const manifest = latest?.manifest || entry.releases?.[0]?.manifest || {};
+      const status = installed
+        ? runtimeReady ? "ready" : releaseInstallation.status === "installed_unauthorized" ? "needs_auth" : "needs_verification"
+        : entry.installable ? "installable" : "blocked";
+      return {
+        id: normalizeSkillId(entry.pluginId),
+        name: entry.name || manifest.name || entry.pluginId,
+        provider: entry.publisherId,
+        publisherType: entry.publisherType,
+        visibility: entry.visibility,
+        privatePlugin: entry.visibility !== "public",
+        icon: marketplacePluginIcon(entry.pluginId, entry.name || entry.pluginId),
+        category: manifest.category || "business",
+        categoryLabel: PLUGIN_MARKETPLACE_CATEGORY_LABELS[manifest.category] || "企业私有插件",
+        summary: manifest.description || "由第三方发布者提供的可安装插件。",
+        capabilities: manifest.capabilities || [],
+        runtimeSkillId: normalizeSkillId(entry.pluginId),
+        configSkillId: normalizeSkillId(entry.pluginId),
+        connectionMode: manifest.runtime?.type === "mcp" ? "mcp" : "direct_runtime",
+        installable: Boolean(entry.installable && !installed),
+        installed,
+        registered: runtimeReady,
+        status,
+        realStatus: runtimeReady ? "real_ready" : installed ? "runtime_registration_required" : "install_required",
+        runtimeStatus: releaseInstallation?.status || "not_installed",
+        runtimeConfigured: runtimeReady,
+        effective: runtimeReady,
+        verified: runtimeReady,
+        installAction: installed ? runtimeReady ? "manage" : "complete_runtime" : entry.installable ? "install" : "blocked",
+        ownerStatusLabel: runtimeReady
+          ? "已验证 · 可用"
+          : installed ? "已安装 · 等待 Runtime 注册" : entry.installable ? "已审核 · 可安装" : "发布审核未完成",
+        permissions: manifest.permissions?.map((permission) => permission.id) || [],
+        pricing: normalizePluginPricing(manifest.pricing || manifest.commercial || { model: "free" }),
+        requiresApproval: true,
+        source: {
+          type: entry.visibility === "public" ? "community_registry" : "private_plugin_registry",
+          docsUrl: manifest.docsUrl || "",
+          version: latest?.version || "",
+          integrity: latest?.package?.integrity || "",
+        },
+        installPackage: latest ? {
+          sourceType: entry.visibility === "public" ? "community_registry" : "private_plugin_registry",
+          version: latest.version,
+          channel: latest.channel,
+          integrity: latest.package?.integrity || "",
+          signature: latest.package?.signature?.value || "",
+          signatureProvider: latest.package?.signature?.keyId || "",
+          artifactRef: latest.package?.artifactRef || "",
+        } : null,
+        latestVersion: latest?.version || "",
+        installedVersion: releaseInstallation?.currentRelease?.version || "",
+        rollbackAvailable: Boolean(releaseInstallation?.rollbackHistory?.length),
+        policy: {
+          ...effectiveWorkspacePluginPolicy(data, entry.pluginId),
+        },
+        mcp: {
+          declared: Boolean(manifest.components?.mcpServers?.length),
+          registeredServerCount: pluginMcpRegistrations(data).filter((item) => item.pluginId === entry.pluginId && item.status === "ready").length,
+          registeredToolCount: pluginMcpRegistrations(data).filter((item) => item.pluginId === entry.pluginId && item.status === "ready").flatMap((item) => item.tools || []).length,
+          status: runtimeReady ? "ready" : manifest.components?.mcpServers?.length ? "needs_config" : "not_declared",
+        },
+      };
+    });
+  const publishedById = new Map(buildPublishedPluginCatalog(
+    ensurePluginRegistryStore(data),
+    currentPluginTenantContext(data),
+    pluginRegistryRuntimeContext(),
+  ).map((entry) => [normalizeSkillId(entry.pluginId), entry]));
+  for (const catalogEntry of catalogEntries) {
+    const published = publishedById.get(normalizeSkillId(catalogEntry.id));
+    if (!published) continue;
+    const releaseInstallation = pluginReleaseInstallations(data).find((item) => (
+      normalizeSkillId(item.pluginId) === normalizeSkillId(catalogEntry.id)
+      && normalizeSkillId(item.workspaceId) === currentPluginTenantContext(data).workspaceId
+    ));
+    const latest = published.latestRelease;
+    catalogEntry.publisherType = published.publisherType;
+    catalogEntry.visibility = published.visibility;
+    catalogEntry.privatePlugin = published.visibility !== "public";
+    catalogEntry.latestVersion = latest?.version || "";
+    catalogEntry.installedVersion = releaseInstallation?.currentRelease?.version || catalogEntry.installPackage?.version || "";
+    catalogEntry.rollbackAvailable = Boolean(releaseInstallation?.rollbackHistory?.length);
+    if (!catalogEntry.installable && latest?.verification?.valid && latest?.securityReview?.status === "passed") {
+      catalogEntry.installable = !catalogEntry.installed;
+      catalogEntry.installPackage = {
+        sourceType: published.visibility === "public" ? "community_registry" : "private_plugin_registry",
+        version: latest.version,
+        channel: latest.channel,
+        integrity: latest.package?.integrity || "",
+        signature: latest.package?.signature?.value || "",
+        signatureProvider: latest.package?.signature?.keyId || "",
+        artifactRef: latest.package?.artifactRef || "",
+      };
+      catalogEntry.source = {
+        ...catalogEntry.source,
+        type: published.visibility === "public" ? "community_registry" : "private_plugin_registry",
+        version: latest.version,
+        integrity: latest.package?.integrity || "",
+      };
+      catalogEntry.status = catalogEntry.installed ? catalogEntry.status : "installable";
+      catalogEntry.realStatus = catalogEntry.installed ? catalogEntry.realStatus : "install_required";
+      catalogEntry.installAction = catalogEntry.installed ? catalogEntry.installAction : "install";
+      catalogEntry.ownerStatusLabel = catalogEntry.installed ? catalogEntry.ownerStatusLabel : "已审核 · 可安装";
+    }
+  }
+  return [...catalogEntries, ...dynamicEntries, ...publishedEntries];
+}
+
+function buildPluginPackageRegistry(data = {}) {
+  return buildMarketplacePluginCatalogForClient(data)
+    .filter((entry) => entry.installPackage || entry.installed)
+    .map((entry) => ({
+      pluginId: entry.id,
+      name: entry.name,
+      provider: entry.provider,
+      version: entry.installPackage?.version || entry.source?.version || "runtime",
+      sourceType: entry.installPackage?.sourceType || entry.source?.type || "runtime_registry",
+      integrity: entry.installPackage?.integrity || "runtime-verified",
+      publisherVerified: entry.installed ? true : Boolean(entry.publisherVerified),
+      installable: Boolean(entry.installable),
+      installed: Boolean(entry.installed),
+      status: entry.installable ? "available" : entry.installed ? "present" : "unavailable",
+    }));
+}
+
+function buildWorkspacePluginInstallations(data = {}) {
+  return buildMarketplacePluginCatalogForClient(data)
+    .filter((entry) => entry.installed)
+    .map((entry) => ({
+      workspaceId: data.accountControl?.account?.workspaceId || workspaceAccountId(data) || "local_workspace",
+      pluginId: entry.id,
+      name: entry.name,
+      version: entry.installPackage?.version || "runtime",
+      status: entry.status === "ready" ? "verified" : entry.status,
+      connected: entry.status === "ready",
+      verified: Boolean(entry.verified),
+      effective: Boolean(entry.effective),
+      runtimeSkillId: entry.runtimeSkillId,
+    }));
+}
+
+function buildEffectiveCapabilityRegistry(data = {}) {
+  const telemetry = Array.isArray(data.pluginProviderTelemetry) ? data.pluginProviderTelemetry : [];
+  const skillCapabilities = buildSkillCapabilityRegistry(data, { includeUnreadyInstalled: true })
+    .filter((capability) => (
+      capability.status === "ready"
+      && capability.enabled !== false
+      && (!capability.marketplacePluginId || capability.marketplaceInstalled)
+      && effectiveWorkspacePluginPolicy(data, capability.marketplacePluginId || capability.id).enabled
+    ))
+    .flatMap((capability) => {
+      const declared = capability.capabilities?.length ? capability.capabilities : [capability.id];
+      return declared.map((capabilityId) => ({
+        id: normalizeCapabilityLookupValue(capabilityId),
+        providerId: capability.id,
+        providerName: capability.name,
+        runtimeSkillId: capability.id,
+        capabilityId: normalizeCapabilityLookupValue(capabilityId),
+        status: "ready",
+        verified: true,
+        effective: true,
+        sourceLayer: "runtime_registry",
+        matchScore: 100,
+        riskLevel: capability.riskLevel || "",
+        permissions: capability.permissions || [],
+        pricing: normalizePluginPricing(capability.pricing || capability.commercial || { model: "free" }),
+        health: buildProviderHealthSnapshot(telemetry, capability.id, capabilityId),
+      }));
+    });
+  const mcpCapabilities = pluginMcpRegistrations(data)
+    .filter((registration) => registration.status === "ready")
+    .flatMap((registration) => (registration.tools || [])
+      .filter((tool) => effectiveWorkspacePluginPolicy(data, registration.pluginId, { action: tool.name }).actionAllowed)
+      .map((tool) => ({
+        id: normalizeCapabilityLookupValue(tool.id),
+        providerId: registration.pluginId,
+        providerName: registration.pluginId,
+        runtimeSkillId: registration.pluginId,
+        capabilityId: normalizeCapabilityLookupValue(tool.id),
+        status: "ready",
+        verified: true,
+        effective: true,
+        sourceLayer: "mcp_runtime",
+        matchScore: 100,
+        riskLevel: (tool.permissions || []).some((permission) => ["high", "critical"].includes(permission.risk))
+          ? "high"
+          : "external_tool",
+        permissions: tool.permissions || [],
+        inputSchema: tool.inputSchema || { type: "object" },
+        outputSchema: tool.outputSchema || null,
+        action: tool.name,
+        serverId: registration.serverId,
+        pricing: normalizePluginPricing({ model: "free" }),
+        health: buildProviderHealthSnapshot(telemetry, registration.pluginId, tool.id),
+      })));
+  return [...skillCapabilities, ...mcpCapabilities];
+}
+
+function pluginOrchestrationRequirementsFromData(data = {}) {
+  const activeMissionRequirements = (data.missions || [])
+    .filter((mission) => ["queued", "running", "waiting_capability", "blocked"].includes(mission.status))
+    .flatMap((mission) => missionPlanCapabilityRequirements(getMissionPlanForExecution(mission) || {}));
+  const recentGapRequirements = (data.toolRuns || [])
+    .filter((run) => ["skill_runtime:capability_acquisition_lifecycle", "plugin_orchestrator:resolve"].includes(run.tool))
+    .slice(0, 20)
+    .flatMap((run) => normalizeList(
+      run.input?.missingCapabilities
+      || run.input?.requirements
+      || run.output?.missingCapabilities
+      || run.output?.requested,
+    ));
+  return [...new Set([...activeMissionRequirements, ...recentGapRequirements].map(normalizeCapabilityLookupValue).filter(Boolean))];
+}
+
+function missionPlanRequirementProviderMap(plan = {}, data = {}) {
+  const registry = buildSkillCapabilityRegistry(data, { includeUnreadyInstalled: true });
+  const explicitSkillIds = skillIdsFromMissionPlan(plan);
+  const pinnedSkillIds = explicitSkillIdsFromMissionPlan(plan);
+  const requested = [
+    ...missionPlanCapabilityRequirements(plan),
+    ...explicitSkillIds,
+  ].map(normalizeCapabilityLookupValue).filter(Boolean);
+  const providerMap = new Map();
+  for (const requirement of requested) {
+    if (!pinnedSkillIds.map(normalizeCapabilityLookupValue).includes(requirement)) continue;
+    const direct = registry.find((candidate) => normalizeSkillId(candidate.id) === normalizeSkillId(requirement));
+    const mappedId = skillIdFromConfigKey(requirement);
+    const mapped = mappedId
+      ? registry.find((candidate) => normalizeSkillId(candidate.id) === normalizeSkillId(mappedId))
+      : null;
+    const provider = direct || mapped;
+    if (provider) providerMap.set(requirement, normalizeSkillId(provider.id));
+  }
+  for (const skillId of pinnedSkillIds) providerMap.set(normalizeCapabilityLookupValue(skillId), normalizeSkillId(skillId));
+  return providerMap;
+}
+
+function ensurePluginCommerceStore(data = {}) {
+  data.pluginQuotes = Array.isArray(data.pluginQuotes) ? data.pluginQuotes : [];
+  data.pluginEntitlements = Array.isArray(data.pluginEntitlements) ? data.pluginEntitlements : [];
+  data.pluginUsageLedger = Array.isArray(data.pluginUsageLedger) ? data.pluginUsageLedger : [];
+  data.pluginProviderTelemetry = Array.isArray(data.pluginProviderTelemetry) ? data.pluginProviderTelemetry : [];
+  return data;
+}
+
+function activePluginEntitlement(data = {}, pluginId = "") {
+  ensurePluginCommerceStore(data);
+  const tenant = currentPluginTenantContext(data);
+  return data.pluginEntitlements.find((entry) => (
+    normalizeSkillId(entry.pluginId) === normalizeSkillId(pluginId)
+    && normalizeSkillId(entry.workspaceId) === normalizeSkillId(tenant.workspaceId)
+    && entry.status === "active"
+  )) || null;
+}
+
+function assertPluginCommercialEntitlement(data = {}, plugin = {}) {
+  const pricing = normalizePluginPricing(plugin.pricing || plugin.commercial || {});
+  if (!pricing.requiresCheckout) return { pricing, entitlement: null };
+  const entitlement = activePluginEntitlement(data, plugin.id);
+  if (!entitlement) {
+    const error = new Error("This paid plugin requires an active workspace entitlement before installation or billable execution.");
+    error.statusCode = 402;
+    error.code = "PLUGIN_ACTIVE_ENTITLEMENT_REQUIRED";
+    error.details = { pluginId: normalizeSkillId(plugin.id), pricing };
+    throw error;
+  }
+  return { pricing, entitlement };
+}
+
+function verifiedPluginPaymentEvidence(data = {}, quote = {}, billingOrderId = "") {
+  const orderId = String(billingOrderId || "").trim();
+  const order = (data.billing?.orders || []).find((item) => String(item.id || "") === orderId) || null;
+  const linkedQuoteId = String(order?.pluginQuoteId || order?.metadata?.pluginQuoteId || "").trim();
+  const expectedWorkspaceId = normalizeSkillId(quote.workspaceId || "");
+  const orderWorkspaceId = normalizeSkillId(order?.workspaceId || order?.metadata?.workspaceId || "");
+  const providerReference = String(order?.providerOrderId || order?.paymentNotification?.transactionId || "").trim();
+  const valid = Boolean(
+    order
+    && order.status === "paid"
+    && linkedQuoteId === quote.id
+    && Number(order.amount) === Number(quote.subtotalMinor)
+    && String(order.currency || "").trim().toUpperCase() === String(quote.currency || "").trim().toUpperCase()
+    && (!expectedWorkspaceId || orderWorkspaceId === expectedWorkspaceId)
+    && providerReference
+  );
+  if (!valid) {
+    const error = new Error("Paid plugin entitlement requires a server-verified billing order linked to this exact quote and workspace.");
+    error.statusCode = 409;
+    error.code = "PLUGIN_BILLING_ORDER_VERIFICATION_REQUIRED";
+    throw error;
+  }
+  return {
+    status: "paid",
+    provider: order.provider,
+    providerReference,
+    orderId: order.id,
+    verifiedAt: order.paidAt || order.paymentNotification?.receivedAt || now(),
+  };
+}
+
+function activatePluginEntitlementFromPaidOrder(data = {}, order = {}) {
+  if (order.status !== "paid" || (!order.pluginQuoteId && order.productType !== "plugin")) return null;
+  const quote = ensurePluginCommerceStore(data).pluginQuotes.find((item) => item.id === order.pluginQuoteId) || null;
+  if (!quote) return null;
+  const paymentEvidence = verifiedPluginPaymentEvidence(data, quote, order.id);
+  const entitlement = activatePluginEntitlement({
+    quote,
+    paymentEvidence,
+    activatedBy: `verified_${normalizeSkillId(order.provider || "billing")}_payment`,
+  });
+  const existing = data.pluginEntitlements.findIndex((item) => (
+    item.pluginId === entitlement.pluginId && item.workspaceId === entitlement.workspaceId
+  ));
+  if (existing >= 0) data.pluginEntitlements.splice(existing, 1, entitlement);
+  else data.pluginEntitlements.unshift(entitlement);
+  quote.status = "converted";
+  quote.entitlementId = entitlement.id;
+  quote.billingOrderId = order.id;
+  return entitlement;
+}
+
+function buildPluginOrchestrationState(data = {}, requirements = []) {
+  ensurePluginCommerceStore(data);
+  const requested = normalizeList(requirements).length
+    ? normalizeList(requirements).map(normalizeCapabilityLookupValue).filter(Boolean)
+    : pluginOrchestrationRequirementsFromData(data);
+  const marketplace = buildMarketplacePluginCatalogForClient(data);
+  const effectiveCapabilities = buildEffectiveCapabilityRegistry(data);
+  const recommendations = buildPluginRecommendations({
+    requirements: requested,
+    catalog: marketplace,
+    effectiveCapabilities,
+    telemetry: data.pluginProviderTelemetry,
+    limit: 12,
+  });
+  return {
+    protocolVersion: PLUGIN_ORCHESTRATOR_PROTOCOL_VERSION,
+    requestedCapabilities: requested,
+    recommendations,
+    providerHealth: [...new Map(effectiveCapabilities.map((item) => [
+      `${item.providerId}:${item.id}`,
+      item.health,
+    ])).values()],
+    commerce: summarizePluginCommerce({
+      quotes: data.pluginQuotes,
+      entitlements: data.pluginEntitlements,
+      usage: data.pluginUsageLedger,
+    }),
+    policy: {
+      discoveryStages: ["planning", "execution", "qa", "delivery", "recovery"],
+      silentAutoInstall: "signed_free_low_risk_no_oauth_only",
+      fallback: "read_only_or_explicit_idempotent_write_only",
+      paidPlugins: "quote_and_owner_approval_required",
+      plannerReadsOnly: "effectiveCapabilities",
+    },
+  };
+}
+
+function buildPluginRuntimeLayers(data = {}) {
+  const policies = pluginPolicies(data);
+  const mcpRegistrations = pluginMcpRegistrations(data);
+  return {
+    version: "plugin-runtime-layers.v3",
+    manifestProtocol: PLUGIN_PROTOCOL_VERSION,
+    lifecycleStates: Object.values(PLUGIN_LIFECYCLE_STATE),
+    marketplace: buildMarketplacePluginCatalogForClient(data),
+    packageRegistry: buildPluginPackageRegistry(data),
+    publishingRegistry: pluginRegistryStateForClient(data),
+    workspaceInstallations: buildWorkspacePluginInstallations(data),
+    connections: buildSkillCapabilitiesForClient(data).map((capability) => ({
+      pluginId: capability.id,
+      status: capability.status === "ready" ? "verified" : "needs_auth",
+      connection: capability.connection,
+    })),
+    effectiveCapabilities: buildEffectiveCapabilityRegistry(data),
+    orchestration: buildPluginOrchestrationState(data),
+    mcp: {
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      transport: "streamable_http",
+      registrations: mcpRegistrations.map(publicPluginMcpRegistration),
+      registeredServerCount: mcpRegistrations.filter((item) => item.status === "ready").length,
+      registeredToolCount: mcpRegistrations.flatMap((item) => item.status === "ready" ? item.tools || [] : []).length,
+      localProcessPolicy: "explicit_security_review_required",
+    },
+    policy: {
+      version: policies.version,
+      scopeOrder: ["system", "organization", "workspace", "role", "user", "mission"],
+      autoInstall: "verified_low_risk",
+      requireApprovalFor: ["oauth", "unknown_publisher", "paid", "high_risk", "native_binary", "account_automation"],
+      deny: ["unsigned", "unverified_source", "missing_integrity"],
+      plannerReadsOnly: "effectiveCapabilities",
+      missingCapabilityAction: "resolve_then_resume",
+      workspaceRules: policies.workspace?.plugins || {},
+      updatedAt: policies.updatedAt || "",
+    },
+  };
+}
+
+function installMarketplacePluginForWorkspace(data = {}, pluginId = "", actor = "owner") {
+  const normalizedId = normalizeSkillId(pluginId);
+  assertWorkspacePluginPolicy(data, normalizedId, { installation: true });
+  const plugin = PLUGIN_MARKETPLACE_CATALOG.find((item) => item.id === normalizedId);
+  if (!plugin) {
+    const error = new Error("Plugin was not found in the marketplace catalog.");
+    error.statusCode = 404;
+    error.code = "MARKETPLACE_PLUGIN_NOT_FOUND";
+    throw error;
+  }
+  if (plugin.installedByDefault) {
+    const error = new Error("This plugin is already supplied by the runtime and does not need installation.");
+    error.statusCode = 409;
+    error.code = "MARKETPLACE_PLUGIN_ALREADY_INSTALLED";
+    throw error;
+  }
+  if (!plugin.installable || !plugin.installPackage) {
+    const error = new Error("This directory entry has no verified install package or runtime adapter yet.");
+    error.statusCode = 409;
+    error.code = "MARKETPLACE_PLUGIN_NOT_INSTALLABLE";
+    throw error;
+  }
+  assertPluginCommercialEntitlement(data, plugin);
+  const bundledPackage = getBundledProviderPackage(normalizedId);
+  const bundledVerification = bundledPackage ? verifyBundledProviderPackage(normalizedId) : null;
+  if (bundledPackage && !bundledVerification?.valid) {
+    const error = new Error("The bundled provider package failed its integrity or manifest verification.");
+    error.statusCode = 409;
+    error.code = bundledVerification?.code || "BUNDLED_PROVIDER_PACKAGE_INVALID";
+    throw error;
+  }
+  const approval = (data.skillInstallApprovals || []).find((item) => (
+    normalizeSkillId(item.skillId || item.pluginId || item.capabilityId) === normalizedId
+    && item.status === "approved"
+  ));
+  const installRecord = (data.toolRuns || []).find((run) => (
+    run.tool === "skill_runtime:isolated_install"
+    && normalizeSkillId(run.input?.pluginId || run.input?.skillId || run.input?.candidate?.id) === normalizedId
+    && run.status === "completed"
+    && run.output?.smokeTest?.status === "passed"
+  ));
+  if (!bundledPackage && (!approval || !installRecord)) {
+    const error = new Error("Plugin registration requires an approved, verified install record and a passing smoke test.");
+    error.statusCode = 409;
+    error.code = "MARKETPLACE_PLUGIN_INSTALL_VERIFICATION_REQUIRED";
+    throw error;
+  }
+  data.toolRuns = data.toolRuns || [];
+  const bundledInstallRun = bundledPackage ? normalizeToolRun({
+    tool: "plugin_runtime:bundled_provider_install",
+    status: "completed",
+    input: {
+      pluginId: normalizedId,
+      installedBy: actor || "owner",
+      packageUrl: bundledPackage.manifest.source.packageUrl,
+    },
+    output: {
+      pluginId: normalizedId,
+      version: bundledPackage.manifest.version,
+      integrity: bundledVerification.integrity,
+      manifestPath: path.relative(__dirname, bundledVerification.manifestPath),
+      packageVerification: { status: "passed", source: "release_locked_desktop_bundle" },
+      securityReview: { status: "passed", permissions: bundledPackage.manifest.permissions },
+      smokeTest: {
+        status: "passed",
+        mode: "adapter_registration",
+        action: bundledPackage.manifest.smokeTest.action,
+        providerContacted: false,
+        note: "Provider contact is intentionally deferred until OAuth authorization and real preflight.",
+      },
+      rollback: { strategy: "remove_workspace_installation", available: true },
+    },
+  }) : null;
+  if (bundledInstallRun) data.toolRuns.unshift(bundledInstallRun);
+  const verifiedInstallRecord = bundledInstallRun || installRecord;
+  data.pluginPackageManifests = Array.isArray(data.pluginPackageManifests) ? data.pluginPackageManifests : [];
+  if (bundledPackage) {
+    const packageManifestRecord = {
+      pluginId: normalizedId,
+      manifest: bundledPackage.manifest,
+      source: "release_locked_desktop_bundle",
+      packageVerification: { status: "passed", integrity: bundledVerification.integrity },
+      smokeTest: { status: "passed", mode: "adapter_registration" },
+      installedAt: now(),
+    };
+    const existingManifestIndex = data.pluginPackageManifests.findIndex((item) => normalizeSkillId(item.pluginId) === normalizedId);
+    if (existingManifestIndex >= 0) data.pluginPackageManifests.splice(existingManifestIndex, 1, packageManifestRecord);
+    else data.pluginPackageManifests.unshift(packageManifestRecord);
+  }
+  const installations = marketplacePluginInstallations(data);
+  let installation = installations.find((item) => item.pluginId === normalizedId);
+  if (installation) {
+    installation.status = "installed";
+    installation.installedAt = installation.installedAt || now();
+    installation.installedBy = actor || installation.installedBy || "owner";
+    installation.version = plugin.installPackage.version;
+    installation.integrity = plugin.installPackage.integrity;
+    installation.installRecordId = verifiedInstallRecord?.id || installation.installRecordId || "";
+  } else {
+    installation = normalizeMarketplacePluginInstallation({
+      pluginId: normalizedId,
+      status: "installed",
+      installedAt: now(),
+      installedBy: actor || "owner",
+      version: plugin.installPackage.version,
+      integrity: plugin.installPackage.integrity,
+      installRecordId: verifiedInstallRecord?.id || "",
+    });
+    installations.unshift(installation);
+  }
+  data.toolRuns.unshift(normalizeToolRun({
+    tool: "plugin_marketplace:install",
+    status: "completed",
+    input: { pluginId: normalizedId },
+    output: {
+      pluginId: normalizedId,
+      status: "installed",
+      registered: true,
+      connected: false,
+      runtimeSkillId: plugin.runtimeSkillId,
+      packageVerification: bundledPackage ? "passed" : "isolated_install_passed",
+      installRecordId: verifiedInstallRecord?.id || "",
+      message: "Plugin was added to this workspace. Provider authorization is still required before execution.",
+    },
+  }));
+  return { plugin, installation };
+}
+
+function assertPluginRegistryAdmin(data = {}) {
+  const identity = currentPluginPolicyIdentity(data);
+  if (!identity.roles.some((role) => ["owner", "admin", "workspace_admin"].includes(role))) {
+    const error = new Error("Plugin publishing and private registry management require an owner or administrator role.");
+    error.statusCode = 403;
+    error.code = "PLUGIN_REGISTRY_ADMIN_REQUIRED";
+    throw error;
+  }
+  return identity;
+}
+
+function persistPluginRegistryPackage(envelope = {}) {
+  const digest = String(envelope.digest || "").trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(digest)) {
+    const error = new Error("Plugin package requires a valid SHA-256 digest before persistence.");
+    error.statusCode = 409;
+    error.code = "PLUGIN_PACKAGE_DIGEST_REQUIRED";
+    throw error;
+  }
+  const artifactPath = path.resolve(PLUGIN_REGISTRY_ARTIFACT_DIR, `${digest}.lamboo-plugin.json`);
+  if (!isPathInside(PLUGIN_REGISTRY_ARTIFACT_DIR, artifactPath)) {
+    const error = new Error("Plugin package artifact path escaped the registry directory.");
+    error.statusCode = 403;
+    error.code = "PLUGIN_REGISTRY_ARTIFACT_PATH_ESCAPE";
+    throw error;
+  }
+  if (!fs.existsSync(artifactPath)) writePluginPackage(artifactPath, envelope);
+  return artifactPath;
+}
+
+function registerPluginPublisherForWorkspace(data = {}, input = {}) {
+  const identity = assertPluginRegistryAdmin(data);
+  const tenant = currentPluginTenantContext(data);
+  const requested = input.publisher || input;
+  const registryAuthority = identity.roles.some((role) => ["registry_admin", "system_admin"].includes(role));
+  const publisherType = requested.type || "community";
+  if (["official", "verified_partner"].includes(publisherType) && !registryAuthority) {
+    const error = new Error("Official and verified-partner publisher identities require registry administrator review.");
+    error.statusCode = 403;
+    error.code = "PLUGIN_REGISTRY_AUTHORITY_REQUIRED";
+    throw error;
+  }
+  const publisher = registerPluginPublisher(ensurePluginRegistryStore(data), {
+    ...requested,
+    status: registryAuthority || publisherType === "private_enterprise" ? requested.status : "pending",
+    organizationIds: normalizeList(input.organizationIds || input.publisher?.organizationIds || [tenant.organizationId]),
+  }, identity.userId);
+  return { publisher, registry: pluginRegistryStateForClient(data) };
+}
+
+function submitPluginPackageForWorkspace(data = {}, input = {}) {
+  const identity = assertPluginRegistryAdmin(data);
+  const tenant = currentPluginTenantContext(data);
+  const envelope = input.packageEnvelope || input.package || input.envelope;
+  if (!envelope || typeof envelope !== "object") {
+    const error = new Error("A signed Lamboo plugin package envelope is required.");
+    error.statusCode = 400;
+    error.code = "PLUGIN_PACKAGE_ENVELOPE_REQUIRED";
+    throw error;
+  }
+  const registryStore = ensurePluginRegistryStore(data);
+  const preflightVerification = verifyPluginPackage(envelope, {
+    trustStore: publisherTrustStore(registryStore, input.publisherId),
+  });
+  if (!preflightVerification.valid) {
+    const error = new Error("Plugin package failed publisher trust, signature, digest, or file verification.");
+    error.statusCode = 409;
+    error.code = "PLUGIN_PACKAGE_PREFLIGHT_FAILED";
+    error.details = preflightVerification.issues;
+    throw error;
+  }
+  const visibility = ["public", "organization", "workspace"].includes(input.visibility)
+    ? input.visibility
+    : "workspace";
+  const acl = input.acl && typeof input.acl === "object" ? input.acl : {};
+  const submission = submitPluginPackage(registryStore, envelope, {
+    publisherId: input.publisherId,
+    visibility,
+    acl: {
+      organizationIds: visibility === "public" ? [] : normalizeList(acl.organizationIds || [tenant.organizationId]),
+      workspaceIds: visibility === "workspace" ? normalizeList(acl.workspaceIds || [tenant.workspaceId]) : [],
+      roles: normalizeList(acl.roles || []),
+    },
+    artifactRef: `lamboo-registry://${envelope.digest}`,
+    maxLambooVersion: input.maxLambooVersion || "",
+    operatingSystems: input.operatingSystems,
+    architectures: input.architectures,
+    securityApproval: input.securityApproval || {},
+    actor: identity.userId,
+  });
+  if (submission.status === "review_pending") {
+    submission.package.artifactPath = persistPluginRegistryPackage(envelope);
+  }
+  return { submission, registry: pluginRegistryStateForClient(data) };
+}
+
+function reviewPluginSubmissionForWorkspace(data = {}, input = {}) {
+  const identity = assertPluginRegistryAdmin(data);
+  const pendingSubmission = ensurePluginRegistryStore(data).submissions.find((item) => item.id === (input.submissionId || input.id || ""));
+  if (pendingSubmission?.visibility === "public"
+    && !identity.roles.some((role) => ["registry_admin", "system_admin"].includes(role))) {
+    const error = new Error("Public community plugins require an independent registry administrator review.");
+    error.statusCode = 403;
+    error.code = "PUBLIC_PLUGIN_REGISTRY_REVIEW_REQUIRED";
+    throw error;
+  }
+  const submission = reviewPluginSubmission(
+    ensurePluginRegistryStore(data),
+    input.submissionId || input.id || "",
+    {
+      decision: input.decision,
+      reviewedBy: identity.userId,
+      notes: input.notes || "",
+      approvedFindingCodes: input.approvedFindingCodes || [],
+    },
+  );
+  return { submission, registry: pluginRegistryStateForClient(data) };
+}
+
+function publishPluginSubmissionForWorkspace(data = {}, input = {}) {
+  const identity = assertPluginRegistryAdmin(data);
+  const pendingSubmission = ensurePluginRegistryStore(data).submissions.find((item) => item.id === (input.submissionId || input.id || ""));
+  if (pendingSubmission?.visibility === "public"
+    && !identity.roles.some((role) => ["registry_admin", "system_admin"].includes(role))) {
+    const error = new Error("Public community plugins require registry administrator publishing authority.");
+    error.statusCode = 403;
+    error.code = "PUBLIC_PLUGIN_REGISTRY_PUBLISH_REQUIRED";
+    throw error;
+  }
+  const result = publishPluginSubmission(
+    ensurePluginRegistryStore(data),
+    input.submissionId || input.id || "",
+    identity.userId,
+  );
+  return { ...result, registry: pluginRegistryStateForClient(data) };
+}
+
+function publishedPluginArtifactPath(release = {}) {
+  const artifactPath = path.resolve(String(release.package?.artifactPath || ""));
+  if (!release.package?.artifactPath || !isPathInside(PLUGIN_REGISTRY_ARTIFACT_DIR, artifactPath)) {
+    const error = new Error("Published plugin artifact is missing from the local registry.");
+    error.statusCode = 409;
+    error.code = "PUBLISHED_PLUGIN_ARTIFACT_MISSING";
+    throw error;
+  }
+  if (!fs.existsSync(artifactPath)) {
+    const error = new Error("Published plugin artifact file was not found.");
+    error.statusCode = 409;
+    error.code = "PUBLISHED_PLUGIN_ARTIFACT_MISSING";
+    throw error;
+  }
+  return artifactPath;
+}
+
+function verifyAndExtractPublishedPlugin(data = {}, release = {}) {
+  const artifactPath = publishedPluginArtifactPath(release);
+  const envelope = readPluginPackage(artifactPath);
+  const verification = verifyPluginPackage(envelope, {
+    trustStore: publisherTrustStore(ensurePluginRegistryStore(data), release.manifest?.publisher?.name || ""),
+  });
+  // Publisher ids may intentionally differ from the display name in a
+  // manifest, so fall back to the registry entry's publisher keyset.
+  const entry = ensurePluginRegistryStore(data).entries.find((item) => item.pluginId === release.pluginId);
+  const registryVerification = verification.valid ? verification : verifyPluginPackage(envelope, {
+    trustStore: publisherTrustStore(ensurePluginRegistryStore(data), entry?.publisherId || ""),
+  });
+  if (!registryVerification.valid || registryVerification.digest !== release.package?.digest) {
+    const error = new Error("Published plugin package failed install-time signature or digest verification.");
+    error.statusCode = 409;
+    error.code = "PUBLISHED_PLUGIN_PACKAGE_VERIFICATION_FAILED";
+    error.details = registryVerification.issues;
+    throw error;
+  }
+  const targetDir = path.resolve(INSTALLED_PLUGIN_RELEASE_DIR, release.pluginId, release.version);
+  if (!isPathInside(INSTALLED_PLUGIN_RELEASE_DIR, targetDir)) {
+    const error = new Error("Plugin install directory escaped the managed runtime.");
+    error.statusCode = 403;
+    error.code = "PLUGIN_INSTALL_PATH_ESCAPE";
+    throw error;
+  }
+  const existingManifest = path.join(targetDir, "plugin.json");
+  if (!fs.existsSync(existingManifest)) {
+    extractPluginPackage(envelope, targetDir, {
+      trustStore: publisherTrustStore(ensurePluginRegistryStore(data), entry?.publisherId || ""),
+    });
+  }
+  return { envelope, verification: registryVerification, targetDir };
+}
+
+function writeActivePluginRelease(installation = {}) {
+  const pluginDir = path.resolve(INSTALLED_PLUGIN_RELEASE_DIR, installation.pluginId);
+  const activePath = path.join(pluginDir, "active-release.json");
+  if (!isPathInside(INSTALLED_PLUGIN_RELEASE_DIR, activePath)) {
+    const error = new Error("Plugin activation path escaped the managed runtime.");
+    error.code = "PLUGIN_ACTIVATION_PATH_ESCAPE";
+    throw error;
+  }
+  fs.mkdirSync(pluginDir, { recursive: true });
+  writeJsonAtomicSync(activePath, {
+    protocolVersion: "lamboo.plugin-active-release.v1",
+    pluginId: installation.pluginId,
+    workspaceId: installation.workspaceId,
+    status: installation.status,
+    currentRelease: installation.currentRelease,
+    updatedAt: installation.updatedAt,
+  });
+  return activePath;
+}
+
+async function installPublishedPluginForWorkspace(data = {}, pluginId = "", input = {}) {
+  const normalizedId = normalizeSkillId(pluginId);
+  assertWorkspacePluginPolicy(data, normalizedId, { installation: true });
+  const entry = findPublishedPluginCatalogEntry(data, normalizedId);
+  if (!entry?.latestRelease) {
+    const error = new Error("No reviewed, compatible plugin release is available to this workspace.");
+    error.statusCode = 404;
+    error.code = "PUBLISHED_PLUGIN_RELEASE_NOT_AVAILABLE";
+    throw error;
+  }
+  const release = input.version
+    ? entry.releases.find((item) => item.version === input.version && item.channel === (input.channel || "stable"))
+    : entry.latestRelease;
+  if (!release) {
+    const error = new Error("Requested plugin version is not available to this workspace.");
+    error.statusCode = 404;
+    error.code = "PUBLISHED_PLUGIN_VERSION_NOT_AVAILABLE";
+    throw error;
+  }
+  assertPluginCommercialEntitlement(data, {
+    id: normalizedId,
+    pricing: release.manifest?.pricing || release.manifest?.commercial || entry.pricing || {},
+  });
+  const extraction = verifyAndExtractPublishedPlugin(data, release);
+  const installations = pluginReleaseInstallations(data);
+  const existingInstallation = installations.find((item) => (
+    normalizeSkillId(item.pluginId) === normalizedId
+    && normalizeSkillId(item.workspaceId) === currentPluginTenantContext(data).workspaceId
+  ));
+  let mcpRegistrations = [];
+  if (release.manifest.components?.mcpServers?.length) {
+    try {
+      mcpRegistrations = await registerInstalledPluginMcpServers(data, normalizedId, {
+        ...input,
+        stagedRelease: true,
+        manifestOverride: release.manifest,
+        packageVerified: extraction.verification.valid,
+        persistRegistration: false,
+      });
+    } catch (error) {
+      mcpRegistrations = [{ status: "blocked", code: error.code || "MCP_REGISTRATION_FAILED", message: error.message }];
+    }
+  }
+  const runtimeRegistered = mcpRegistrations.length > 0 && mcpRegistrations.every((item) => item.status === "ready");
+  const pending = installPublishedPlugin({
+    store: ensurePluginRegistryStore(data),
+    installations,
+    pluginId: normalizedId,
+    version: release.version,
+    channel: release.channel,
+    context: currentPluginTenantContext(data),
+    runtime: pluginRegistryRuntimeContext(),
+    smokeTest: pluginRuntimeSmokeEvidence(release.manifest, {
+      status: "passed",
+      runtimeRegistered,
+      connectionVerified: runtimeRegistered && release.manifest.auth?.required !== true,
+      mcpRegistrationStatus: runtimeRegistered ? "ready" : "blocked",
+      mode: existingInstallation ? "staged_update_preflight" : "package_extracted",
+      evidenceId: runtimeRegistered ? mcpRegistrations.map((item) => item.serverId).join(",") : extraction.verification.digest,
+    }),
+    actor: input.installedBy || currentPluginPolicyIdentity(data).userId,
+  });
+  if (!["installed", "installed_pending_runtime"].includes(pending.status)) {
+    return {
+      ...pending,
+      packageVerification: extraction.verification,
+      stagedPackageDir: extraction.targetDir,
+      mcpRegistrations: mcpRegistrations.map(publicPluginMcpRegistration),
+    };
+  }
+  const installation = pending.installation;
+  installation.currentRelease.packageDir = extraction.targetDir;
+  if (runtimeRegistered) {
+    persistPluginMcpRegistrationResults(data, normalizedId, mcpRegistrations);
+    installation.status = release.manifest.auth?.required ? "installed_unauthorized" : "available";
+    installation.currentRelease.runtimeEvidence = pluginRuntimeSmokeEvidence(release.manifest, {
+      status: "passed",
+      runtimeRegistered: true,
+      connectionVerified: release.manifest.auth?.required !== true,
+      mcpRegistrationStatus: "ready",
+      evidenceId: mcpRegistrations.map((item) => item.serverId).join(","),
+    });
+  }
+  const activePath = writeActivePluginRelease(installation);
+  return {
+    status: runtimeRegistered ? "installed" : "installed_pending_runtime",
+    code: runtimeRegistered ? "PLUGIN_RELEASE_INSTALLED" : "PLUGIN_RUNTIME_REGISTRATION_REQUIRED",
+    installation,
+    release,
+    packageVerification: extraction.verification,
+    activePath,
+    mcpRegistrations: mcpRegistrations.map(publicPluginMcpRegistration),
+  };
+}
+
+function planPublishedPluginUpdateForWorkspace(data = {}, pluginId = "", input = {}) {
+  return planPluginUpdate({
+    store: ensurePluginRegistryStore(data),
+    installations: pluginReleaseInstallations(data),
+    pluginId,
+    context: currentPluginTenantContext(data),
+    runtime: pluginRegistryRuntimeContext(),
+    channel: input.channel || "stable",
+  });
+}
+
+async function activatePublishedPluginUpdateForWorkspace(data = {}, pluginId = "", input = {}) {
+  const plan = planPublishedPluginUpdateForWorkspace(data, pluginId, input);
+  if (plan.status !== "update_available") return plan;
+  return installPublishedPluginForWorkspace(data, pluginId, {
+    ...input,
+    version: plan.toVersion,
+    channel: plan.targetRelease.channel,
+  });
+}
+
+function rollbackPublishedPluginForWorkspace(data = {}, pluginId = "", input = {}) {
+  const installations = pluginReleaseInstallations(data);
+  const installation = installations.find((item) => normalizeSkillId(item.pluginId) === normalizeSkillId(pluginId)
+    && normalizeSkillId(item.workspaceId) === currentPluginTenantContext(data).workspaceId);
+  const snapshot = input.rollbackId
+    ? installation?.rollbackHistory?.find((item) => item.id === input.rollbackId)
+    : installation?.rollbackHistory?.[0];
+  const runtimeRegistered = snapshot?.release?.runtimeEvidence?.runtimeRegistered === true;
+  const result = rollbackPluginInstallation({
+    store: ensurePluginRegistryStore(data),
+    installations,
+    pluginId,
+    context: currentPluginTenantContext(data),
+    rollbackId: input.rollbackId || "",
+    smokeTest: {
+      status: runtimeRegistered ? "passed" : "blocked",
+      runtimeRegistered,
+      mode: "previous_release_evidence",
+    },
+    actor: input.rolledBackBy || currentPluginPolicyIdentity(data).userId,
+  });
+  if (result.status === "rolled_back") result.activePath = writeActivePluginRelease(result.installation);
+  return result;
+}
+
+const CAPABILITY_RESOLUTION_STATE = Object.freeze({
+  READY: "ready",
+  NEEDS_AUTH: "needs_auth",
+  INSTALLABLE: "installable",
+  DISCOVERABLE: "discoverable",
+  POLICY_BLOCKED: "policy_blocked",
+  MISSING: "missing",
+});
+
+function normalizeCapabilityLookupValue(value = "") {
+  return normalizeSkillId(value).replace(/_+/g, "_");
+}
+
+function capabilityLookupValues(item = {}) {
+  return [...new Set([
+    item.id,
+    item.runtimeSkillId,
+    item.configSkillId,
+    item.name,
+    item.provider,
+    ...(item.capabilities || []),
+  ].map(normalizeCapabilityLookupValue).filter(Boolean))];
+}
+
+function capabilityMatchScore(requirement = "", candidate = {}) {
+  const needle = normalizeCapabilityLookupValue(requirement);
+  if (!needle) return 0;
+  const values = capabilityLookupValues(candidate);
+  if (values.includes(needle)) return 100;
+  const needleTokens = new Set(needle.split("_").filter((token) => token.length > 2));
+  let best = 0;
+  for (const value of values) {
+    if (value.includes(needle) || needle.includes(value)) best = Math.max(best, 70);
+    const valueTokens = new Set(value.split("_").filter((token) => token.length > 2));
+    const overlap = [...needleTokens].filter((token) => valueTokens.has(token)).length;
+    if (overlap) best = Math.max(best, Math.round(60 * overlap / Math.max(needleTokens.size, valueTokens.size, 1)));
+  }
+  return best;
+}
+
+function resolveEffectiveCapabilities(data = {}, requirements = [], options = {}) {
+  const requested = normalizeList(requirements).map(normalizeCapabilityLookupValue).filter(Boolean);
+  const registry = buildSkillCapabilityRegistry(data, { includeUnreadyInstalled: true });
+  const marketplace = buildMarketplacePluginCatalogForClient(data);
+  const autoInstallPolicy = options.autoInstallPolicy || "verified_low_risk";
+  const registryCandidates = registry.filter((capability) => (
+    !capability.marketplacePluginId || capability.marketplaceInstalled
+  )).map((capability) => ({
+    ...capability,
+    pluginPolicy: effectiveWorkspacePluginPolicy(data, capability.marketplacePluginId || capability.id),
+    sourceLayer: "runtime_registry",
+    resolutionState: !effectiveWorkspacePluginPolicy(data, capability.marketplacePluginId || capability.id).enabled
+      ? CAPABILITY_RESOLUTION_STATE.POLICY_BLOCKED
+      : capability.status === "ready"
+      ? CAPABILITY_RESOLUTION_STATE.READY
+      : CAPABILITY_RESOLUTION_STATE.NEEDS_AUTH,
+  }));
+  const marketplaceCandidates = marketplace
+    .filter((entry) => !entry.installed)
+    .map((entry) => ({
+      ...entry,
+      sourceLayer: "plugin_marketplace",
+      resolutionState: entry.installable
+        ? CAPABILITY_RESOLUTION_STATE.INSTALLABLE
+        : CAPABILITY_RESOLUTION_STATE.DISCOVERABLE,
+    }));
+  const telemetry = Array.isArray(data.pluginProviderTelemetry) ? data.pluginProviderTelemetry : [];
+  const rank = {
+    [CAPABILITY_RESOLUTION_STATE.READY]: 0,
+    [CAPABILITY_RESOLUTION_STATE.NEEDS_AUTH]: 1,
+    [CAPABILITY_RESOLUTION_STATE.INSTALLABLE]: 2,
+    [CAPABILITY_RESOLUTION_STATE.DISCOVERABLE]: 3,
+    [CAPABILITY_RESOLUTION_STATE.POLICY_BLOCKED]: 4,
+  };
+  const resolutions = requested.map((requirement) => {
+    const requestedProviderId = normalizeSkillId(options.providerBindings?.[requirement] || "");
+    const providerPinned = normalizeList(options.pinnedRequirements).map(normalizeSkillId).includes(normalizeSkillId(requirement));
+    const candidates = [...registryCandidates, ...marketplaceCandidates]
+      .map((candidate) => ({ ...candidate, matchScore: capabilityMatchScore(requirement, candidate) }))
+      .filter((candidate) => candidate.matchScore >= 40)
+      .sort((left, right) => {
+        const leftReady = left.resolutionState === CAPABILITY_RESOLUTION_STATE.READY;
+        const rightReady = right.resolutionState === CAPABILITY_RESOLUTION_STATE.READY;
+        if (leftReady !== rightReady) return leftReady ? -1 : 1;
+        return right.matchScore - left.matchScore
+          || (rank[left.resolutionState] ?? 9) - (rank[right.resolutionState] ?? 9)
+          || String(left.name || left.id).localeCompare(String(right.name || right.id));
+      });
+    const providerCompetition = rankCapabilityProviders({
+      requirement,
+      telemetry,
+      candidates: candidates.map((candidate) => ({
+        ...candidate,
+        providerId: candidate.id,
+        providerName: candidate.name,
+        runtimeSkillId: candidate.runtimeSkillId || candidate.id,
+        state: candidate.resolutionState,
+        effective: candidate.resolutionState === CAPABILITY_RESOLUTION_STATE.READY,
+        verified: candidate.resolutionState === CAPABILITY_RESOLUTION_STATE.READY && candidate.verified !== false,
+        pricing: candidate.pricing || { model: "free" },
+      })),
+    });
+    const exactMarketplaceCandidate = candidates.find((candidate) => (
+      candidate.sourceLayer === "plugin_marketplace"
+      && capabilityLookupValues(candidate).includes(requirement)
+    ));
+    const exactReadyRuntimeCandidate = candidates.find((candidate) => (
+      candidate.sourceLayer === "runtime_registry"
+      && capabilityLookupValues(candidate).includes(requirement)
+      && candidate.resolutionState === CAPABILITY_RESOLUTION_STATE.READY
+    ));
+    const exactRuntimeCandidate = candidates.find((candidate) => (
+      candidate.sourceLayer === "runtime_registry"
+      && capabilityLookupValues(candidate).includes(requirement)
+    ));
+    const pinnedProviderCandidate = providerPinned && requestedProviderId
+      ? candidates.find((candidate) => normalizeSkillId(candidate.id) === requestedProviderId)
+      : null;
+    // An explicitly pinned provider outranks alternatives so an unconfigured
+    // provider stays honestly blocked. Generic capability language is not a
+    // provider pin and may resolve to another verified ready implementation.
+    const selectedByCompetition = providerCompetition.selectedProvider
+      ? candidates.find((candidate) => normalizeSkillId(candidate.id) === providerCompetition.selectedProvider.providerId)
+      : null;
+    const selected = pinnedProviderCandidate
+      || selectedByCompetition
+      || exactMarketplaceCandidate
+      || exactReadyRuntimeCandidate
+      || exactRuntimeCandidate
+      || candidates[0]
+      || null;
+    if (!selected) {
+      return {
+        requirement,
+        state: CAPABILITY_RESOLUTION_STATE.MISSING,
+        action: "acquire_capability",
+        providerId: "",
+        alternatives: [],
+        providerCompetition,
+      };
+    }
+    const lowRiskAutoInstall = selected.resolutionState === CAPABILITY_RESOLUTION_STATE.INSTALLABLE
+      && selected.publisherVerified
+      && selected.requiresApproval === false
+      && selected.connectionMode === "built_in"
+      && normalizePluginPricing(selected.pricing).requiresCheckout === false
+      && !((selected.permissions || []).some((permission) => ["secret_read", "shell_exec", "native_binary", "payment_write", "account_automation"].includes(permission)))
+      && autoInstallPolicy === "verified_low_risk";
+    const paidInstall = selected.resolutionState === CAPABILITY_RESOLUTION_STATE.INSTALLABLE
+      && normalizePluginPricing(selected.pricing).requiresCheckout
+      && !activePluginEntitlement(data, selected.id);
+    return {
+      requirement,
+      state: selected.resolutionState,
+      action: selected.resolutionState === CAPABILITY_RESOLUTION_STATE.READY
+        ? "use"
+        : selected.resolutionState === CAPABILITY_RESOLUTION_STATE.POLICY_BLOCKED
+          ? "blocked_by_policy"
+          : selected.resolutionState === CAPABILITY_RESOLUTION_STATE.NEEDS_AUTH
+          ? "connect_and_resume"
+          : selected.resolutionState === CAPABILITY_RESOLUTION_STATE.INSTALLABLE
+            ? (paidInstall ? "quote_and_approve_then_resume" : lowRiskAutoInstall ? "auto_install_then_resume" : "approve_install_then_resume")
+            : "fallback_or_acquire",
+      providerId: selected.id,
+      providerName: selected.name,
+      runtimeSkillId: selected.runtimeSkillId || selected.id,
+      sourceLayer: selected.sourceLayer,
+      effective: selected.resolutionState === CAPABILITY_RESOLUTION_STATE.READY,
+      missingConfig: selected.missingConfig || [],
+      matchScore: selected.matchScore,
+      alternatives: candidates.slice(1, 4).map((candidate) => ({
+        id: candidate.id,
+        name: candidate.name,
+        state: candidate.resolutionState,
+        matchScore: candidate.matchScore,
+      })),
+      providerCompetition,
+      providerPinned,
+      requestedProviderId,
+      fallbackProviderIds: providerPinned ? [] : providerCompetition.fallbackProviders.map((candidate) => candidate.providerId),
+    };
+  });
+  return {
+    version: "capability-resolver.v2",
+    requested,
+    autoInstallPolicy,
+    status: resolutions.every((item) => item.state === CAPABILITY_RESOLUTION_STATE.READY)
+      ? "ready"
+      : resolutions.some((item) => item.state === CAPABILITY_RESOLUTION_STATE.MISSING)
+        ? "missing"
+        : "setup_required",
+    resolutions,
+    effectiveCapabilities: registryCandidates
+      .filter((candidate) => candidate.resolutionState === CAPABILITY_RESOLUTION_STATE.READY)
+      .map((candidate) => ({ id: candidate.id, name: candidate.name, capabilities: candidate.capabilities || [] })),
+  };
+}
+
+function missionPlanCapabilityRequirements(plan = {}) {
+  return [...new Set([
+    ...normalizeList(plan.requiredCapabilities || plan.required_capabilities),
+    ...(plan.tasks || []).flatMap((task) => normalizeList(task.requiredCapabilities || task.required_capabilities)),
+  ].map(normalizeCapabilityLookupValue).filter(Boolean))];
+}
+
+function resolveMissionPlanCapabilities(plan = {}, data = {}, options = {}) {
+  return resolveEffectiveCapabilities(data, missionPlanCapabilityRequirements(plan), options);
+}
+
+function resolveMissionPluginCapabilities(plan = {}, data = {}, options = {}) {
+  const providerMap = missionPlanRequirementProviderMap(plan, data);
+  const pinnedRequirements = explicitSkillIdsFromMissionPlan(plan).map(normalizeCapabilityLookupValue);
+  const resolution = resolveEffectiveCapabilities(data, [...providerMap.keys()], {
+    ...options,
+    providerBindings: Object.fromEntries(providerMap.entries()),
+    pinnedRequirements,
+  });
+  const resolutions = resolution.resolutions.map((item) => ({
+    ...item,
+    requestedProviderId: providerMap.get(item.requirement) || "",
+  }));
+  return {
+    ...resolution,
+    resolutions,
+    providerBindings: [...providerMap.entries()].map(([requirement, runtimeSkillId]) => ({ requirement, runtimeSkillId })),
+  };
+}
+
+function marketplacePluginsDeclaredByPlan(plan = {}) {
+  const declared = [
+    ...normalizeList(plan.requiredCapabilities || plan.required_capabilities || plan.capabilities),
+    ...normalizeList(plan.requiredTools || plan.required_tools),
+    ...(plan.tasks || []).flatMap((task) => [
+      ...normalizeList(task.requiredCapabilities || task.required_capabilities),
+      ...normalizeList(task.accessPolicy?.allowedToolIds || task.access_policy?.allowed_tool_ids),
+    ]),
+  ].map(normalizeSkillId).filter(Boolean);
+  const declaredSet = new Set(declared);
+  return PLUGIN_MARKETPLACE_CATALOG.filter((plugin) => (
+    declaredSet.has(plugin.id)
+    || (plugin.capabilities || []).some((capability) => declaredSet.has(normalizeSkillId(capability)))
+  ));
+}
+
+function marketplacePluginForDeclaredSkillId(skillId = "") {
+  const normalizedId = normalizeSkillId(skillId);
+  if (!normalizedId) return null;
+  return PLUGIN_MARKETPLACE_CATALOG.find((plugin) => (
+    plugin.id === normalizedId
+    || (plugin.capabilities || []).some((capability) => normalizeSkillId(capability) === normalizedId)
+  )) || null;
+}
+
+function integrationConnectionDefinition(skillId = "", capability = {}, env = process.env, origin = "", data = null) {
   const normalizedId = normalizeSkillId(skillId);
   const base = INTEGRATION_CONNECTION_DEFINITIONS[normalizedId] || {
     administrator: "服务商账号管理员",
@@ -656,23 +2829,27 @@ function integrationConnectionDefinition(skillId = "", capability = {}, env = pr
     permissions: ["读取当前工作区明确授权的资源", "仅在老板确认的任务中执行外部动作"],
     required: [["apiKey"], ["accessToken"]],
   };
-  const oauthProvider = integrationOAuthProvider(normalizedId, env, origin);
+  const oauthProvider = integrationOAuthProvider(normalizedId, env, origin, data);
+  const requiresOfficialOAuth = ["gmail", "google_drive", "google_calendar", "figma", "canva"].includes(normalizedId);
   return {
     skillId: normalizedId,
     name: capability.name || normalizedId,
     provider: capability.provider || "",
     builtIn: Boolean(capability.builtIn || capability.requiresConfig === false),
-    strategy: oauthProvider.oauthReady ? "official_oauth" : "guided_setup",
+    strategy: oauthProvider.oauthReady ? "official_oauth" : requiresOfficialOAuth ? "oauth_admin_setup" : "guided_setup",
     oauthReady: oauthProvider.oauthReady,
     ownerAction: oauthProvider.oauthReady
       ? "使用官方账号登录并确认授权"
-      : "打开官方平台创建当前企业专属凭证，再由 lamboo 自动检测",
+      : requiresOfficialOAuth
+        ? "由 lamboo 管理员先登记官方 OAuth Client；完成后用户可在这里直接登录授权"
+        : "打开官方平台创建当前企业专属凭证，再由 lamboo 自动检测",
     administrator: base.administrator,
     estimate: base.estimate,
     permissions: base.permissions,
     required: base.required,
     docsUrl: oauthProvider.docsUrl || "",
     setupUrl: oauthProvider.setupUrl || "",
+    redirectUri: oauthProvider.redirectUri || "",
   };
 }
 
@@ -748,6 +2925,7 @@ function publicIntegrationConnectionSession(session = {}, definition = {}) {
       permissions: definition.permissions || [],
       docsUrl: definition.docsUrl || "",
       setupUrl: definition.setupUrl || "",
+      redirectUri: definition.redirectUri || "",
     },
   };
 }
@@ -807,33 +2985,125 @@ function verifyIntegrationConnectionState(data, value = "", env = process.env) {
   return decoded;
 }
 
-function integrationOAuthProvider(skillId = "", env = process.env, origin = "") {
+function integrationOAuthProvider(skillId = "", env = process.env, origin = "", data = null) {
   const normalizedId = normalizeSkillId(skillId);
-  if (normalizedId !== "google_workspace") return { oauthReady: false };
-  const clientId = String(env.LAMBOO_GOOGLE_OAUTH_CLIENT_ID || env.GOOGLE_CLIENT_ID || "").trim();
-  const clientSecret = String(env.LAMBOO_GOOGLE_OAUTH_CLIENT_SECRET || env.GOOGLE_CLIENT_SECRET || "").trim();
-  const redirectUri = String(
-    env.LAMBOO_GOOGLE_OAUTH_REDIRECT_URI
-      || `${String(origin || env.LAMBOO_PUBLIC_APP_URL || env.PUBLIC_APP_URL || "").replace(/\/+$/, "")}/api/integrations/connections/oauth/callback/google_workspace`,
-  ).trim();
-  const authorizationUrl = String(env.LAMBOO_GOOGLE_OAUTH_AUTHORIZE_URL || "https://accounts.google.com/o/oauth2/v2/auth").trim();
-  const tokenUrl = String(env.LAMBOO_GOOGLE_OAUTH_TOKEN_URL || "https://oauth2.googleapis.com/token").trim();
-  const resourceUrl = String(env.LAMBOO_GOOGLE_OAUTH_RESOURCE_URL || "https://openidconnect.googleapis.com/v1/userinfo").trim();
-  const scope = String(
-    env.LAMBOO_GOOGLE_OAUTH_SCOPE
-      || "openid email profile https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/calendar",
-  ).trim();
+  const integrations = normalizeProfile(data?.profile || {}).integrations || {};
+  const workspaceOAuthConfig = {
+    ...(["gmail", "google_drive", "google_calendar"].includes(normalizedId)
+      ? integrations.google_workspace || {}
+      : {}),
+    ...(integrations[normalizedId] || {}),
+  };
+  const publicOrigin = String(origin || env.LAMBOO_PUBLIC_APP_URL || env.PUBLIC_APP_URL || "").replace(/\/+$/, "");
+  const callback = (id) => `${publicOrigin}/api/integrations/connections/oauth/callback/${id}`;
+  const googleProvider = (id, scopes) => {
+    const envPrefix = id === "google_workspace" ? "GOOGLE" : id.toUpperCase();
+    const clientId = String(env[`LAMBOO_${envPrefix}_OAUTH_CLIENT_ID`] || env.LAMBOO_GOOGLE_OAUTH_CLIENT_ID || env.GOOGLE_CLIENT_ID || workspaceOAuthConfig.clientId || "").trim();
+    const clientSecret = String(env[`LAMBOO_${envPrefix}_OAUTH_CLIENT_SECRET`] || env.LAMBOO_GOOGLE_OAUTH_CLIENT_SECRET || env.GOOGLE_CLIENT_SECRET || workspaceOAuthConfig.clientSecret || "").trim();
+    const redirectUri = String(env[`LAMBOO_${envPrefix}_OAUTH_REDIRECT_URI`] || callback(id)).trim();
+    return {
+      id,
+      oauthReady: Boolean(clientId && clientSecret && /^https?:\/\//i.test(redirectUri)),
+      clientId,
+      clientSecret,
+      redirectUri,
+      authorizationUrl: String(env[`LAMBOO_${envPrefix}_OAUTH_AUTHORIZE_URL`] || env.LAMBOO_GOOGLE_OAUTH_AUTHORIZE_URL || "https://accounts.google.com/o/oauth2/v2/auth").trim(),
+      tokenUrl: String(env[`LAMBOO_${envPrefix}_OAUTH_TOKEN_URL`] || env.LAMBOO_GOOGLE_OAUTH_TOKEN_URL || "https://oauth2.googleapis.com/token").trim(),
+      resourceUrl: String(env[`LAMBOO_${envPrefix}_OAUTH_RESOURCE_URL`] || env.LAMBOO_GOOGLE_OAUTH_RESOURCE_URL || "https://openidconnect.googleapis.com/v1/userinfo").trim(),
+      scope: scopes.join(" "),
+      tokenAuthMethod: "body",
+      authorizationParams: { access_type: "offline", prompt: "consent", include_granted_scopes: "true" },
+      docsUrl: id === "gmail"
+        ? "https://developers.google.com/workspace/gmail/api/auth/web-server"
+        : "https://developers.google.com/identity/protocols/oauth2/web-server",
+      setupUrl: "https://console.cloud.google.com/apis/credentials",
+      resourceType: "google_account",
+    };
+  };
+  if (normalizedId === "google_workspace") {
+    return googleProvider(normalizedId, [
+      "openid", "email", "profile",
+      "https://www.googleapis.com/auth/gmail.readonly",
+      "https://www.googleapis.com/auth/gmail.send",
+      "https://www.googleapis.com/auth/drive.readonly",
+      "https://www.googleapis.com/auth/calendar.events",
+    ]);
+  }
+  if (normalizedId === "gmail") {
+    return googleProvider(normalizedId, [
+      "openid", "email", "profile",
+      "https://www.googleapis.com/auth/gmail.readonly",
+      "https://www.googleapis.com/auth/gmail.send",
+    ]);
+  }
+  if (normalizedId === "google_drive") {
+    return googleProvider(normalizedId, [
+      "openid", "email", "profile",
+      "https://www.googleapis.com/auth/drive.readonly",
+    ]);
+  }
+  if (normalizedId === "google_calendar") {
+    return googleProvider(normalizedId, [
+      "openid", "email", "profile",
+      "https://www.googleapis.com/auth/calendar.events",
+    ]);
+  }
+  const providerDefinitions = {
+    github: {
+      envPrefix: "GITHUB",
+      authorizationUrl: "https://github.com/login/oauth/authorize",
+      tokenUrl: "https://github.com/login/oauth/access_token",
+      resourceUrl: "https://api.github.com/user",
+      scope: "read:user repo",
+      tokenAuthMethod: "body",
+      tokenHeaders: { Accept: "application/json", "User-Agent": "lamboo-provider-runtime/1.0" },
+      resourceHeaders: { Accept: "application/vnd.github+json", "User-Agent": "lamboo-provider-runtime/1.0", "X-GitHub-Api-Version": "2022-11-28" },
+      docsUrl: "https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps",
+      setupUrl: "https://github.com/settings/developers",
+      resourceType: "github_account",
+      profileLabelFields: ["login", "name"],
+    },
+    figma: {
+      envPrefix: "FIGMA",
+      authorizationUrl: "https://www.figma.com/oauth",
+      tokenUrl: "https://api.figma.com/v1/oauth/token",
+      resourceUrl: "https://api.figma.com/v1/me",
+      scope: "current_user:read file_content:read file_metadata:read file_comments:read",
+      tokenAuthMethod: "basic",
+      docsUrl: "https://developers.figma.com/docs/rest-api/oauth-apps/",
+      setupUrl: "https://www.figma.com/developers/apps",
+      resourceType: "figma_account",
+      profileLabelFields: ["email", "handle"],
+    },
+    canva: {
+      envPrefix: "CANVA",
+      authorizationUrl: "https://www.canva.com/api/oauth/authorize",
+      tokenUrl: "https://api.canva.com/rest/v1/oauth/token",
+      resourceUrl: "https://api.canva.com/rest/v1/users/me/profile",
+      scope: "profile:read design:meta:read design:content:write",
+      tokenAuthMethod: "basic",
+      pkce: true,
+      docsUrl: "https://www.canva.dev/docs/connect/authentication/",
+      setupUrl: "https://www.canva.com/developers/integrations",
+      resourceType: "canva_account",
+      profileLabelFields: ["display_name"],
+    },
+  };
+  const definition = providerDefinitions[normalizedId];
+  if (!definition) return { oauthReady: false };
+  const clientId = String(env[`LAMBOO_${definition.envPrefix}_OAUTH_CLIENT_ID`] || env[`${definition.envPrefix}_CLIENT_ID`] || workspaceOAuthConfig.clientId || "").trim();
+  const clientSecret = String(env[`LAMBOO_${definition.envPrefix}_OAUTH_CLIENT_SECRET`] || env[`${definition.envPrefix}_CLIENT_SECRET`] || workspaceOAuthConfig.clientSecret || "").trim();
+  const redirectUri = String(env[`LAMBOO_${definition.envPrefix}_OAUTH_REDIRECT_URI`] || callback(normalizedId)).trim();
   return {
-    oauthReady: Boolean(clientId && clientSecret && redirectUri && authorizationUrl && tokenUrl),
+    id: normalizedId,
+    ...definition,
     clientId,
     clientSecret,
     redirectUri,
-    authorizationUrl,
-    tokenUrl,
-    resourceUrl,
-    scope,
-    docsUrl: "https://developers.google.com/workspace/guides/auth-overview",
-    setupUrl: "https://accounts.google.com/",
+    authorizationUrl: String(env[`LAMBOO_${definition.envPrefix}_OAUTH_AUTHORIZE_URL`] || definition.authorizationUrl).trim(),
+    tokenUrl: String(env[`LAMBOO_${definition.envPrefix}_OAUTH_TOKEN_URL`] || definition.tokenUrl).trim(),
+    resourceUrl: String(env[`LAMBOO_${definition.envPrefix}_OAUTH_RESOURCE_URL`] || definition.resourceUrl).trim(),
+    oauthReady: Boolean(clientId && clientSecret && /^https?:\/\//i.test(redirectUri)),
   };
 }
 
@@ -844,8 +3114,13 @@ function integrationAuthorizationUrl(data, session, provider, env = process.env)
   authorizationUrl.searchParams.set("redirect_uri", provider.redirectUri);
   authorizationUrl.searchParams.set("response_type", "code");
   authorizationUrl.searchParams.set("scope", provider.scope);
-  authorizationUrl.searchParams.set("access_type", "offline");
-  authorizationUrl.searchParams.set("prompt", "consent");
+  for (const [key, value] of Object.entries(provider.authorizationParams || {})) {
+    authorizationUrl.searchParams.set(key, value);
+  }
+  if (provider.pkce && session.oauthPkceChallenge) {
+    authorizationUrl.searchParams.set("code_challenge", session.oauthPkceChallenge);
+    authorizationUrl.searchParams.set("code_challenge_method", "S256");
+  }
   authorizationUrl.searchParams.set("state", integrationConnectionState(data, session, env));
   return authorizationUrl.toString();
 }
@@ -876,9 +3151,15 @@ function createIntegrationConnectionSession(data = {}, input = {}, options = {})
     error.code = "SKILL_NOT_FOUND";
     throw error;
   }
+  if (capability.marketplacePluginId && !capability.marketplaceInstalled) {
+    const error = new Error("Install this provider plugin in the current workspace before connecting an account.");
+    error.statusCode = 409;
+    error.code = "MARKETPLACE_PLUGIN_INSTALL_REQUIRED";
+    throw error;
+  }
   const origin = String(options.origin || "").replace(/\/+$/, "");
-  const definition = integrationConnectionDefinition(skillId, capability, options.env || process.env, origin);
-  const provider = integrationOAuthProvider(skillId, options.env || process.env, origin);
+  const definition = integrationConnectionDefinition(skillId, capability, options.env || process.env, origin, data);
+  const provider = integrationOAuthProvider(skillId, options.env || process.env, origin, data);
   const createdAt = now();
   const builtIn = ["document_office", "webapp_testing", "remotion_video", "artifact_verification"].includes(skillId);
   const session = {
@@ -886,9 +3167,11 @@ function createIntegrationConnectionSession(data = {}, input = {}, options = {})
     skillId,
     binding: integrationConnectionBinding(data, options.env || process.env),
     strategy: builtIn ? "built_in" : definition.strategy,
-    status: builtIn ? "connected" : definition.oauthReady ? "awaiting_authorization" : "guided_setup",
-    step: builtIn ? "complete" : "authorize",
+    status: builtIn ? "connected" : definition.oauthReady ? "awaiting_authorization" : definition.strategy === "oauth_admin_setup" ? "needs_config" : "guided_setup",
+    step: builtIn ? "complete" : definition.strategy === "oauth_admin_setup" ? "provider_setup" : "authorize",
     oauthNonce: crypto.randomBytes(18).toString("base64url"),
+    oauthPkceVerifier: provider.pkce ? crypto.randomBytes(64).toString("base64url") : "",
+    oauthPkceChallenge: "",
     oauthStateConsumedAt: "",
     authorizationUrl: "",
     resources: [],
@@ -901,6 +3184,9 @@ function createIntegrationConnectionSession(data = {}, input = {}, options = {})
     updatedAt: createdAt,
     expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
   };
+  if (session.oauthPkceVerifier) {
+    session.oauthPkceChallenge = crypto.createHash("sha256").update(session.oauthPkceVerifier).digest("base64url");
+  }
   if (definition.oauthReady) {
     session.authorizationUrl = integrationAuthorizationUrl(data, session, provider, options.env || process.env);
   }
@@ -946,7 +3232,7 @@ function updateIntegrationConnectionConfiguration(data = {}, sessionId = "", inp
     throw error;
   }
   const capability = getSkillCapabilityById(data, session.skillId, { includeUnreadyInstalled: true });
-  const definition = integrationConnectionDefinition(session.skillId, capability, options.env || process.env, options.origin || "");
+  const definition = integrationConnectionDefinition(session.skillId, capability, options.env || process.env, options.origin || "", data);
   const current = normalizeProfile(data.profile || {}).integrations?.[session.skillId] || {};
   const configuration = validateIntegrationConnectionConfiguration(definition, { ...input, current });
   updateSkillIntegrationConfig(data, session.skillId, { enabled: true, mode: "real", ...configuration });
@@ -980,7 +3266,7 @@ function selectIntegrationConnectionResources(data = {}, sessionId = "", input =
   session.step = "verify";
   session.updatedAt = now();
   const capability = getSkillCapabilityById(data, session.skillId, { includeUnreadyInstalled: true });
-  const definition = integrationConnectionDefinition(session.skillId, capability, options.env || process.env, options.origin || "");
+  const definition = integrationConnectionDefinition(session.skillId, capability, options.env || process.env, options.origin || "", data);
   return { session: publicIntegrationConnectionSession(session, definition) };
 }
 
@@ -994,38 +3280,93 @@ async function verifyIntegrationConnectionSession(data = {}, sessionId = "", inp
   }
   const result = await testSkillCapability(data, session.skillId, {
     mode: "real",
+    providerPreflight: true,
     timeoutMs: Number(input.timeoutMs || 12000),
   });
   const output = result.toolRun?.output || {};
-  const ok = result.toolRun?.status === "completed";
+  const capabilityBeforeVerification = getSkillCapabilityById(data, session.skillId, { includeUnreadyInstalled: true }) || {};
+  const requiresProviderVerification = Boolean(capabilityBeforeVerification.marketplacePluginId)
+    || session.strategy === "official_oauth"
+    || normalizeSkillId(session.skillId) === "google_workspace";
+  const ok = result.toolRun?.status === "completed"
+    && (!requiresProviderVerification || (output.connectionVerified === true && output.externalProviderContacted === true));
+  if (ok) {
+    updateSkillIntegrationConfig(data, session.skillId, {
+      connectionVerifiedAt: now(),
+      connectionVerificationRunId: result.toolRun?.id || "",
+      extra: {
+        ...(skillExecutionConfig(data, session.skillId).extra || {}),
+        selectedResourceIds: [...(session.selectedResourceIds || [])],
+      },
+    });
+  } else {
+    updateSkillIntegrationConfig(data, session.skillId, {
+      connectionVerifiedAt: "",
+      connectionVerificationRunId: "",
+      preserveConnectionVerification: true,
+    });
+  }
   session.status = ok ? "connected" : "needs_config";
   session.step = ok ? "complete" : "authorize";
   session.verification = {
     status: result.toolRun?.status || "blocked",
     toolRunId: result.toolRun?.id || "",
-    connectionVerified: Boolean(output.connectionVerified),
+    connectionVerified: ok && Boolean(output.connectionVerified),
     externalProviderContacted: Boolean(output.externalProviderContacted),
-    configurationPresent: ok,
+    configurationPresent: profileIntegrationReady(skillExecutionConfig(data, session.skillId), session.skillId),
     message: ok
       ? output.connectionVerified
         ? "官方服务已返回有效响应，连接完成。"
-        : "授权配置已保存并通过结构检查；首次真实任务会继续验证服务商响应。"
+        : "授权配置已保存，但真实服务商预检尚未通过。"
       : result.toolRun?.error || output.message || "连接检测未通过。",
     checkedAt: now(),
   };
   session.error = ok ? null : { code: output.code || "INTEGRATION_CONNECTION_CHECK_FAILED", message: session.verification.message };
   session.updatedAt = now();
   const capability = getSkillCapabilityById(data, session.skillId, { includeUnreadyInstalled: true });
-  const definition = integrationConnectionDefinition(session.skillId, capability, options.env || process.env, options.origin || "");
+  const definition = integrationConnectionDefinition(session.skillId, capability, options.env || process.env, options.origin || "", data);
+  const resumedMissions = ok
+    ? await resumeMissionsWaitingForPlugin(data, session.skillId, options)
+    : [];
   return {
     session: publicIntegrationConnectionSession(session, definition),
     result: session.verification,
     toolRun: result.toolRun,
     capability,
+    resumedMissions,
   };
 }
 
+async function fetchIntegrationOAuthResponse(url, options = {}, context = {}) {
+  const attempts = Math.max(1, Math.min(3, Number(context.attempts || 3)));
+  const timeoutMs = Math.max(1000, Math.min(30000, Number(context.timeoutMs || 8000)));
+  let lastError = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } catch (error) {
+      lastError = error;
+      if (attempt < attempts) {
+        await new Promise((resolve) => setTimeout(resolve, attempt * 250));
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  const error = new Error("暂时无法连接官方授权服务。请返回 lamboo 后重新连接，已经填写的平台配置不需要重复填写。");
+  error.statusCode = 503;
+  error.code = "INTEGRATION_OAUTH_PROVIDER_UNREACHABLE";
+  error.retryable = true;
+  error.provider = String(context.provider || "");
+  error.causeCode = String(lastError?.cause?.code || lastError?.code || lastError?.name || "NETWORK_ERROR");
+  throw error;
+}
+
 async function completeIntegrationOAuthCallback(data = {}, skillId = "", query = {}, options = {}) {
+  let session = null;
+  try {
   const decoded = verifyIntegrationConnectionState(data, query.state, options.env || process.env);
   if (normalizeSkillId(skillId) !== normalizeSkillId(decoded.skillId)) {
     const error = new Error("OAuth provider does not match this integration connection.");
@@ -1033,7 +3374,7 @@ async function completeIntegrationOAuthCallback(data = {}, skillId = "", query =
     error.code = "INTEGRATION_AUTH_PROVIDER_MISMATCH";
     throw error;
   }
-  const session = getIntegrationConnectionSession(data, decoded.sessionId, options);
+  session = getIntegrationConnectionSession(data, decoded.sessionId, options);
   if (session.oauthNonce !== decoded.nonce) {
     const error = new Error("OAuth state does not match the current connection transaction.");
     error.statusCode = 401;
@@ -1046,7 +3387,21 @@ async function completeIntegrationOAuthCallback(data = {}, skillId = "", query =
     error.code = "INTEGRATION_AUTH_STATE_ALREADY_USED";
     throw error;
   }
-  const provider = integrationOAuthProvider(session.skillId, options.env || process.env, options.origin || "");
+  if (query.error) {
+    session.oauthStateConsumedAt = now();
+    session.status = "needs_config";
+    session.step = "authorize";
+    session.error = {
+      code: String(query.error || "INTEGRATION_OAUTH_DENIED"),
+      message: String(query.error_description || "The provider authorization was not completed."),
+    };
+    session.updatedAt = now();
+    const error = new Error(session.error.message);
+    error.statusCode = 400;
+    error.code = "INTEGRATION_OAUTH_AUTHORIZATION_DENIED";
+    throw error;
+  }
+  const provider = integrationOAuthProvider(session.skillId, options.env || process.env, options.origin || "", data);
   if (!provider.oauthReady) {
     const error = new Error("Official OAuth is not configured for this integration.");
     error.statusCode = 409;
@@ -1061,16 +3416,30 @@ async function completeIntegrationOAuthCallback(data = {}, skillId = "", query =
     throw error;
   }
   session.oauthStateConsumedAt = now();
-  const tokenResponse = await fetch(provider.tokenUrl, {
+  const tokenBody = new URLSearchParams({
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: provider.redirectUri,
+  });
+  const tokenHeaders = {
+    "Content-Type": "application/x-www-form-urlencoded",
+    ...(provider.tokenHeaders || {}),
+  };
+  if (provider.tokenAuthMethod === "basic") {
+    tokenHeaders.Authorization = `Basic ${Buffer.from(`${provider.clientId}:${provider.clientSecret}`).toString("base64")}`;
+  } else {
+    tokenBody.set("client_id", provider.clientId);
+    tokenBody.set("client_secret", provider.clientSecret);
+  }
+  if (provider.pkce) {
+    tokenBody.set("code_verifier", session.oauthPkceVerifier || "");
+  }
+  const tokenResponse = await fetchIntegrationOAuthResponse(provider.tokenUrl, {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      client_id: provider.clientId,
-      client_secret: provider.clientSecret,
-      redirect_uri: provider.redirectUri,
-    }),
+    headers: tokenHeaders,
+    body: tokenBody,
+  }, {
+    provider: provider.id || session.skillId,
   });
   const tokenPayload = await tokenResponse.json().catch(() => ({}));
   if (!tokenResponse.ok || !tokenPayload.access_token) {
@@ -1081,39 +3450,95 @@ async function completeIntegrationOAuthCallback(data = {}, skillId = "", query =
   }
   let resourceProfile = {};
   if (provider.resourceUrl) {
-    const resourceResponse = await fetch(provider.resourceUrl, {
-      headers: { Authorization: `Bearer ${tokenPayload.access_token}` },
+    const resourceResponse = await fetchIntegrationOAuthResponse(provider.resourceUrl, {
+      headers: {
+        Authorization: `Bearer ${tokenPayload.access_token}`,
+        ...(provider.resourceHeaders || {}),
+      },
+    }, {
+      provider: provider.id || session.skillId,
     });
-    if (resourceResponse.ok) resourceProfile = await resourceResponse.json().catch(() => ({}));
+    if (!resourceResponse.ok) {
+      const error = new Error(`Official provider profile verification failed with HTTP ${resourceResponse.status}.`);
+      error.statusCode = 502;
+      error.code = "INTEGRATION_OAUTH_PROVIDER_PROFILE_FAILED";
+      throw error;
+    }
+    resourceProfile = await resourceResponse.json().catch(() => ({}));
   }
+  const profileSource = resourceProfile.profile && typeof resourceProfile.profile === "object"
+    ? resourceProfile.profile
+    : resourceProfile;
+  const profileLabel = (provider.profileLabelFields || ["email", "name", "display_name", "login", "handle"])
+    .map((field) => String(profileSource[field] || "").trim())
+    .find(Boolean) || provider.id || session.skillId;
+  const profileExternalId = String(
+    profileSource.sub
+      || profileSource.id
+      || profileSource.user_id_string
+      || profileSource.user_id
+      || profileSource.email
+      || profileSource.login
+      || "",
+  ).trim();
   updateSkillIntegrationConfig(data, session.skillId, {
     enabled: true,
     mode: "real",
     accessToken: tokenPayload.access_token,
     refreshToken: tokenPayload.refresh_token || "",
-    accountLabel: resourceProfile.email || resourceProfile.name || "Google Workspace",
-    delegatedUser: resourceProfile.email || "",
+    accountLabel: profileLabel,
+    delegatedUser: profileSource.email || "",
+    provider: provider.id || session.skillId,
+    oauthTokenExpiresAt: tokenPayload.expires_in
+      ? new Date(Date.now() + Math.max(0, Number(tokenPayload.expires_in) - 60) * 1000).toISOString()
+      : "",
   });
   session.resources = [{
     id: id("integration_resource"),
-    externalId: String(resourceProfile.sub || resourceProfile.id || resourceProfile.email || "").trim(),
-    name: String(resourceProfile.email || resourceProfile.name || "Google Workspace 账号").trim(),
-    type: "workspace_account",
+    externalId: profileExternalId,
+    name: profileLabel,
+    type: provider.resourceType || "provider_account",
   }];
+  session.oauthPkceVerifier = "";
+  session.oauthPkceChallenge = "";
   session.selectedResourceIds = [];
   session.status = "select_resource";
   session.step = "select_resource";
   session.verification = {
     status: "authorized",
-    connectionVerified: true,
+    connectionVerified: false,
     externalProviderContacted: true,
-    message: "官方账号授权成功，请选择要交给当前工作区使用的账号。",
+    message: "官方账号授权成功，请选择要交给当前工作区使用的账号；选择后将执行真实服务商预检。",
     checkedAt: now(),
   };
   session.updatedAt = now();
   const capability = getSkillCapabilityById(data, session.skillId, { includeUnreadyInstalled: true });
-  const definition = integrationConnectionDefinition(session.skillId, capability, options.env || process.env, options.origin || "");
+  const definition = integrationConnectionDefinition(session.skillId, capability, options.env || process.env, options.origin || "", data);
   return { session: publicIntegrationConnectionSession(session, definition) };
+  } catch (error) {
+    if (session && !String(error.code || "").startsWith("INTEGRATION_AUTH_")) {
+      const message = error.code === "INTEGRATION_OAUTH_PROVIDER_UNREACHABLE"
+        ? "官方授权已经返回，但 lamboo 暂时无法连接服务商完成验证。请点击“重新连接”重试。"
+        : String(error.message || "官方授权未完成，请重新连接。");
+      session.status = "needs_config";
+      session.step = "authorize";
+      session.error = {
+        code: error.code || "INTEGRATION_OAUTH_CALLBACK_FAILED",
+        message,
+        retryable: error.retryable === true || Number(error.statusCode || 0) >= 500,
+      };
+      session.verification = {
+        status: "blocked",
+        connectionVerified: false,
+        externalProviderContacted: false,
+        message,
+        checkedAt: now(),
+      };
+      session.updatedAt = now();
+      error.integrationConnectionSessionId = session.id;
+    }
+    throw error;
+  }
 }
 
 function normalizeDataForPersistence(nextData, previousData = null) {
@@ -1176,6 +3601,7 @@ function writeRuntimeData(normalizedData, reason = "saveData", options = {}) {
   }
   try {
     writeJsonAtomicSync(DATA_FILE, protectedData);
+    cacheRuntimeDataSnapshot(normalizedData);
   } catch (error) {
     if (outboxIntent) workflowWorkspaceOutbox.acknowledge(outboxIntent);
     if (rootControlOutboxIntent) workflowRootControlOutbox.acknowledge(rootControlOutboxIntent);
@@ -2206,6 +4632,47 @@ async function resolveRequestWorkspaceData(rootData = {}, req = {}, options = {}
   error.statusCode = 401;
   error.code = "ACCOUNT_LOGIN_REQUIRED";
   throw error;
+}
+
+async function resolveLiveRequestWorkspaceData(rootData = {}, req = {}, options = {}) {
+  const env = options.env || process.env;
+  const allowGuest = options.allowGuest === true;
+  if (!cloudControlPlaneBaseUrl(env)) {
+    const localAccount = resolveLocalRequestAccount(rootData, req, env);
+    const accountId = String(localAccount?.accountId || "").trim();
+    const storedWorkspace = accountId ? rootData.accountWorkspaces?.[accountId] : null;
+    if (storedWorkspace && typeof storedWorkspace === "object") {
+      // The live endpoint only reads a compact set of status fields. Returning the
+      // immutable cached workspace avoids normalizing the entire multi-megabyte
+      // account state for every heartbeat request.
+      return storedWorkspace;
+    }
+  }
+  return resolveRequestWorkspaceData(rootData, req, { ...options, allowGuest });
+}
+
+async function resolveStateSnapshotRequestWorkspaceData(rootData = {}, req = {}, options = {}) {
+  const env = options.env || process.env;
+  const allowGuest = options.allowGuest === true;
+  if (!cloudControlPlaneBaseUrl(env)) {
+    const localAccount = resolveLocalRequestAccount(rootData, req, env);
+    const accountId = String(localAccount?.accountId || "").trim();
+    const storedWorkspace = accountId ? rootData.accountWorkspaces?.[accountId] : null;
+    if (storedWorkspace && typeof storedWorkspace === "object") {
+      let byAccount = requestWorkspaceSnapshotCache.get(rootData);
+      if (!byAccount) {
+        byAccount = new Map();
+        requestWorkspaceSnapshotCache.set(rootData, byAccount);
+      }
+      if (!byAccount.has(accountId)) {
+        const workspace = normalizeRuntimeData(storedWorkspace);
+        attachWorkspaceMetadata(workspace, rootData, accountId);
+        byAccount.set(accountId, workspace);
+      }
+      return byAccount.get(accountId);
+    }
+  }
+  return resolveRequestWorkspaceData(rootData, req, { ...options, allowGuest });
 }
 
 function isRootScopedApiPath(pathname = "") {
@@ -5089,6 +7556,67 @@ function executeStructuredWorkProduct(data = {}, input = {}) {
   };
 }
 
+function executeIndustryScenarioDelivery(data = {}, input = {}) {
+  const packId = String(input.industryPackId || input.missionPlan?.industryContext?.packId || "").trim();
+  const scenarioId = String(input.scenarioId || input.missionPlan?.industryContext?.scenarioId || "").trim();
+  const pack = getIndustryPack(packId);
+  if (!pack) {
+    throw createSkillAdapterError("Industry scenario execution requires the bound customer Industry Pack.", "INDUSTRY_PACK_REQUIRED");
+  }
+  const closure = executeIndustryClosure({
+    pack,
+    scenarioId,
+    input: {
+      ...(input.scenarioInput && typeof input.scenarioInput === "object" ? input.scenarioInput : {}),
+      sourceRefs: normalizeList(
+        input.sourceRefs
+        || input.resolvedInputRefs?.map((item) => item?.ref)
+        || input.inputRefs
+        || input.missionPlan?.industryContext?.sourceRefs,
+      ),
+    },
+  });
+  if (closure.status !== "completed") {
+    const error = createSkillAdapterError(
+      closure.message || `Industry scenario ${scenarioId || "unknown"} cannot continue.`,
+      closure.code || "INDUSTRY_SCENARIO_BLOCKED",
+    );
+    error.details = closure;
+    throw error;
+  }
+  const acceptanceCriteria = normalizeList(
+    closure.qa?.acceptanceCriteria
+    || input.acceptanceCriteria
+    || input.missionPlan?.tasks?.find((task) => String(task.id || "") === String(input.workPackageId || ""))?.acceptanceCriteria,
+  );
+  const materialized = executeStructuredWorkProduct(data, {
+    ...input,
+    title: closure.scenarioTitle,
+    summary: closure.ownerOutcome,
+    content: renderIndustryClosureMarkdown(closure),
+    relativePath: `${closure.packId}-${closure.scenarioId}.md`,
+    citations: closure.sourceRefs,
+    coveredFields: ["packId", "scenarioId", "sourceRefs", "result", "qa"],
+    acceptanceCriteria,
+  });
+  return {
+    result: "industry_scenario_delivered",
+    ownerVisibleSummary: `${closure.editionName} completed the registered ${closure.scenarioTitle} scenario with traceable evidence.`,
+    packId: closure.packId,
+    editionName: closure.editionName,
+    scenarioId: closure.scenarioId,
+    scenarioTitle: closure.scenarioTitle,
+    sourceRefs: closure.sourceRefs,
+    kpis: closure.kpis,
+    qa: closure.qa,
+    closureDigest: closure.digest,
+    manifestPath: materialized.manifestPath,
+    files: materialized.files,
+    citations: closure.sourceRefs,
+    status: "completed",
+  };
+}
+
 function materializeAgentTeamsQaReport(mission = {}, task = {}, verificationOutput = {}) {
   const workPackageId = String(task.id || "").trim();
   if (!mission?.id || !workPackageId) {
@@ -7891,6 +10419,44 @@ function nodeModuleAvailable(moduleName) {
   }
 }
 
+function bundledProviderSkillCatalogEntries() {
+  return Object.values(BUNDLED_PROVIDER_PACKAGES).map((bundled) => {
+    const manifest = bundled.manifest;
+    return {
+      id: manifest.id,
+      marketplacePluginId: manifest.id,
+      provider: manifest.name,
+      name: manifest.name,
+      category: manifest.category,
+      owner: "Code Agent",
+      ownedBy: ["Code Agent", "QA Agent", "CS Agent"],
+      capabilities: manifest.capabilities,
+      configSchema: [`Official ${manifest.name} OAuth or a workspace-scoped access token`],
+      requiresConfig: true,
+      permissions: manifest.permissions.map((permission) => permission.id),
+      actionPermissions: manifest.permissions.map((permission) => ({
+        id: permission.id,
+        actions: [...(permission.actions || [])],
+        scopes: [...(permission.scopes || [])],
+        risk: permission.risk || "unspecified",
+      })),
+      adapterModes: ["mock", "real"],
+      riskLevel: manifest.permissions.some((permission) => permission.id === "network_write")
+        ? "external_write_with_approval"
+        : "external_read_only",
+      inputSchema: { type: "object", properties: { action: { type: "string" } } },
+      outputSchema: { type: "object", required: ["result", "ownerVisibleSummary"] },
+      deliverableTypes: manifest.deliverableTypes,
+      officialSkill: {
+        documentationUrl: manifest.docsUrl,
+        portalUrl: manifest.source.packageUrl,
+      },
+      providerPackageVersion: manifest.version,
+      providerPackageIntegrity: manifest.source.integrity,
+    };
+  });
+}
+
 const skillCapabilityCatalog = [
   {
     id: "composio_external_apps",
@@ -7914,7 +10480,24 @@ const skillCapabilityCatalog = [
     configSchema: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN or profile integration OAuth tokens"],
     envKeys: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"],
     alternativeEnvAny: ["GOOGLE_REFRESH_TOKEN", "GOOGLE_SERVICE_ACCOUNT_JSON"],
+    permissions: ["network_read", "network_write", "secret_read"],
+    actionPermissions: [
+      {
+        id: "network_read",
+        actions: ["get_profile", "read_gmail", "gmail_read", "list_messages", "get_gmail_message", "gmail_get", "get_gmail_message_metadata", "gmail_get_metadata", "list_drive", "drive_list", "get_drive_file", "drive_get", "get_calendar_event", "calendar_get", "list_calendar_events", "calendar_list"],
+        scopes: ["gmail.readonly", "drive.readonly", "calendar.events.read"],
+        risk: "low",
+      },
+      {
+        id: "network_write",
+        actions: ["send_email", "send_message", "append_sheet", "sheets_append", "create_calendar_event", "calendar_create", "delete_calendar_event", "calendar_delete", "create_doc", "docs_create"],
+        scopes: ["gmail.send", "sheets.write", "calendar.events.write", "docs.write"],
+        risk: "approval_required",
+      },
+    ],
+    riskLevel: "external_write_with_approval",
   },
+  ...bundledProviderSkillCatalogEntries(),
   {
     id: "document_office",
     provider: "anthropics/pdf-docx-xlsx-pptx",
@@ -8089,25 +10672,53 @@ const skillCapabilityCatalog = [
   },
 ];
 
+const SKILL_CAPABILITY_CATALOG_CACHE_TTL_MS = Math.max(
+  1000,
+  Number(process.env.LAMBOO_SKILL_CATALOG_CACHE_TTL_MS || 5000),
+);
+const skillCapabilityCatalogCache = {
+  expiresAt: 0,
+  bundledCatalog: [],
+  installedCatalog: [],
+  installedAuditItems: [],
+};
+
+function invalidateSkillCapabilityCatalogCache() {
+  skillCapabilityCatalogCache.expiresAt = 0;
+}
+
+function readSkillCapabilityCatalogSnapshot() {
+  const currentTime = Date.now();
+  if (skillCapabilityCatalogCache.expiresAt > currentTime) return skillCapabilityCatalogCache;
+  const bundledCatalog = buildCatalogFromManifests({ rootDir: SKILL_MANIFESTS_DIR });
+  const installedAuditItems = auditInstalledSkillProductionReadiness({ rootDir: INSTALLED_SKILLS_DIR }).skills || [];
+  const installedCatalog = buildCatalogFromManifests({ rootDir: INSTALLED_SKILLS_DIR })
+    .map((item) => ({
+      ...item,
+      installedSkill: true,
+    }));
+  skillCapabilityCatalogCache.bundledCatalog = bundledCatalog;
+  skillCapabilityCatalogCache.installedCatalog = installedCatalog;
+  skillCapabilityCatalogCache.installedAuditItems = installedAuditItems;
+  skillCapabilityCatalogCache.expiresAt = currentTime + SKILL_CAPABILITY_CATALOG_CACHE_TTL_MS;
+  return skillCapabilityCatalogCache;
+}
+
 function dynamicSkillCapabilityCatalog(options = {}) {
   try {
     const includeUnreadyInstalled = options.includeUnreadyInstalled === true;
-    const bundledCatalog = buildCatalogFromManifests({ rootDir: SKILL_MANIFESTS_DIR });
+    const snapshot = readSkillCapabilityCatalogSnapshot();
     const installedAuditById = new Map(
-      (auditInstalledSkillProductionReadiness({ rootDir: INSTALLED_SKILLS_DIR }).skills || [])
+      snapshot.installedAuditItems
         .map((item) => [normalizeSkillId(item.skillId), item]),
     );
-    const installedCatalog = buildCatalogFromManifests({ rootDir: INSTALLED_SKILLS_DIR })
+    const installedCatalog = snapshot.installedCatalog
       .filter((item) => (
         includeUnreadyInstalled
         || installedAuditById.get(normalizeSkillId(item.id))?.productionReady === true
-      ))
-      .map((item) => ({
-        ...item,
-        installedSkill: true,
-      }));
+      ));
     return [
-      ...bundledCatalog,
+      ...snapshot.bundledCatalog,
       ...installedCatalog,
     ];
   } catch (error) {
@@ -8127,8 +10738,8 @@ function getSkillCapabilityCatalog(options = {}) {
 
 function buildInstalledSkillAuditMap() {
   try {
-    const report = auditInstalledSkillProductionReadiness({ rootDir: INSTALLED_SKILLS_DIR });
-    return new Map((report.skills || []).map((item) => [normalizeSkillId(item.skillId), item]));
+    const snapshot = readSkillCapabilityCatalogSnapshot();
+    return new Map(snapshot.installedAuditItems.map((item) => [normalizeSkillId(item.skillId), item]));
   } catch (error) {
     console.warn("Installed skill production audit failed:", error.message);
     return new Map();
@@ -8174,11 +10785,18 @@ function profileIntegrationReady(config = {}, skillId = "") {
     case "web_research":
       return webResearchProviderConfigState(config).configured;
     case "google_workspace":
+    case "gmail":
+    case "google_drive":
+    case "google_calendar":
       return Boolean(
         config.accessToken
           || (config.refreshToken && config.clientId && config.clientSecret)
           || config.serviceAccountJson,
       );
+    case "github":
+    case "figma":
+    case "canva":
+      return Boolean(config.accessToken || (config.refreshToken && config.clientId && config.clientSecret));
     case "azure_document_intelligence":
       return Boolean(config.endpoint && (config.apiKey || config.accessToken));
     case "cloudflare_runtime":
@@ -8220,6 +10838,9 @@ function skillProductionReadiness(skill = {}, data = {}) {
   const profile = normalizeProfile(data.profile || {});
   const integration = getProfileIntegrationConfig(profile, skill.id);
   const missing = [];
+  if (skill.marketplacePluginId && skill.marketplaceInstalled === false) {
+    return { ready: false, missing: ["plugin_installation"] };
+  }
   if (skill.installedSkill) {
     const audit = skill.installedSkillAudit || null;
     if (!audit || audit.status !== "ready" || audit.productionReady === false) {
@@ -8230,6 +10851,17 @@ function skillProductionReadiness(skill = {}, data = {}) {
     }
   }
   if (integration.enabled === false) return { ready: false, missing: ["disabled"] };
+  const requiresVerifiedProviderConnection = Boolean(skill.marketplacePluginId)
+    || normalizeSkillId(skill.id) === "google_workspace";
+  if (requiresVerifiedProviderConnection) {
+    if (!profileIntegrationReady(integration, skill.id)) {
+      return { ready: false, missing: [`${skill.id}_oauth`] };
+    }
+    if (!integration.connectionVerifiedAt) {
+      return { ready: false, missing: [`${skill.id}_provider_preflight`] };
+    }
+    return { ready: true, missing };
+  }
   if (skill.profileReady?.(profile, data)) return { ready: true, missing };
   if (normalizeSkillId(skill.id) === "web_research") {
     const webState = webResearchProviderConfigState(skillExecutionConfig(data, skill.id));
@@ -8276,10 +10908,16 @@ function buildSkillCapabilityRegistry(data = {}, options = {}) {
     const normalizedSkillId = normalizeSkillId(skill.id);
     const installedSkill = isInstalledSkillCatalogItem(skill);
     const installedSkillAudit = installedSkill ? installedAuditById.get(normalizedSkillId) || null : null;
+    const marketplacePluginId = normalizeSkillId(skill.marketplacePluginId || "");
+    const marketplacePlugin = marketplacePluginId
+      ? PLUGIN_MARKETPLACE_CATALOG.find((item) => item.id === marketplacePluginId)
+      : null;
+    const marketplaceInstalled = marketplacePlugin ? isMarketplacePluginInstalled(data, marketplacePlugin) : true;
     const skillWithAudit = {
       ...skill,
       installedSkill,
       installedSkillAudit,
+      marketplaceInstalled,
     };
     const readiness = skillProductionReadiness(skillWithAudit, data);
     const profile = normalizeProfile(data.profile || {});
@@ -8299,14 +10937,25 @@ function buildSkillCapabilityRegistry(data = {}, options = {}) {
       ownedBy: skill.ownedBy || [skill.owner].filter(Boolean),
       capabilities: skill.capabilities || [],
       configSchema: skill.configSchema || [],
+      requiresConfig: skill.requiresConfig,
+      builtIn: Boolean(skill.builtIn),
+      permissions: skill.permissions || [],
+      actionPermissions: skill.actionPermissions || [],
+      officialSkill: skill.officialSkill || {},
+      marketplacePluginId,
+      marketplaceInstalled,
+      providerPackageVersion: skill.providerPackageVersion || "",
+      providerPackageIntegrity: skill.providerPackageIntegrity || "",
       enabled,
       disabled: !enabled,
       minPlan,
       currentPlan: entitlements.plan,
       allowedByPlan,
       planStatus: "included",
-      status: readiness.ready ? "ready" : "needs_config",
-      configured: readiness.ready,
+    status: readiness.ready ? "ready" : "needs_config",
+    configured: readiness.ready,
+    verified: readiness.ready,
+    effective: readiness.ready && enabled,
       missingConfig: readiness.missing,
       mockStatus: "ready",
       adapterModes: skill.adapterModes || ["mock", "real"],
@@ -8331,7 +10980,7 @@ function buildSkillCapabilityRegistry(data = {}, options = {}) {
         message: issue.message,
       })),
       riskLevel: skill.riskLevel || "",
-      nextAction: readiness.ready ? "ready_to_use" : "connect_or_authorize",
+    nextAction: readiness.ready ? "ready_to_use" : "connect_or_authorize",
       ...(webResearchState ? {
         searchProviderConfigured: webResearchState.configured,
         searchProvider: webResearchState.provider,
@@ -8501,6 +11150,65 @@ function buildSkillProductionReadinessReport(data = {}) {
   };
 }
 
+function durableExternalReceiptsForProductionAudit(data = {}) {
+  const receipts = [];
+  const seen = new Set();
+  for (const run of data.toolRuns || []) {
+    const receiptPath = String(run.invocation?.receiptPath || run.output?.invocation?.receiptPath || "").trim();
+    if (!receiptPath || seen.has(receiptPath) || !isAllowedMissionArtifactPath(receiptPath)) continue;
+    seen.add(receiptPath);
+    try {
+      if (!fs.existsSync(receiptPath) || !fs.statSync(receiptPath).isFile()) continue;
+      const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8").replace(/^\uFEFF/, ""));
+      receipts.push(receipt);
+    } catch (error) {
+      receipts.push({
+        receiptId: String(run.invocation?.receiptId || ""),
+        status: "unknown",
+        reconciliationRequired: true,
+        auditError: error.code || "RECEIPT_READ_FAILED",
+      });
+    }
+  }
+  return receipts;
+}
+
+function buildWorkspaceProductionOperationsState(data = {}, options = {}) {
+  const readiness = buildSkillProductionReadinessReport(data);
+  const tenant = currentPluginTenantContext(data);
+  const profile = normalizeSkillId(
+    options.profile
+      || data.productionOperations?.profile
+      || process.env.LAMBOO_PRODUCTION_PILOT_PROFILE
+      || "pilot",
+  );
+  const toolRuns = data.toolRuns || [];
+  const receipts = durableExternalReceiptsForProductionAudit(data);
+  const tenantAudit = auditTenantIsolation({ tenant, missions: data.missions || [], toolRuns, receipts });
+  const receiptAudit = auditExternalOperationReceipts({ toolRuns, receipts });
+  const industryProductionLoops = (data.missions || [])
+    .filter((mission) => mission.missionPlan?.missionType === "industry_production_loop")
+    .map((mission) => evaluateIndustryProductionLoop({
+      plan: mission.missionPlan,
+      toolRuns: toolRuns.filter((run) => String(run.missionId || run.invocation?.missionId || "") === String(mission.id || "")),
+      receiptAudit,
+      tenantAudit,
+    }));
+  return buildProductionOperationsState({
+    profile,
+    tenant,
+    capabilities: readiness.capabilities,
+    connections: integrationConnectionSessions(data),
+    telemetry: data.pluginProviderTelemetry || [],
+    missions: data.missions || [],
+    toolRuns,
+    receipts,
+    industryProductionLoops,
+    soakHours: Math.max(0, Number(data.productionOperations?.verifiedSoakHours || 0)),
+    targets: options.targets || {},
+  });
+}
+
 function buildSkillCapabilitiesForModel(data = {}) {
   return buildSkillCapabilityRegistry(data).map((item) => ({
     id: item.id,
@@ -8531,6 +11239,10 @@ function ownerSkillConfigLabel(value = "") {
   if (!text) return "";
   if (text.includes("disabled")) return "重新启用此能力";
   if (text.includes("google")) return "连接 Google Workspace 授权";
+  if (text.includes("github")) return "连接 GitHub 官方授权";
+  if (text.includes("figma")) return "连接 Figma 官方授权";
+  if (text.includes("canva")) return "连接 Canva 官方授权";
+  if (text.includes("plugin_installation")) return "先安装这个插件";
   if (text.includes("azure")) return "连接企业文档解析服务";
   if (text.includes("firecrawl")) return "连接网页采集服务";
   if (text.includes("cloudflare")) return "配置公网发布账号";
@@ -8575,6 +11287,17 @@ function compactSkillCapabilityForClient(item = {}) {
     installed_audit_blocked: "blocked",
     disabled: "muted",
   };
+  const normalizedId = normalizeSkillId(item.id);
+  const hasExplicitConnectionDefinition = Boolean(INTEGRATION_CONNECTION_DEFINITIONS[normalizedId]);
+  const connectionDefinition = integrationConnectionDefinition(normalizedId, item);
+  const requiresExternalConfiguration = item.requiresConfig !== false
+    && !item.builtIn
+    && Boolean((item.configSchema || []).length || item.status !== "ready");
+  const connectionSurface = requiresExternalConfiguration
+    ? (connectionDefinition.strategy === "oauth_admin_setup"
+      ? "server_admin"
+      : hasExplicitConnectionDefinition ? "guided_setup" : "server_admin")
+    : "none";
   return {
     id: item.id,
     name: item.name,
@@ -8591,6 +11314,23 @@ function compactSkillCapabilityForClient(item = {}) {
     searchProvider: item.searchProvider,
     urlFetchAvailable: item.urlFetchAvailable,
     capabilities: (item.capabilities || []).slice(0, 4),
+    requiresConfig: requiresExternalConfiguration,
+    connection: {
+      registered: true,
+      surface: connectionSurface,
+      interactive: connectionSurface === "guided_setup" || connectionDefinition.strategy === "oauth_admin_setup",
+      required: connectionSurface === "guided_setup" ? connectionDefinition.required : [],
+      administrator: connectionDefinition.administrator,
+      estimate: connectionDefinition.estimate,
+      permissions: connectionDefinition.permissions,
+      ownerAction: connectionSurface === "guided_setup"
+        ? connectionDefinition.ownerAction
+        : connectionSurface === "server_admin"
+          ? "由企业管理员按能力清单完成服务端配置；当前页面不会伪造通用 Token 表单"
+          : "无需额外连接",
+      docsUrl: connectionDefinition.docsUrl || item.officialSkill?.documentationUrl || "",
+      setupUrl: connectionDefinition.setupUrl || item.officialSkill?.portalUrl || "",
+    },
     productionStatus: readiness.status,
     productionReady: readiness.productionReady,
     productionSeverity: readiness.severity,
@@ -8615,6 +11355,11 @@ function skillOwnerSummaryForClient(item = {}) {
   const summaries = {
     composio_external_apps: "连接外部业务系统，并让 CEO 调用已授权动作。",
     google_workspace: "接入邮件、网盘、表格、日历和在线文档。",
+    gmail: "读取 Gmail，并仅在任务明确要求且通过审批后发送邮件。",
+    google_drive: "读取当前账号授权的 Google Drive 文件与元数据。",
+    github: "访问仓库、Issue 与 Pull Request；写操作仍需任务审批。",
+    figma: "读取 Figma 设计文件、元数据与评论，为设计评审和代码实现提供上下文。",
+    canva: "读取 Canva 设计，并仅在明确审批后创建新的设计。",
     document_office: "处理 PDF、Word、Excel、PPT、签名、水印和总结。",
     azure_document_intelligence: "解析复杂文档、扫描件、表格和引用来源。",
     firecrawl_web_access: "采集网页内容并监控公开页面变化。",
@@ -8641,6 +11386,7 @@ function isClientVisibleSkillCapability(item = {}) {
 
 function buildSkillCapabilitiesForClient(data = {}) {
   return buildSkillCapabilityRegistry(data)
+    .filter((item) => !item.marketplacePluginId || item.marketplaceInstalled)
     .filter(isClientVisibleSkillCapability)
     .map(compactSkillCapabilityForClient);
 }
@@ -8660,7 +11406,13 @@ function resolveCapabilitySourceResearchMode(data = {}, payload = {}) {
 function skillIdFromConfigKey(configKey = "") {
   const key = normalizeSkillId(configKey);
   if (/composio|external_app|third_party/.test(key)) return "composio_external_apps";
-  if (/(?:^|_)(?:google(?:_workspace|_drive|_calendar|_docs?|_sheets?|_mail)?|gmail|gdrive|gcal|gdocs|gsheets|gws)(?:_|$)/.test(key)) return "google_workspace";
+  if (/(?:^|_)(?:gmail|google_mail|gmail_read|gmail_send)(?:_|$)/.test(key)) return "gmail";
+  if (/(?:^|_)(?:google_drive|gdrive|drive_files|drive_metadata)(?:_|$)/.test(key)) return "google_drive";
+  if (/(?:^|_)(?:google_calendar|calendar_events|meeting_scheduling|gcal)(?:_|$)/.test(key)) return "google_calendar";
+  if (/(?:^|_)(?:google(?:_workspace|_docs?|_sheets?)?|gdocs|gsheets|gws)(?:_|$)/.test(key)) return "google_workspace";
+  if (/(?:^|_)(?:github|github_repositories|pull_requests|issues)(?:_|$)/.test(key)) return "github";
+  if (/(?:^|_)(?:figma|figma_files|figma_comments|design_to_code)(?:_|$)/.test(key)) return "figma";
+  if (/(?:^|_)(?:canva|canva_designs|visual_content)(?:_|$)/.test(key)) return "canva";
   if (/azure|document_intelligence|form_recognizer|ocr|hybrid_search|vector_search/.test(key)) return "azure_document_intelligence";
   if (/web_research|browser_search|web_search|online_research|source_discovery|source_citation|current_info|current_information|lookup|url_fetch|read_url|webpage_read/.test(key)) return "web_research";
   if (/firecrawl|crawl|scrape|web_access|page_change|website_monitor/.test(key)) return "firecrawl_web_access";
@@ -8705,6 +11457,14 @@ function missionTaskToolAccessDecision(task = {}, skillId = "") {
 function missionSkillAccessPolicy(data = {}, input = {}, skillId = "") {
   const missionId = String(input.missionId || "").trim();
   if (!missionId) return { scoped: false, passed: true, accessPolicy: {} };
+  const configuredApprovalMode = String(
+    data.profile?.approvalPolicy?.skillRuntimeApprovalMode
+      || data.profile?.approvalPolicy?.mode
+      || "request",
+  ).trim().toLowerCase();
+  const approvalMode = ["request", "delegate", "full_access", "custom"].includes(configuredApprovalMode)
+    ? configuredApprovalMode
+    : "request";
   const storedMission = (data.missions || []).find((mission) => String(mission.id || "") === missionId) || null;
   const plan = (storedMission ? getMissionPlanForExecution(storedMission) : null) || input.missionPlan || null;
   if (!plan || !Array.isArray(plan.tasks)) {
@@ -8740,7 +11500,21 @@ function missionSkillAccessPolicy(data = {}, input = {}, skillId = "") {
     const deniedToolIds = normalizeList(planAccessPolicy.deniedToolIds || planAccessPolicy.denied_tool_ids);
     const denied = deniedToolIds.some((toolId) => toolPolicyIdMatchesSkill(toolId, skillId));
     const allowed = allowedToolIds.some((toolId) => toolPolicyIdMatchesSkill(toolId, skillId));
-    if (!allowed || denied) {
+    const internalBinding = input[INTERNAL_PROVIDER_BINDING] || {};
+    const bindingFrom = normalizeSkillId(internalBinding.requestedProviderId || "");
+    const bindingAllowed = bindingFrom
+      && normalizeSkillId(internalBinding.selectedProvider?.runtimeSkillId || internalBinding.selectedProvider?.providerId) === normalizeSkillId(skillId)
+      && allowedToolIds.some((toolId) => toolPolicyIdMatchesSkill(toolId, bindingFrom));
+    const internalFallback = input[INTERNAL_PROVIDER_FALLBACK] || {};
+    const fallbackFrom = normalizeSkillId(internalFallback.providerFallbackFrom || "");
+    const fallbackDecision = internalFallback.providerFallbackDecision || {};
+    const fallbackAllowed = !denied
+      && fallbackFrom
+      && fallbackDecision.allowed === true
+      && normalizeSkillId(fallbackDecision.fromProviderId) === fallbackFrom
+      && normalizeSkillId(fallbackDecision.nextProvider?.runtimeSkillId || fallbackDecision.nextProvider?.providerId) === normalizeSkillId(skillId)
+      && allowedToolIds.some((toolId) => toolPolicyIdMatchesSkill(toolId, fallbackFrom));
+    if ((!allowed && !fallbackAllowed && !bindingAllowed) || denied) {
       return {
         scoped: true,
         passed: false,
@@ -8759,6 +11533,9 @@ function missionSkillAccessPolicy(data = {}, input = {}, skillId = "") {
       authorizedTasks: [],
       accessPolicy: {
         allowedToolIds: [normalizeSkillId(skillId)],
+        approvalMode,
+        providerBindingFrom: bindingAllowed ? bindingFrom : "",
+        providerFallbackFrom: fallbackAllowed ? fallbackFrom : "",
         deniedToolIds,
         dataClassifications: normalizeList(planAccessPolicy.dataClassifications || planAccessPolicy.data_classifications),
         requiredPermissions: Array.isArray(plan.requiredPermissions) ? plan.requiredPermissions : [],
@@ -8766,7 +11543,28 @@ function missionSkillAccessPolicy(data = {}, input = {}, skillId = "") {
     };
   }
   const decisions = tasks.map((task) => missionTaskToolAccessDecision(task, skillId));
-  const authorized = decisions.filter((decision) => decision.allowed);
+  let authorized = decisions.filter((decision) => decision.allowed);
+  const internalBinding = input[INTERNAL_PROVIDER_BINDING] || {};
+  const bindingFrom = normalizeSkillId(internalBinding.requestedProviderId || "");
+  const bindingAllowed = bindingFrom
+    && normalizeSkillId(internalBinding.selectedProvider?.runtimeSkillId || internalBinding.selectedProvider?.providerId) === normalizeSkillId(skillId);
+  if (!authorized.length && bindingAllowed) {
+    authorized = tasks
+      .map((task) => missionTaskToolAccessDecision(task, bindingFrom))
+      .filter((decision) => decision.allowed && !decision.denied);
+  }
+  const internalFallback = input[INTERNAL_PROVIDER_FALLBACK] || {};
+  const fallbackFrom = normalizeSkillId(internalFallback.providerFallbackFrom || "");
+  const fallbackDecision = internalFallback.providerFallbackDecision || {};
+  const fallbackAllowed = fallbackFrom
+    && fallbackDecision.allowed === true
+    && normalizeSkillId(fallbackDecision.fromProviderId) === fallbackFrom
+    && normalizeSkillId(fallbackDecision.nextProvider?.runtimeSkillId || fallbackDecision.nextProvider?.providerId) === normalizeSkillId(skillId);
+  if (!authorized.length && fallbackAllowed) {
+    authorized = tasks
+      .map((task) => missionTaskToolAccessDecision(task, fallbackFrom))
+      .filter((decision) => decision.allowed && !decision.denied);
+  }
   if (!authorized.length) {
     const denied = decisions.find((decision) => decision.denied);
     return {
@@ -8791,6 +11589,9 @@ function missionSkillAccessPolicy(data = {}, input = {}, skillId = "") {
     authorizedTasks,
     accessPolicy: {
       allowedToolIds: [normalizeSkillId(skillId)],
+      approvalMode,
+      providerBindingFrom: bindingAllowed ? bindingFrom : "",
+      providerFallbackFrom: fallbackAllowed ? fallbackFrom : "",
       deniedToolIds: [...new Set(authorized.flatMap((decision) => decision.deniedToolIds))],
       dataClassifications: [...new Set(authorizedTasks.flatMap((task) => normalizeList(task.accessPolicy?.dataClassifications || task.access_policy?.data_classifications)))],
       requiredPermissions: authorizedTasks.flatMap((task) => normalizeList(task.accessPolicy?.requiredPermissions || task.access_policy?.required_permissions)),
@@ -8811,6 +11612,17 @@ function explicitSkillIdsFromMissionPlan(plan = {}) {
     });
   }
   return [...ids].filter(Boolean);
+}
+
+function specificGoogleProviderIdsFromMissionPlan(plan = {}) {
+  const ids = new Set();
+  for (const deliverable of plan.deliverables || []) {
+    const source = normalizeSkillId(deliverable.sourceType || deliverable.source_type || "");
+    if (["gmail", "google_mail"].includes(source)) ids.add("gmail");
+    if (["google_drive", "gdrive"].includes(source)) ids.add("google_drive");
+    if (["google_calendar", "gcal"].includes(source)) ids.add("google_calendar");
+  }
+  return [...ids];
 }
 
 function skillIdsFromMissionPlan(plan = {}) {
@@ -8845,7 +11657,9 @@ function skillIdsFromMissionPlan(plan = {}) {
       outputFormat,
     ].map(skillIdFromConfigKey).filter(Boolean);
     mappedFromStructure.forEach((item) => ids.add(item));
-    if (["gmail", "google_workspace", "google_sheets", "google_docs", "google_drive"].includes(source)) ids.add("google_workspace");
+    if (source === "gmail") ids.add("gmail");
+    if (source === "google_drive") ids.add("google_drive");
+    if (["google_workspace", "google_sheets", "google_docs"].includes(source)) ids.add("google_workspace");
     if (["web", "url", "website", "research", "browser", "search"].includes(source)) ids.add("web_research");
     if (["crawl", "scrape", "web_access"].includes(source)) ids.add("firecrawl_web_access");
     if (["notification", "push", "sms", "chat"].includes(channel) || ["notification", "notification_plan"].includes(type)) ids.add("courier_notifications");
@@ -8878,6 +11692,27 @@ function skillIdsFromMissionPlan(plan = {}) {
   const hasWebAppDeliverable = missionPlanHasAppDeliverable(plan);
   if (hasQaTask && hasWebAppDeliverable) ids.add("webapp_testing");
   return [...ids].filter(Boolean);
+}
+
+function executionSkillIdsFromMissionPlan(plan = {}) {
+  const ids = new Set(skillIdsFromMissionPlan(plan));
+  const specificGoogleProviders = specificGoogleProviderIdsFromMissionPlan(plan);
+  if (ids.has("google_workspace") && specificGoogleProviders.length) {
+    ids.delete("google_workspace");
+    specificGoogleProviders.forEach((providerId) => ids.add(providerId));
+  }
+  return [...ids].filter(Boolean);
+}
+
+function missionPlanExecutionPolicySkillId(plan = {}, skillId = "") {
+  const normalizedSkillId = normalizeSkillId(skillId);
+  const explicitIds = new Set(explicitSkillIdsFromMissionPlan(plan).map(normalizeSkillId));
+  const specificGoogleProviders = new Set(specificGoogleProviderIdsFromMissionPlan(plan));
+  if (
+    explicitIds.has("google_workspace")
+    && specificGoogleProviders.has(normalizedSkillId)
+  ) return "google_workspace";
+  return normalizedSkillId;
 }
 
 function skillRealPreflightKind(capability = {}) {
@@ -8995,6 +11830,46 @@ async function testSkillCapability(data = {}, skillId = "", options = {}) {
         provider: capability.provider,
         connectionVerified: false,
         externalProviderContacted: false,
+      };
+    }
+  } else if (([
+    "github",
+    "google_workspace",
+    "gmail",
+    "google_drive",
+    "google_calendar",
+    "figma",
+    "canva",
+  ].includes(capability.id) || (
+    options.providerPreflight === true
+    && ["vercel_runtime", "netlify_runtime", "cloudflare_runtime"].includes(capability.id)
+  )) && (
+    capability.status === "ready"
+    || profileIntegrationReady(skillExecutionConfig(data, capability.id), capability.id)
+  )) {
+    try {
+      const output = await executeRealSkillCapability(data, capability, {
+        dryRun: true,
+        timeoutMs: Number(options.timeoutMs || 12000),
+      });
+      run.status = "completed";
+      run.output = {
+        ...output,
+        preflightType: "provider_smoke_test",
+        connectionVerified: true,
+        externalProviderContacted: true,
+        safeToExecute: true,
+      };
+    } catch (error) {
+      run.status = "blocked";
+      run.error = error.message || `${capability.name} provider verification failed.`;
+      run.output = {
+        adapterMode: "real",
+        code: error.code || "REAL_ADAPTER_PROVIDER_REJECTED",
+        provider: capability.provider,
+        connectionVerified: false,
+        externalProviderContacted: true,
+        safeToExecute: false,
       };
     }
   } else if (capability.status === "ready") {
@@ -9299,6 +12174,31 @@ function skillEnvConfig(skillId = "") {
         refreshToken: env.GOOGLE_REFRESH_TOKEN || "",
         serviceAccountJson: env.GOOGLE_SERVICE_ACCOUNT_JSON || "",
       };
+    case "gmail":
+    case "google_drive":
+      return {
+        clientId: env.GOOGLE_CLIENT_ID || env.LAMBOO_GOOGLE_OAUTH_CLIENT_ID || "",
+        clientSecret: env.GOOGLE_CLIENT_SECRET || env.LAMBOO_GOOGLE_OAUTH_CLIENT_SECRET || "",
+        refreshToken: env.GOOGLE_REFRESH_TOKEN || "",
+      };
+    case "github":
+      return {
+        accessToken: env.GITHUB_TOKEN || "",
+        clientId: env.GITHUB_CLIENT_ID || env.LAMBOO_GITHUB_OAUTH_CLIENT_ID || "",
+        clientSecret: env.GITHUB_CLIENT_SECRET || env.LAMBOO_GITHUB_OAUTH_CLIENT_SECRET || "",
+      };
+    case "figma":
+      return {
+        accessToken: env.FIGMA_ACCESS_TOKEN || env.FIGMA_TOKEN || "",
+        clientId: env.FIGMA_CLIENT_ID || env.LAMBOO_FIGMA_OAUTH_CLIENT_ID || "",
+        clientSecret: env.FIGMA_CLIENT_SECRET || env.LAMBOO_FIGMA_OAUTH_CLIENT_SECRET || "",
+      };
+    case "canva":
+      return {
+        accessToken: env.CANVA_ACCESS_TOKEN || "",
+        clientId: env.CANVA_CLIENT_ID || env.LAMBOO_CANVA_OAUTH_CLIENT_ID || "",
+        clientSecret: env.CANVA_CLIENT_SECRET || env.LAMBOO_CANVA_OAUTH_CLIENT_SECRET || "",
+      };
     case "azure_document_intelligence":
       return {
         endpoint: env.AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT || "",
@@ -9320,7 +12220,11 @@ function skillEnvConfig(skillId = "") {
     case "cloudflare_runtime":
       return { apiKey: env.CLOUDFLARE_API_TOKEN || "", accountId: env.CLOUDFLARE_ACCOUNT_ID || "" };
     case "vercel_runtime":
-      return { accessToken: env.VERCEL_TOKEN || "", accountId: env.VERCEL_TEAM_ID || "" };
+      return {
+        accessToken: env.VERCEL_TOKEN || "",
+        accountId: env.VERCEL_TEAM_ID || "",
+        apiBaseUrl: String(env.VERCEL_API_BASE_URL || "https://api.vercel.com").replace(/\/+$/, ""),
+      };
     case "netlify_runtime":
       return { accessToken: env.NETLIFY_AUTH_TOKEN || "", projectId: env.NETLIFY_SITE_ID || "" };
     case "courier_notifications":
@@ -9526,6 +12430,32 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 20000) {
   }
 }
 
+async function fetchReadOnlyJsonWithRetry(url, options = {}, timeoutMs = 12000, attempts = 2) {
+  const safeAttempts = Math.max(1, Math.min(3, Number(attempts || 2)));
+  let lastError = null;
+  for (let attempt = 1; attempt <= safeAttempts; attempt += 1) {
+    try {
+      return await fetchJsonWithTimeout(url, { ...options, method: "GET" }, timeoutMs);
+    } catch (error) {
+      lastError = error;
+      const retryable = error?.name === "AbortError"
+        || error?.name === "TimeoutError"
+        || (error instanceof TypeError && !error?.output?.statusCode);
+      if (!retryable) throw error;
+      if (attempt >= safeAttempts) break;
+      await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+    }
+  }
+  throw createSkillAdapterError(
+    "暂时无法连接官方服务完成只读检测，请检查本机网络后重试；已经完成的授权不会丢失。",
+    "REAL_ADAPTER_PROVIDER_UNREACHABLE",
+    {
+      retryable: true,
+      cause: String(lastError?.message || "provider_unreachable"),
+    },
+  );
+}
+
 async function fetchWithMetaTimeout(url, options = {}, timeoutMs = 20000) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -9582,11 +12512,19 @@ function parseGoogleServiceAccountConfig(raw = "") {
   }
 }
 
-async function resolveGoogleWorkspaceAccessToken(config = {}) {
-  if (config.accessToken) return config.accessToken;
+async function resolveGoogleWorkspaceAccessToken(config = {}, skillId = "google_workspace", data = null) {
+  const accessTokenExpired = config.oauthTokenExpiresAt
+    ? Date.parse(config.oauthTokenExpiresAt) <= Date.now()
+    : false;
+  if (config.accessToken && !accessTokenExpired) return config.accessToken;
   if (config.refreshToken) {
-    const clientId = requireSkillInput(config.clientId, "Google Workspace refresh-token flow needs GOOGLE_CLIENT_ID.", "REAL_ADAPTER_CONFIG_REQUIRED");
-    const clientSecret = requireSkillInput(config.clientSecret, "Google Workspace refresh-token flow needs GOOGLE_CLIENT_SECRET.", "REAL_ADAPTER_CONFIG_REQUIRED");
+    const provider = integrationOAuthProvider(
+      skillId,
+      process.env,
+      process.env.LAMBOO_PUBLIC_APP_URL || process.env.PUBLIC_APP_URL || "http://127.0.0.1:4179",
+    );
+    const clientId = requireSkillInput(config.clientId || provider.clientId, "Google Workspace refresh-token flow needs GOOGLE_CLIENT_ID.", "REAL_ADAPTER_CONFIG_REQUIRED");
+    const clientSecret = requireSkillInput(config.clientSecret || provider.clientSecret, "Google Workspace refresh-token flow needs GOOGLE_CLIENT_SECRET.", "REAL_ADAPTER_CONFIG_REQUIRED");
     const token = await fetchJsonWithTimeout("https://oauth2.googleapis.com/token", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -9597,7 +12535,18 @@ async function resolveGoogleWorkspaceAccessToken(config = {}) {
         grant_type: "refresh_token",
       }).toString(),
     });
-    return requireSkillInput(token?.access_token, "Google OAuth refresh response did not include access_token.", "REAL_ADAPTER_HTTP_FAILED");
+    const accessToken = requireSkillInput(token?.access_token, "Google OAuth refresh response did not include access_token.", "REAL_ADAPTER_HTTP_FAILED");
+    if (data) {
+      updateSkillIntegrationConfig(data, skillId, {
+        accessToken,
+        refreshToken: token?.refresh_token || config.refreshToken,
+        oauthTokenExpiresAt: token?.expires_in
+          ? new Date(Date.now() + Math.max(0, Number(token.expires_in) - 60) * 1000).toISOString()
+          : "",
+        preserveConnectionVerification: true,
+      });
+    }
+    return accessToken;
   }
   if (config.serviceAccountJson) {
     const serviceAccount = parseGoogleServiceAccountConfig(config.serviceAccountJson);
@@ -9640,6 +12589,59 @@ async function resolveGoogleWorkspaceAccessToken(config = {}) {
     "REAL_ADAPTER_CONFIG_REQUIRED",
     { missingConfig: ["google_workspace_oauth"] },
   );
+}
+
+async function resolveProviderAccessToken(skillId = "", config = {}, data = null) {
+  const normalizedId = normalizeSkillId(skillId);
+  if (["google_workspace", "gmail", "google_drive", "google_calendar"].includes(normalizedId)) {
+    return resolveGoogleWorkspaceAccessToken(config, normalizedId, data);
+  }
+  const accessTokenExpired = config.oauthTokenExpiresAt
+    ? Date.parse(config.oauthTokenExpiresAt) <= Date.now()
+    : false;
+  if (config.accessToken && !accessTokenExpired) return config.accessToken;
+  if (!config.refreshToken) {
+    throw createSkillAdapterError(
+      `${normalizedId} real adapter needs an OAuth access token or refresh-token configuration.`,
+      "REAL_ADAPTER_CONFIG_REQUIRED",
+      { missingConfig: [`${normalizedId}_oauth`] },
+    );
+  }
+  const provider = integrationOAuthProvider(normalizedId, {
+    ...process.env,
+    [`LAMBOO_${normalizedId.toUpperCase()}_OAUTH_CLIENT_ID`]: config.clientId || "",
+    [`LAMBOO_${normalizedId.toUpperCase()}_OAUTH_CLIENT_SECRET`]: config.clientSecret || "",
+  }, process.env.LAMBOO_PUBLIC_APP_URL || process.env.PUBLIC_APP_URL || "http://127.0.0.1:4179");
+  const tokenBody = new URLSearchParams({
+    grant_type: "refresh_token",
+    refresh_token: config.refreshToken,
+  });
+  const headers = { "Content-Type": "application/x-www-form-urlencoded", ...(provider.tokenHeaders || {}) };
+  if (provider.tokenAuthMethod === "basic") {
+    const clientId = requireSkillInput(config.clientId || provider.clientId, `${normalizedId} refresh needs clientId.`, "REAL_ADAPTER_CONFIG_REQUIRED");
+    const clientSecret = requireSkillInput(config.clientSecret || provider.clientSecret, `${normalizedId} refresh needs clientSecret.`, "REAL_ADAPTER_CONFIG_REQUIRED");
+    headers.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+  } else {
+    tokenBody.set("client_id", requireSkillInput(config.clientId || provider.clientId, `${normalizedId} refresh needs clientId.`, "REAL_ADAPTER_CONFIG_REQUIRED"));
+    tokenBody.set("client_secret", requireSkillInput(config.clientSecret || provider.clientSecret, `${normalizedId} refresh needs clientSecret.`, "REAL_ADAPTER_CONFIG_REQUIRED"));
+  }
+  const response = await fetchJsonWithTimeout(provider.tokenUrl, {
+    method: "POST",
+    headers,
+    body: tokenBody.toString(),
+  });
+  const accessToken = requireSkillInput(response?.access_token, `${normalizedId} refresh response did not include access_token.`, "REAL_ADAPTER_HTTP_FAILED");
+  if (data) {
+    updateSkillIntegrationConfig(data, normalizedId, {
+      accessToken,
+      refreshToken: response?.refresh_token || config.refreshToken,
+      oauthTokenExpiresAt: response?.expires_in
+        ? new Date(Date.now() + Math.max(0, Number(response.expires_in) - 60) * 1000).toISOString()
+        : "",
+      preserveConnectionVerification: true,
+    });
+  }
+  return accessToken;
 }
 
 function normalizePlaywrightSteps(input = {}) {
@@ -12324,6 +15326,218 @@ async function executeRealSkillCapability(data = {}, capability = {}, input = {}
     provider: capability.provider,
   };
   switch (capability.id) {
+    case "github": {
+      const token = await resolveProviderAccessToken("github", config, data);
+      const headers = {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
+        "User-Agent": "lamboo-provider-runtime/1.0",
+        "X-GitHub-Api-Version": "2022-11-28",
+      };
+      const action = String(input.action || "list_repositories").toLowerCase();
+      if (input.dryRun || action === "get_current_user") {
+        const user = await fetchJsonWithTimeout("https://api.github.com/user", { headers });
+        return {
+          ...base,
+          result: "github_account_verified",
+          ownerVisibleSummary: `GitHub account ${user?.login || ""} was verified.`,
+          account: { id: String(user?.id || ""), login: user?.login || "", url: user?.html_url || "" },
+        };
+      }
+      if (action === "list_issues" || action === "list_pull_requests") {
+        const owner = requireSkillInput(input.owner, "GitHub repository action needs owner.");
+        const repository = requireSkillInput(input.repository || input.repo, "GitHub repository action needs repository.");
+        const query = new URLSearchParams({
+          state: String(input.state || "open"),
+          per_page: String(Math.max(1, Math.min(100, Number(input.limit || 20)))),
+        });
+        if (action === "list_pull_requests") query.set("pulls", "true");
+        const endpoint = action === "list_pull_requests" ? "pulls" : "issues";
+        const records = await fetchJsonWithTimeout(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/${endpoint}?${query}`, { headers });
+        return { ...base, result: endpoint === "pulls" ? "pull_requests_listed" : "issues_listed", ownerVisibleSummary: `GitHub returned ${records?.length || 0} ${endpoint}.`, records };
+      }
+      if (action === "create_issue") {
+        const owner = requireSkillInput(input.owner, "GitHub issue creation needs owner.");
+        const repository = requireSkillInput(input.repository || input.repo, "GitHub issue creation needs repository.");
+        const title = requireSkillInput(input.title, "GitHub issue creation needs title.");
+        const idempotencyDigest = crypto.createHash("sha256").update(String(input.idempotencyKey || "")).digest("hex");
+        const issueBody = `${String(input.body || "")}\n\n<!-- lamboo-idempotency:${idempotencyDigest} -->`.trim();
+        const issue = await fetchJsonWithTimeout(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/issues`, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ title, body: issueBody, labels: normalizeList(input.labels) }),
+        });
+        return { ...base, result: "github_issue_created", ownerVisibleSummary: `GitHub Issue #${issue?.number || ""} was created.`, issue };
+      }
+      const query = new URLSearchParams({
+        visibility: String(input.visibility || "all"),
+        affiliation: String(input.affiliation || "owner,collaborator,organization_member"),
+        sort: "updated",
+        per_page: String(Math.max(1, Math.min(100, Number(input.limit || 20)))),
+      });
+      const repositories = await fetchJsonWithTimeout(`https://api.github.com/user/repos?${query}`, { headers });
+      return { ...base, result: "github_repositories_listed", ownerVisibleSummary: `GitHub returned ${repositories?.length || 0} repositories.`, repositories };
+    }
+    case "gmail": {
+      const accessToken = await resolveProviderAccessToken("gmail", config, data);
+      const headers = { Authorization: `Bearer ${accessToken}` };
+      const action = String(input.action || "list_messages").toLowerCase();
+      if (input.dryRun || action === "get_profile") {
+        const profile = await fetchJsonWithTimeout("https://gmail.googleapis.com/gmail/v1/users/me/profile", { headers });
+        return { ...base, result: "gmail_account_verified", ownerVisibleSummary: `Gmail account ${profile?.emailAddress || ""} was verified.`, profile };
+      }
+      if (action === "send_message" || action === "send_email") {
+        const to = requireSkillInput(input.to || firstDeliverable(input).recipient, "Gmail send action needs a recipient.");
+        const idempotencyDigest = crypto.createHash("sha256").update(String(input.idempotencyKey || "")).digest("hex");
+        const messageId = `<lamboo.${idempotencyDigest}@mission.lamboo>`;
+        const raw = Buffer.from(`To: ${to}\r\nSubject: ${input.subject || "AI CEO delivery"}\r\nMessage-ID: ${messageId}\r\nX-Lamboo-Idempotency-Key: ${idempotencyDigest}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${input.body || "Delivery from AI CEO."}`, "utf8")
+          .toString("base64url");
+        const message = await fetchJsonWithTimeout("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ raw }),
+        });
+        return { ...base, result: "gmail_message_sent", ownerVisibleSummary: "Gmail accepted the approved message.", message, messageId };
+      }
+      const query = new URLSearchParams({ maxResults: String(Math.max(1, Math.min(100, Number(input.limit || 10)))) });
+      if (input.query) query.set("q", String(input.query));
+      const messages = await fetchJsonWithTimeout(`https://gmail.googleapis.com/gmail/v1/users/me/messages?${query}`, { headers });
+      return { ...base, result: "gmail_messages_listed", ownerVisibleSummary: `Gmail returned ${messages?.messages?.length || 0} message references.`, messages };
+    }
+    case "google_drive": {
+      const accessToken = await resolveProviderAccessToken("google_drive", config, data);
+      const headers = { Authorization: `Bearer ${accessToken}` };
+      const action = String(input.action || "list_files").toLowerCase();
+      if (input.dryRun || action === "get_about") {
+        const about = await fetchJsonWithTimeout("https://www.googleapis.com/drive/v3/about?fields=user", { headers });
+        return { ...base, result: "google_drive_account_verified", ownerVisibleSummary: `Google Drive account ${about?.user?.emailAddress || ""} was verified.`, about };
+      }
+      if (action === "get_file") {
+        const fileId = requireSkillInput(input.fileId, "Google Drive get_file needs fileId.");
+        const file = await fetchJsonWithTimeout(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,modifiedTime,webViewLink,size,owners`, { headers });
+        return { ...base, result: "google_drive_file_fetched", ownerVisibleSummary: `Google Drive file ${file?.name || fileId} was fetched.`, file };
+      }
+      const query = new URLSearchParams({
+        pageSize: String(Math.max(1, Math.min(100, Number(input.limit || 20)))),
+        fields: "nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink,size,owners)",
+      });
+      if (input.query) query.set("q", String(input.query));
+      const files = await fetchJsonWithTimeout(`https://www.googleapis.com/drive/v3/files?${query}`, { headers });
+      return { ...base, result: "google_drive_files_listed", ownerVisibleSummary: `Google Drive returned ${files?.files?.length || 0} files.`, files };
+    }
+    case "google_calendar": {
+      const accessToken = await resolveProviderAccessToken("google_calendar", config, data);
+      const headers = { Authorization: `Bearer ${accessToken}` };
+      const action = String(input.action || "list_events").toLowerCase();
+      const calendarId = String(input.calendarId || "primary").trim();
+      if (input.dryRun || action === "get_profile") {
+        const calendar = await fetchJsonWithTimeout(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}`, { headers });
+        return { ...base, result: "google_calendar_account_verified", ownerVisibleSummary: `Google Calendar ${calendar?.summary || calendarId} was verified.`, calendar };
+      }
+      if (action === "get_event") {
+        const eventId = requireSkillInput(input.eventId, "Google Calendar get_event needs eventId.");
+        const event = await fetchJsonWithTimeout(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
+          { headers },
+        );
+        return { ...base, result: "google_calendar_event_fetched", ownerVisibleSummary: `Google Calendar event ${event?.summary || eventId} was fetched.`, event };
+      }
+      if (action === "create_event") {
+        const summary = requireSkillInput(input.summary || input.title, "Google Calendar create_event needs a summary.");
+        const startValue = requireSkillInput(input.start || input.startDateTime, "Google Calendar create_event needs start.");
+        const endValue = requireSkillInput(input.end || input.endDateTime, "Google Calendar create_event needs end.");
+        const startMs = Date.parse(startValue);
+        const endMs = Date.parse(endValue);
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+          throw createSkillAdapterError("Google Calendar event end must be after a valid start.", "GOOGLE_CALENDAR_EVENT_TIME_INVALID");
+        }
+        const idempotencyDigest = crypto.createHash("sha256").update(String(input.idempotencyKey || "")).digest("hex");
+        const event = await fetchJsonWithTimeout(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            summary,
+            description: String(input.description || ""),
+            start: { dateTime: new Date(startMs).toISOString(), timeZone: String(input.timeZone || APP_TIME_ZONE) },
+            end: { dateTime: new Date(endMs).toISOString(), timeZone: String(input.timeZone || APP_TIME_ZONE) },
+            attendees: normalizeList(input.attendees).map((email) => ({ email: String(email) })),
+            extendedProperties: { private: { lambooIdempotencyKey: idempotencyDigest } },
+          }),
+        });
+        return { ...base, result: "google_calendar_event_created", ownerVisibleSummary: `Google Calendar event ${event?.summary || summary} was created.`, event };
+      }
+      if (action === "delete_event") {
+        const eventId = requireSkillInput(input.eventId, "Google Calendar delete_event needs eventId.");
+        await fetchJsonWithTimeout(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
+          { method: "DELETE", headers },
+        );
+        return {
+          ...base,
+          result: "google_calendar_event_deleted",
+          ownerVisibleSummary: "Google Calendar accepted the approved event deletion.",
+          event: { id: eventId, status: "cancelled", deleted: true },
+        };
+      }
+      const query = new URLSearchParams({
+        singleEvents: "true",
+        orderBy: "startTime",
+        maxResults: String(Math.max(1, Math.min(100, Number(input.limit || 20)))),
+        timeMin: String(input.timeMin || new Date().toISOString()),
+      });
+      if (input.timeMax) query.set("timeMax", String(input.timeMax));
+      if (input.query) query.set("q", String(input.query));
+      const events = await fetchJsonWithTimeout(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${query}`, { headers });
+      return { ...base, result: "google_calendar_events_listed", ownerVisibleSummary: `Google Calendar returned ${events?.items?.length || 0} events.`, events };
+    }
+    case "figma": {
+      const accessToken = await resolveProviderAccessToken("figma", config, data);
+      const headers = { Authorization: `Bearer ${accessToken}` };
+      const action = String(input.action || "get_file").toLowerCase();
+      if (input.dryRun || action === "get_current_user") {
+        const user = await fetchJsonWithTimeout("https://api.figma.com/v1/me", { headers });
+        return { ...base, result: "figma_account_verified", ownerVisibleSummary: `Figma account ${user?.email || user?.handle || ""} was verified.`, account: user };
+      }
+      const fileKey = requireSkillInput(input.fileKey || input.key, "Figma file action needs fileKey.");
+      const endpoint = action === "list_comments"
+        ? `https://api.figma.com/v1/files/${encodeURIComponent(fileKey)}/comments`
+        : `https://api.figma.com/v1/files/${encodeURIComponent(fileKey)}${action === "get_file_metadata" ? "/meta" : ""}`;
+      const file = await fetchJsonWithTimeout(endpoint, { headers });
+      return { ...base, result: action === "list_comments" ? "figma_comments_listed" : "figma_file_fetched", ownerVisibleSummary: `Figma ${action === "list_comments" ? "comments" : "file context"} was fetched.`, file };
+    }
+    case "canva": {
+      const accessToken = await resolveProviderAccessToken("canva", config, data);
+      const headers = { Authorization: `Bearer ${accessToken}` };
+      const action = String(input.action || "list_designs").toLowerCase();
+      if (input.dryRun || action === "get_profile") {
+        const profile = await fetchJsonWithTimeout("https://api.canva.com/rest/v1/users/me/profile", { headers });
+        return { ...base, result: "canva_account_verified", ownerVisibleSummary: `Canva account ${profile?.profile?.display_name || ""} was verified.`, profile };
+      }
+      if (action === "get_design") {
+        const designId = requireSkillInput(input.designId, "Canva get_design needs designId.");
+        const design = await fetchJsonWithTimeout(`https://api.canva.com/rest/v1/designs/${encodeURIComponent(designId)}`, { headers });
+        return { ...base, result: "canva_design_fetched", ownerVisibleSummary: `Canva design ${design?.design?.title || designId} was fetched.`, design };
+      }
+      if (action === "create_design") {
+        const title = requireSkillInput(input.title, "Canva create_design needs title.");
+        const width = Math.max(40, Math.min(8000, Number(input.width || 1080)));
+        const height = Math.max(40, Math.min(8000, Number(input.height || 1080)));
+        if (width * height > 25000000) throw createSkillAdapterError("Canva custom design exceeds the 25,000,000 pixel area limit.", "CANVA_DESIGN_SIZE_INVALID");
+        const design = await fetchJsonWithTimeout("https://api.canva.com/rest/v1/designs", {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ design_type: { type: "custom", width, height }, title }),
+        });
+        return { ...base, result: "canva_design_created", ownerVisibleSummary: `Canva design ${design?.design?.title || title} was created.`, design };
+      }
+      const query = new URLSearchParams({
+        limit: String(Math.max(1, Math.min(100, Number(input.limit || 20)))),
+        sort_by: String(input.sortBy || "modified_descending"),
+      });
+      if (input.query) query.set("query", String(input.query));
+      const designs = await fetchJsonWithTimeout(`https://api.canva.com/rest/v1/designs?${query}`, { headers });
+      return { ...base, result: "canva_designs_listed", ownerVisibleSummary: `Canva returned ${designs?.items?.length || 0} designs.`, designs };
+    }
     case "complaint_intake_normalizer": {
       return {
         ...base,
@@ -12352,6 +15566,12 @@ async function executeRealSkillCapability(data = {}, capability = {}, input = {}
       return {
         ...base,
         ...executeCaseDeliveryPackager(data, input),
+      };
+    }
+    case "industry_scenario_delivery": {
+      return {
+        ...base,
+        ...executeIndustryScenarioDelivery(data, input),
       };
     }
     case "structured_work_product": {
@@ -12964,8 +16184,9 @@ async function executeRealSkillCapability(data = {}, capability = {}, input = {}
         "Vercel real adapter needs VERCEL_TOKEN or a configured access token.",
         "REAL_ADAPTER_CONFIG_REQUIRED",
       );
+      const apiBaseUrl = String(config.apiBaseUrl || "https://api.vercel.com").replace(/\/+$/, "");
       if (input.dryRun) {
-        const user = await fetchJsonWithTimeout("https://api.vercel.com/v2/user", {
+        const user = await fetchJsonWithTimeout(`${apiBaseUrl}/v2/user`, {
           method: "GET",
           headers: { Authorization: `Bearer ${token}` },
         });
@@ -12993,7 +16214,7 @@ async function executeRealSkillCapability(data = {}, capability = {}, input = {}
       }
       const name = safeFileSlug(input.projectName || input.name || input.missionTitle || "lamboo-app").slice(0, 52);
       const teamId = String(config.accountId || input.teamId || "").trim();
-      const endpoint = `https://api.vercel.com/v13/deployments${teamId ? `?teamId=${encodeURIComponent(teamId)}` : ""}`;
+      const endpoint = `${apiBaseUrl}/v13/deployments${teamId ? `?teamId=${encodeURIComponent(teamId)}` : ""}`;
       const response = await fetchJsonWithTimeout(endpoint, {
         method: "POST",
         headers: {
@@ -13108,23 +16329,81 @@ async function executeRealSkillCapability(data = {}, capability = {}, input = {}
       };
     }
     case "google_workspace": {
-      const accessToken = await resolveGoogleWorkspaceAccessToken(config);
+      const accessToken = await resolveGoogleWorkspaceAccessToken(config, "google_workspace", data);
+      const gmailApiBaseUrl = String(
+        config.gmailApiBaseUrl
+          || process.env.GOOGLE_GMAIL_API_BASE_URL
+          || "https://gmail.googleapis.com",
+      ).replace(/\/+$/, "");
       const action = String(input.action || input.googleAction || "read_gmail").toLowerCase();
-      if (action === "send_email") {
+      if (input.dryRun || action === "get_profile") {
+        const profile = await fetchReadOnlyJsonWithRetry(`${gmailApiBaseUrl}/gmail/v1/users/me/profile`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }, Math.max(3000, Math.min(15000, Number(input.timeoutMs || 12000))), 2);
+        return {
+          ...base,
+          result: "google_workspace_account_verified",
+          ownerVisibleSummary: `Google Workspace account ${profile?.emailAddress || config.delegatedUser || ""} was verified.`,
+          profile,
+        };
+      }
+      if (action === "send_email" || action === "send_message") {
         const to = requireSkillInput(input.to || firstDeliverable(input).recipient, "Gmail send action needs a recipient.");
         const subject = input.subject || "AI CEO delivery";
         const body = input.body || input.ownerVisibleSummary || "Delivery from AI CEO.";
-        const raw = Buffer.from(`To: ${to}\r\nSubject: ${subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}`, "utf8")
+        const idempotencyDigest = crypto.createHash("sha256").update(String(input.idempotencyKey || "")).digest("hex");
+        const messageId = `<lamboo.${idempotencyDigest}@mission.lamboo>`;
+        const raw = Buffer.from(`To: ${to}\r\nSubject: ${subject}\r\nMessage-ID: ${messageId}\r\nX-Lamboo-Idempotency-Key: ${idempotencyDigest}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}`, "utf8")
           .toString("base64")
           .replace(/\+/g, "-")
           .replace(/\//g, "_")
           .replace(/=+$/g, "");
-        const response = await fetchJsonWithTimeout("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+        const response = await fetchJsonWithTimeout(`${gmailApiBaseUrl}/gmail/v1/users/me/messages/send`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
           body: JSON.stringify({ raw }),
         });
-        return { ...base, result: "gmail_sent", ownerVisibleSummary: "Email was submitted through Gmail.", gmail: response };
+        return {
+          ...base,
+          realProviderCall: true,
+          result: "gmail_sent",
+          ownerVisibleSummary: "Email was submitted through Gmail.",
+          gmail: response,
+          message: response,
+          messageId,
+        };
+      }
+      if (action === "get_gmail_message" || action === "gmail_get") {
+        const messageId = requireSkillInput(input.messageId, "Gmail message read action needs a messageId.");
+        const response = await fetchJsonWithTimeout(
+          `${gmailApiBaseUrl}/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}?format=minimal&fields=id,threadId,labelIds,internalDate`,
+          { headers: { Authorization: `Bearer ${accessToken}` } },
+        );
+        return { ...base, realProviderCall: true, result: "gmail_message_fetched", ownerVisibleSummary: "Gmail message receipt was read back.", message: response, gmail: response };
+      }
+      if (action === "get_gmail_message_metadata" || action === "gmail_get_metadata") {
+        const messageId = requireSkillInput(input.messageId, "Gmail message metadata action needs a messageId.");
+        const response = await fetchJsonWithTimeout(
+          `${gmailApiBaseUrl}/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date&fields=id,threadId,labelIds,internalDate,payload(headers)`,
+          { headers: { Authorization: `Bearer ${accessToken}` } },
+        );
+        const headers = Object.fromEntries((response?.payload?.headers || [])
+          .filter((header) => ["subject", "from", "to", "date"].includes(String(header?.name || "").toLowerCase()))
+          .map((header) => [String(header.name || "").toLowerCase(), String(header.value || "")]));
+        return {
+          ...base,
+          realProviderCall: true,
+          result: "gmail_message_metadata_fetched",
+          ownerVisibleSummary: "Gmail message metadata was read through the connected account.",
+          message: {
+            id: response?.id || "",
+            threadId: response?.threadId || "",
+            labelIds: response?.labelIds || [],
+            internalDate: response?.internalDate || "",
+            headers,
+          },
+          gmail: { id: response?.id || "", threadId: response?.threadId || "" },
+        };
       }
       if (action === "list_drive" || action === "drive_list") {
         const pageSize = Math.max(1, Math.min(100, Number(input.pageSize || 10)));
@@ -13154,11 +16433,42 @@ async function executeRealSkillCapability(data = {}, capability = {}, input = {}
         });
         return { ...base, result: "sheet_rows_appended", ownerVisibleSummary: "Rows were appended to Google Sheets.", sheets: response };
       }
+      if (action === "get_calendar_event" || action === "calendar_get") {
+        const calendarId = input.calendarId || "primary";
+        const eventId = requireSkillInput(input.eventId, "Calendar event read action needs an eventId.");
+        const response = await fetchJsonWithTimeout(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
+          { headers: { Authorization: `Bearer ${accessToken}` } },
+        );
+        return { ...base, realProviderCall: true, result: "calendar_event_fetched", ownerVisibleSummary: "Calendar event was read through Google Workspace.", event: response, calendar: response };
+      }
+      if (action === "list_calendar_events" || action === "calendar_list") {
+        const calendarId = input.calendarId || "primary";
+        const query = new URLSearchParams({
+          singleEvents: "true",
+          orderBy: "startTime",
+          maxResults: String(Math.max(1, Math.min(100, Number(input.limit || 20)))),
+          timeMin: String(input.timeMin || new Date().toISOString()),
+        });
+        if (input.timeMax) query.set("timeMax", String(input.timeMax));
+        if (input.query) query.set("q", String(input.query));
+        const response = await fetchJsonWithTimeout(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${query}`,
+          { headers: { Authorization: `Bearer ${accessToken}` } },
+        );
+        return { ...base, realProviderCall: true, result: "calendar_events_listed", ownerVisibleSummary: "Calendar events were listed through Google Workspace.", events: response };
+      }
       if (action === "create_calendar_event" || action === "calendar_create") {
         const calendarId = input.calendarId || "primary";
         const summary = requireSkillInput(input.summary || input.title, "Calendar event action needs a summary.");
         const start = requireSkillInput(input.start || input.startTime, "Calendar event action needs a start time.");
         const end = requireSkillInput(input.end || input.endTime, "Calendar event action needs an end time.");
+        const startMs = Date.parse(typeof start === "string" ? start : start.dateTime || start.date || "");
+        const endMs = Date.parse(typeof end === "string" ? end : end.dateTime || end.date || "");
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+          throw createSkillAdapterError("Calendar event end must be after a valid start.", "GOOGLE_CALENDAR_EVENT_TIME_INVALID");
+        }
+        const idempotencyDigest = crypto.createHash("sha256").update(String(input.idempotencyKey || "")).digest("hex");
         const response = await fetchJsonWithTimeout(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
@@ -13168,9 +16478,25 @@ async function executeRealSkillCapability(data = {}, capability = {}, input = {}
             start: typeof start === "string" ? { dateTime: start } : start,
             end: typeof end === "string" ? { dateTime: end } : end,
             attendees: normalizeList(input.attendees).map((email) => ({ email })),
+            extendedProperties: { private: { lambooIdempotencyKey: idempotencyDigest } },
           }),
         });
-        return { ...base, result: "calendar_event_created", ownerVisibleSummary: "Calendar event was created through Google Workspace.", calendar: response };
+        return { ...base, realProviderCall: true, result: "calendar_event_created", ownerVisibleSummary: "Calendar event was created through Google Workspace.", event: response, calendar: response };
+      }
+      if (action === "delete_calendar_event" || action === "calendar_delete") {
+        const calendarId = input.calendarId || "primary";
+        const eventId = requireSkillInput(input.eventId, "Calendar event deletion needs an eventId.");
+        await fetchJsonWithTimeout(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
+          { method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` } },
+        );
+        return {
+          ...base,
+          realProviderCall: true,
+          result: "calendar_event_deleted",
+          ownerVisibleSummary: "Google Workspace accepted the approved calendar event deletion.",
+          event: { id: eventId, status: "cancelled", deleted: true },
+        };
       }
       if (action === "create_doc" || action === "docs_create") {
         const title = requireSkillInput(input.title || firstDeliverable(input).title, "Google Docs create action needs a title.");
@@ -13181,11 +16507,15 @@ async function executeRealSkillCapability(data = {}, capability = {}, input = {}
         });
         return { ...base, result: "doc_created", ownerVisibleSummary: "Google Doc was created through Google Workspace.", docs: response };
       }
-      const response = await fetchJsonWithTimeout("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=5", {
+      const gmailQuery = new URLSearchParams({
+        maxResults: String(Math.max(1, Math.min(100, Number(input.limit || 5)))),
+      });
+      if (input.query) gmailQuery.set("q", String(input.query));
+      const response = await fetchJsonWithTimeout(`${gmailApiBaseUrl}/gmail/v1/users/me/messages?${gmailQuery}`, {
         method: "GET",
         headers: { Authorization: `Bearer ${accessToken}` },
       });
-      return { ...base, result: "gmail_read", ownerVisibleSummary: "Recent Gmail messages were fetched.", gmail: response };
+      return { ...base, realProviderCall: true, result: "gmail_read", ownerVisibleSummary: "Recent Gmail messages were fetched.", gmail: response };
     }
     case "azure_document_intelligence": {
       const endpoint = requireSkillInput(config.endpoint, "Azure Document Intelligence real adapter needs an endpoint.", "REAL_ADAPTER_CONFIG_REQUIRED").replace(/\/+$/, "");
@@ -13371,6 +16701,155 @@ async function executeRealSkillCapability(data = {}, capability = {}, input = {}
   }
 }
 
+async function probeProviderOperationReconciliation(data = {}, toolRun = {}, receipt = {}) {
+  const payload = toolRun.input?.payload || {};
+  const skillId = normalizeSkillId(toolRun.input?.skillId || receipt.invocation?.toolId || toolRun.output?.providerOperation?.skillId);
+  const action = normalizeSkillId(payload.action || receipt.invocation?.action || toolRun.output?.providerOperation?.action);
+  const idempotencyKey = String(receipt.idempotencyKey || toolRun.invocation?.idempotencyKey || "");
+  const idempotencyDigest = crypto.createHash("sha256").update(idempotencyKey).digest("hex");
+  const checkedAt = now();
+  const uncertain = (reason) => ({
+    status: "uncertain",
+    skillId,
+    action,
+    reason,
+    checkedAt,
+    retryPermitted: false,
+  });
+  if (!idempotencyKey) return uncertain("The durable receipt has no idempotency key.");
+  if (skillId === "gmail" && ["send_message", "send_email"].includes(action)) {
+    const config = skillExecutionConfig(data, skillId);
+    const accessToken = await resolveProviderAccessToken(skillId, config, data);
+    const query = new URLSearchParams({
+      q: `rfc822msgid:lamboo.${idempotencyDigest}@mission.lamboo`,
+      maxResults: "1",
+    });
+    const messages = await fetchJsonWithTimeout(`https://gmail.googleapis.com/gmail/v1/users/me/messages?${query}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const message = Array.isArray(messages?.messages) ? messages.messages[0] : null;
+    return message?.id ? {
+      status: "confirmed",
+      skillId,
+      action,
+      providerReceiptId: String(message.id),
+      output: { ...(toolRun.output || {}), message, providerReceiptId: String(message.id), externalProviderContacted: true },
+      checkedAt,
+      retryPermitted: false,
+    } : uncertain("Gmail did not return a message with the deterministic Message-ID; manual review remains required before retry.");
+  }
+  if (skillId === "github" && action === "create_issue") {
+    const config = skillExecutionConfig(data, skillId);
+    const accessToken = await resolveProviderAccessToken(skillId, config, data);
+    const owner = requireSkillInput(payload.owner, "GitHub reconciliation needs owner.");
+    const repository = requireSkillInput(payload.repository || payload.repo, "GitHub reconciliation needs repository.");
+    const query = new URLSearchParams({ q: `repo:${owner}/${repository} \"lamboo-idempotency:${idempotencyDigest}\" in:body type:issue` });
+    const result = await fetchJsonWithTimeout(`https://api.github.com/search/issues?${query}`, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${accessToken}`,
+        "User-Agent": "lamboo-provider-runtime/1.0",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+    });
+    const issue = Array.isArray(result?.items) ? result.items[0] : null;
+    return issue?.id || issue?.node_id ? {
+      status: "confirmed",
+      skillId,
+      action,
+      providerReceiptId: String(issue.node_id || issue.id),
+      output: { ...(toolRun.output || {}), issue, providerReceiptId: String(issue.node_id || issue.id), externalProviderContacted: true },
+      checkedAt,
+      retryPermitted: false,
+    } : uncertain("GitHub did not return an Issue with the operation marker; manual review remains required before retry.");
+  }
+  if (skillId === "google_calendar" && action === "create_event") {
+    const config = skillExecutionConfig(data, skillId);
+    const accessToken = await resolveProviderAccessToken(skillId, config, data);
+    const calendarId = String(payload.calendarId || "primary").trim();
+    const query = new URLSearchParams({
+      privateExtendedProperty: `lambooIdempotencyKey=${idempotencyDigest}`,
+      maxResults: "1",
+      singleEvents: "true",
+    });
+    const result = await fetchJsonWithTimeout(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${query}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const event = Array.isArray(result?.items) ? result.items[0] : null;
+    return event?.id ? {
+      status: "confirmed",
+      skillId,
+      action,
+      providerReceiptId: String(event.id),
+      output: { ...(toolRun.output || {}), event, providerReceiptId: String(event.id), externalProviderContacted: true },
+      checkedAt,
+      retryPermitted: false,
+    } : uncertain("Google Calendar did not return an event with the private idempotency property; manual review remains required before retry.");
+  }
+  return uncertain("This provider action has no automatic reconciliation adapter.");
+}
+
+async function reconcileProviderOperation(data = {}, toolRunId = "", options = {}) {
+  const toolRun = (data.toolRuns || []).find((item) => String(item.id || "") === String(toolRunId || ""));
+  if (!toolRun) {
+    const error = new Error("Provider operation ToolRun was not found.");
+    error.statusCode = 404;
+    error.code = "PROVIDER_OPERATION_TOOLRUN_NOT_FOUND";
+    throw error;
+  }
+  const receiptStore = durableReceiptStoreForMissionInput(data, toolRun.input?.payload || { missionId: toolRun.missionId });
+  const idempotencyKey = String(toolRun.invocation?.idempotencyKey || "");
+  const receipt = receiptStore?.read?.(idempotencyKey) || null;
+  if (!receipt) {
+    const error = new Error("Provider operation durable receipt was not found.");
+    error.statusCode = 404;
+    error.code = "PROVIDER_OPERATION_RECEIPT_NOT_FOUND";
+    throw error;
+  }
+  const plan = buildProviderReconciliationPlan({ toolRun, receipt });
+  if (!plan.required) return { status: "not_required", plan, receipt, toolRun, continuedOriginalMission: false };
+  const resolution = await probeProviderOperationReconciliation(data, toolRun, receipt);
+  const reconciledReceipt = receiptStore.reconcile(idempotencyKey, resolution);
+  let continuedOriginalMission = false;
+  let continuedToolRunIds = [];
+  if (resolution.status === "confirmed") {
+    toolRun.status = "completed";
+    toolRun.error = "";
+    toolRun.output = resolution.output;
+    toolRun.reconciliation = { ...resolution, receiptId: reconciledReceipt.receiptId };
+    toolRun.updatedAt = now();
+    const mission = (data.missions || []).find((item) => String(item.id || "") === String(toolRun.missionId || ""));
+    const missionPlan = mission ? getMissionPlanForExecution(mission) : null;
+    if (mission && missionPlan && options.resumeOriginalMission !== false) {
+      mission.status = "queued";
+      const continuedRuns = await executeMissionPlanCapabilityAdapters(data, mission, missionPlan, {
+        mode: "real",
+        acquireMissingCapabilities: true,
+      });
+      continuedToolRunIds = continuedRuns.map((run) => run.id).filter(Boolean);
+      continuedOriginalMission = continuedRuns.some((run) => run.status === "completed");
+      mission.recovery = {
+        status: continuedOriginalMission ? "resumed" : "ready_to_resume",
+        reason: "provider_operation_reconciled",
+        continuedOriginalMission,
+        continuedToolRunIds,
+        reconciledReceiptId: reconciledReceipt.receiptId,
+        updatedAt: now(),
+      };
+      mission.updatedAt = now();
+    }
+  }
+  return {
+    status: resolution.status === "confirmed" ? "reconciled" : "needs_manual_review",
+    plan,
+    resolution,
+    receipt: reconciledReceipt,
+    toolRun,
+    continuedOriginalMission,
+    continuedToolRunIds,
+  };
+}
+
 async function executeSkillCapability(data = {}, skillId = "", input = {}, options = {}) {
   const mode = String(options.mode || "mock").toLowerCase() === "real" ? "real" : "mock";
   const capability = getSkillCapabilityById(data, skillId, {
@@ -13388,6 +16867,34 @@ async function executeSkillCapability(data = {}, skillId = "", input = {}, optio
     status: "running",
     input: { skillId: capability.id, mode, payload: input || {} },
   });
+  const pluginPolicyId = capability.marketplacePluginId || capability.id;
+  const requestedPluginAction = String(input?.action || "").trim().toLowerCase();
+  const missionPolicy = input?.missionPlan?.pluginPolicy
+    || input?.missionPlan?.plugin_policy
+    || input?.pluginPolicy
+    || input?.plugin_policy
+    || {};
+  const pluginPolicy = effectiveWorkspacePluginPolicy(data, pluginPolicyId, {
+    action: requestedPluginAction,
+    missionPolicy,
+  });
+  run.pluginPolicy = pluginPolicy;
+  if (!pluginPolicy.enabled || (requestedPluginAction && !pluginPolicy.actionAllowed)) {
+    run.status = "blocked";
+    run.error = requestedPluginAction
+      ? "Plugin action is disabled by the effective policy."
+      : "Plugin is disabled by the effective policy.";
+    run.output = {
+      adapterMode: mode,
+      code: pluginPolicy.reason,
+      provider: capability.provider,
+      pluginPolicy,
+    };
+    run.updatedAt = now();
+    data.toolRuns = data.toolRuns || [];
+    data.toolRuns.unshift(run);
+    return { capability, toolRun: run };
+  }
   const skillAccess = missionSkillAccessPolicy(data, input || {}, capability.id);
   run.accessPolicy = skillAccess;
   if (!skillAccess.passed) {
@@ -13440,13 +16947,40 @@ async function executeSkillCapability(data = {}, skillId = "", input = {}, optio
       result: "real_execution_blocked_before_provider_call",
     };
   } else {
+    const providerActionAliases = {
+      send_email: "send_message",
+      get_profile: ["canva", "gmail", "google_calendar", "google_workspace"].includes(capability.id) ? "get_profile" : "get_current_user",
+      get_about: "get_about",
+    };
+    const requestedAction = String(input?.action || "").trim().toLowerCase();
+    const defaultProviderActions = {
+      github: "list_repositories",
+      gmail: "list_messages",
+      google_drive: "list_files",
+      google_calendar: "list_events",
+      figma: "get_file",
+      canva: "list_designs",
+    };
+    const resolvedAction = providerActionAliases[requestedAction]
+      || requestedAction
+      || defaultProviderActions[capability.id]
+      || "";
+    const actionPermissions = (capability.actionPermissions || [])
+      .filter((permission) => (permission.actions || []).map((action) => String(action || "").toLowerCase()).includes(resolvedAction))
+      .map((permission) => permission.id)
+      .filter(Boolean);
+    const operationPolicy = missionSkillOperationPolicy(data, capability.id, input || {});
     const invocation = await executeToolWithPolicy({
       descriptor: {
         ...capability,
         skillId: capability.id,
+        effect: operationPolicy.effect,
+        idempotent: operationPolicy.idempotent,
         inputSchema: capability.inputSchema || {},
         outputSchema: capability.outputSchema || {},
-        permissions: capability.permissions || capability.runtime?.permissions || [],
+        permissions: actionPermissions.length
+          ? actionPermissions
+          : capability.permissions || capability.runtime?.permissions || [],
       },
       input: input || {},
       accessPolicy: skillAccess.accessPolicy,
@@ -13469,8 +17003,20 @@ async function executeSkillCapability(data = {}, skillId = "", input = {}, optio
         maxDelayMs: Number(process.env.SKILL_TOOL_RETRY_MAX_DELAY_MS || 5000),
         jitterRatio: Number(process.env.SKILL_TOOL_RETRY_JITTER_RATIO || 0.2),
       },
+      receiptStore: durableReceiptStoreForMissionInput(data, input || {}),
+      tenant: currentPluginTenantContext(data),
       mode: "real",
-      execute: () => executeRealSkillCapability(data, capability, input || {}),
+      execute: async ({ idempotencyKey }) => {
+        const rawOutput = await executeRealSkillCapability(data, capability, { ...(input || {}), idempotencyKey });
+        if (!capability.marketplacePluginId && rawOutput?.realProviderCall !== true) return rawOutput;
+        return normalizeProviderOperationResult({
+          output: rawOutput,
+          skillId: capability.id,
+          action: resolvedAction || input?.action || "execute",
+          effect: operationPolicy.effect,
+          idempotencyKey,
+        });
+      },
     });
     run.invocation = invocation.contract || null;
     run.attempts = invocation.attempts || [];
@@ -13600,6 +17146,7 @@ function executeCapabilityAcquisition(data = {}, payload = {}) {
     manifests: payload.manifests || payload.manifest || {},
     installedBy: payload.installedBy || "Code Agent",
   });
+  invalidateSkillCapabilityCatalogCache();
   run.status = result.status === "completed" || result.status === "not_needed" ? "completed" : "blocked";
   run.output = result;
   run.error = result.status === "blocked" || result.status === "partial"
@@ -13797,6 +17344,7 @@ async function executeCapabilityAcquisitionLifecycle(data = {}, payload = {}) {
         manifests: payload.manifests || payload.manifest || {},
         installedBy: payload.installedBy || "Code Agent",
       });
+      invalidateSkillCapabilityCatalogCache();
       installedCatalog = buildCatalogFromManifests({ rootDir });
       postGap = buildCapabilityGapReport(gapPlan, [...registry, ...installedCatalog]);
       postGap = enforceAcquiredCapabilityExecutionReadiness(
@@ -14058,6 +17606,7 @@ function rollbackSkillRuntimeInstall(data = {}, payload = {}) {
         reason: "Rollback requires an explicit rollback snapshot id.",
         skillId: payload.skillId || payload.id || "",
       };
+  if (result.status === "rolled_back") invalidateSkillCapabilityCatalogCache();
   data.toolRuns = data.toolRuns || [];
   data.toolRuns.unshift(normalizeToolRun({
     tool: "skill_runtime:rollback",
@@ -14084,6 +17633,7 @@ function executeIsolatedSkillRuntimeInstall(data = {}, payload = {}) {
     executeRealInstall: Boolean(payload.executeRealInstall),
     timeoutMs: Number(payload.timeoutMs || 120000),
   });
+  if (["installed", "already_installed"].includes(result.status)) invalidateSkillCapabilityCatalogCache();
   data.toolRuns = data.toolRuns || [];
   data.toolRuns.unshift(normalizeToolRun({
     tool: "skill_runtime:isolated_install",
@@ -14273,7 +17823,8 @@ function skillExecutionModeForPlan(data = {}, skillId = "", options = {}) {
 }
 
 function buildMissionPlanSkillInput(mission = {}, plan = {}, skillId = "", options = {}) {
-  const ownedTasks = (plan.tasks || []).filter((task) => missionTaskToolAccessDecision(task, skillId).allowed);
+  const policySkillId = normalizeSkillId(options.policySkillId || skillId);
+  const ownedTasks = (plan.tasks || []).filter((task) => missionTaskToolAccessDecision(task, policySkillId).allowed);
   const videoDurationSeconds = skillId === "remotion_video" ? resolveExpectedVideoDurationSeconds(mission, plan, options) : 0;
   const fps = Math.max(12, Math.min(60, Number(options.fps || 24)));
   const activePrompt = options.prompt || getActiveMissionPrompt(mission) || mission.founderInput || "";
@@ -14305,6 +17856,20 @@ function buildMissionPlanSkillInput(mission = {}, plan = {}, skillId = "", optio
     missionPlan: plan,
     researchContext,
     priorSkillExecutions: (mission.skillExecutions || []).slice(0, 12),
+    ...(skillId === "industry_scenario_delivery"
+      ? {
+          workPackageId: String(ownedTasks[0]?.id || ""),
+          industryPackId: String(plan.industryContext?.packId || ""),
+          scenarioId: String(plan.industryContext?.scenarioId || ""),
+          scenarioInput: options.industryScenarioInput || mission.industryScenarioInput || {},
+          sourceRefs: normalizeList(
+            options.sourceRefs
+            || mission.industryScenarioSourceRefs
+            || plan.industryContext?.sourceRefs
+            || plan.contextUsed?.dataSourceIds,
+          ),
+        }
+      : {}),
     ...(skillId === "web_research"
       ? {
           action: researchUrls.length && !researchQuery ? "fetch_url" : "search",
@@ -14832,10 +18397,201 @@ function applyImageGenerationRunToMission(mission = {}, run = {}, fallbackPlan =
   return mission;
 }
 
+function missionPluginExecutionRequirements(plan = {}, data = {}) {
+  return [...missionPlanRequirementProviderMap(plan, data).keys()];
+}
+
+function pluginResolutionCheckpoint(mission = {}, plan = {}, resolution = {}) {
+  const createdAt = now();
+  return {
+    protocolVersion: PLUGIN_ORCHESTRATOR_PROTOCOL_VERSION,
+    id: `plugin_checkpoint_${crypto.createHash("sha256").update(JSON.stringify({
+      missionId: mission.id || "",
+      planId: plan.id || plan.missionId || "",
+      requested: resolution.requested || [],
+      createdAt,
+    })).digest("hex").slice(0, 20)}`,
+    missionId: mission.id || "",
+    missionPlanId: plan.id || plan.missionId || "",
+    missionStatusBeforePause: mission.status || "queued",
+    planDigest: crypto.createHash("sha256").update(JSON.stringify(plan || {})).digest("hex"),
+    resumeStrategy: "resume_exact_mission_plan_after_capability_ready_event",
+    resumeFrom: plan.workPackageGraph?.topologicalOrder?.[0] || plan.tasks?.[0]?.id || "mission_start",
+    createdAt,
+  };
+}
+
+function pluginResolutionToolRun(data = {}, mission = {}, resolution = {}, status = "completed") {
+  const run = normalizeToolRun({
+    tool: "plugin_orchestrator:resolve",
+    missionId: mission.id || "",
+    status,
+    input: { requirements: resolution.requested || [] },
+    output: resolution,
+  });
+  run.updatedAt = now();
+  data.toolRuns = data.toolRuns || [];
+  data.toolRuns.unshift(run);
+  return run;
+}
+
+function missionCapabilityConnectionSession(data = {}, providerId = "") {
+  return (data.integrationConnectionSessions || []).find((session) => (
+    normalizeSkillId(session.skillId) === normalizeSkillId(providerId)
+    && !["connected", "expired", "cancelled"].includes(session.status)
+  )) || null;
+}
+
+async function prepareMissionPluginCapabilities(data = {}, mission = {}, plan = {}, options = {}) {
+  const requirements = missionPluginExecutionRequirements(plan, data);
+  if (!requirements.length) return { status: "ready", requirements, resolution: null, toolRun: null };
+  let resolution = resolveMissionPluginCapabilities(plan, data, options);
+  const autoInstalled = [];
+  for (const item of resolution.resolutions.filter((entry) => entry.action === "auto_install_then_resume")) {
+    const catalogEntry = buildMarketplacePluginCatalogForClient(data).find((entry) => entry.id === item.providerId);
+    if (!catalogEntry || normalizePluginPricing(catalogEntry.pricing).requiresCheckout) continue;
+    const installed = installMarketplacePluginForWorkspace(data, item.providerId, "CEO delegated policy");
+    autoInstalled.push({
+      pluginId: item.providerId,
+      status: installed.installation?.status || "installed",
+      installRecordId: installed.installation?.installRecordId || "",
+    });
+  }
+  if (autoInstalled.length) resolution = resolveMissionPluginCapabilities(plan, data, options);
+  resolution = { ...resolution, autoInstalled };
+  if (resolution.status === "ready") {
+    const run = pluginResolutionToolRun(data, mission, resolution, "completed");
+    mission.pluginResolution = {
+      status: "ready",
+      resolution,
+      toolRunId: run.id,
+      autoInstalled,
+      selectedProviders: resolution.resolutions.map((item) => ({
+        requirement: item.requirement,
+        providerId: item.providerId,
+        runtimeSkillId: item.runtimeSkillId,
+        fallbackProviderIds: item.fallbackProviderIds || [],
+      })),
+      updatedAt: now(),
+    };
+    return { status: "ready", requirements, resolution, toolRun: run };
+  }
+  const setupItems = resolution.resolutions.filter((item) => (
+    ["connect_and_resume", "approve_install_then_resume", "quote_and_approve_then_resume", "blocked_by_policy"].includes(item.action)
+  ));
+  if (!setupItems.length) return { status: "acquire_missing", requirements, resolution, toolRun: null };
+  const primary = setupItems[0];
+  const catalogEntry = buildMarketplacePluginCatalogForClient(data).find((entry) => entry.id === primary.providerId) || {};
+  let connectionSession = missionCapabilityConnectionSession(data, primary.runtimeSkillId || primary.providerId);
+  if (primary.action === "connect_and_resume" && !connectionSession) {
+    try {
+      connectionSession = createIntegrationConnectionSession(data, {
+        skillId: primary.runtimeSkillId || primary.providerId,
+      }, {
+        origin: options.origin || "",
+      }).session;
+    } catch (error) {
+      connectionSession = { status: "needs_config", error: { code: error.code || "INTEGRATION_SETUP_REQUIRED" } };
+    }
+  }
+  let quote = null;
+  if (primary.action === "quote_and_approve_then_resume") {
+    quote = createPluginQuote({
+      plugin: catalogEntry,
+      workspaceId: currentPluginTenantContext(data).workspaceId,
+    });
+    ensurePluginCommerceStore(data).pluginQuotes.unshift(quote);
+  }
+  const checkpoint = pluginResolutionCheckpoint(mission, plan, resolution);
+  const run = pluginResolutionToolRun(data, mission, resolution, "blocked");
+  mission.pluginResolution = {
+    status: primary.action === "connect_and_resume" ? "waiting_connection"
+      : primary.action === "blocked_by_policy" ? "blocked_by_policy" : "waiting_approval",
+    action: primary.action,
+    providerId: primary.providerId,
+    runtimeSkillId: primary.runtimeSkillId || primary.providerId,
+    requirement: primary.requirement,
+    resolution,
+    checkpoint,
+    connectionSessionId: connectionSession?.id || "",
+    quoteId: quote?.id || "",
+    toolRunId: run.id,
+    continuedOriginalMission: false,
+    updatedAt: now(),
+  };
+  mission.status = "waiting_capability";
+  mission.ceoReply = primary.action === "connect_and_resume"
+    ? `任务已保留。${primary.providerName || primary.providerId} 已安装，需要完成账号连接和真实服务验证；连接成功后会自动继续当前任务。`
+    : primary.action === "quote_and_approve_then_resume"
+      ? `任务已保留。${primary.providerName || primary.providerId} 是付费插件，需要先确认报价；权益生效后会自动继续当前任务。`
+      : primary.action === "blocked_by_policy"
+        ? `任务已保留，但工作区策略禁止使用 ${primary.providerName || primary.providerId}。请调整策略或选择已验证的替代能力。`
+        : `任务已保留。安装 ${primary.providerName || primary.providerId} 需要老板确认权限；批准并验证后会自动继续当前任务。`;
+  mission.updatedAt = now();
+  return { status: "waiting_capability", requirements, resolution, toolRun: run, primary, connectionSession, quote };
+}
+
+function missionSkillOperationPolicy(data = {}, skillId = "", payload = {}) {
+  const capability = getSkillCapabilityById(data, skillId, { includeUnreadyInstalled: true }) || {};
+  const action = String(payload.action || "").trim().toLowerCase();
+  const actionPermissions = (capability.actionPermissions || [])
+    .filter((permission) => !action || (permission.actions || []).map((item) => String(item || "").toLowerCase()).includes(action))
+    .map((permission) => normalizeSkillId(permission.id));
+  const permissions = actionPermissions.length ? actionPermissions : (capability.permissions || []).map((item) => normalizeSkillId(item?.id || item));
+  const effect = permissions.includes("payment_write") ? "payment"
+    : permissions.includes("filesystem_delete") ? "destructive"
+      : permissions.some((item) => ["network_write", "filesystem_write", "account_automation"].includes(item)) ? "write" : "read";
+  return {
+    effect,
+    idempotent: payload.idempotent === true,
+    idempotencyKey: payload.idempotencyKey || "",
+    semanticCompatibility: payload.semanticCompatibility || "unknown",
+    allowWriteFallback: payload.allowProviderFallback === true,
+  };
+}
+
+function recordMissionPluginExecution(data = {}, provider = {}, capabilityId = "", toolRun = {}, startedAt = Date.now()) {
+  ensurePluginCommerceStore(data);
+  const telemetry = providerExecutionTelemetry({
+    provider,
+    capabilityId,
+    toolRun,
+    latencyMs: Math.max(0, Date.now() - startedAt),
+  });
+  data.pluginProviderTelemetry.unshift(telemetry);
+  data.pluginProviderTelemetry = data.pluginProviderTelemetry.slice(0, 1000);
+  const catalogEntry = buildMarketplacePluginCatalogForClient(data).find((entry) => (
+    normalizeSkillId(entry.id) === normalizeSkillId(provider.providerId || provider.id)
+  ));
+  if (!catalogEntry) return { telemetry, usage: null };
+  const entitlement = activePluginEntitlement(data, catalogEntry.id);
+  const usageResult = recordPluginUsage({ plugin: catalogEntry, entitlement, toolRun });
+  if (usageResult.recorded) {
+    const exists = data.pluginUsageLedger.some((entry) => entry.id === usageResult.record.id);
+    if (!exists) data.pluginUsageLedger.unshift(usageResult.record);
+  }
+  return { telemetry, usage: usageResult };
+}
+
 async function executeMissionPlanCapabilityAdapters(data = {}, mission = {}, plan = {}, options = {}) {
-  let skillIds = orderSkillIdsForMissionExecution(skillIdsFromMissionPlan(plan));
+  // Explicit mock execution is the isolated regression path for Skill adapters.
+  // It must not mutate workspace installations or require a real OAuth connection;
+  // production/default execution still goes through the full plugin resolver.
+  const isolatedMockExecution = String(options.mode || "").trim().toLowerCase() === "mock"
+    && options.enforcePluginSetupInMock !== true;
+  const pluginPreparation = isolatedMockExecution
+    ? {
+        status: "ready",
+        requirements: missionPluginExecutionRequirements(plan, data),
+        resolution: resolveMissionPluginCapabilities(plan, data, options),
+        toolRun: null,
+      }
+    : await prepareMissionPluginCapabilities(data, mission, plan, options);
+  if (pluginPreparation.status === "waiting_capability") return pluginPreparation.toolRun ? [pluginPreparation.toolRun] : [];
+  let skillIds = orderSkillIdsForMissionExecution(executionSkillIdsFromMissionPlan(plan));
   const runs = [];
   const payloadsByRunId = new Map();
+  const executedRuntimeSkillIds = new Set();
   const missingSkillIds = skillIds.filter((skillId) => !getSkillCapabilityById(data, skillId));
   if (missingSkillIds.length && options.acquireMissingCapabilities !== false) {
     const acquisitionResult = await executeCapabilityAcquisitionLifecycle(data, {
@@ -14876,9 +18632,17 @@ async function executeMissionPlanCapabilityAdapters(data = {}, mission = {}, pla
       }
       return runs;
     }
-    skillIds = orderSkillIdsForMissionExecution(skillIdsFromMissionPlan(plan));
+    skillIds = orderSkillIdsForMissionExecution(executionSkillIdsFromMissionPlan(plan));
   }
-  for (const skillId of skillIds) {
+  for (const requestedSkillId of skillIds) {
+    const resolution = pluginPreparation.resolution?.resolutions?.find((item) => (
+      normalizeSkillId(item.requestedProviderId || item.runtimeSkillId || item.providerId) === normalizeSkillId(requestedSkillId)
+      || normalizeSkillId(item.requirement) === normalizeSkillId(requestedSkillId)
+    ));
+    const selectedProvider = resolution?.providerCompetition?.selectedProvider || null;
+    const skillId = normalizeSkillId(selectedProvider?.runtimeSkillId || selectedProvider?.providerId || requestedSkillId);
+    if (executedRuntimeSkillIds.has(skillId)) continue;
+    executedRuntimeSkillIds.add(skillId);
     if (skillId === "webapp_testing") {
       const outputDir = mission.outputDir || mission.codeArtifact?.outputDir || "";
       const indexPath = outputDir ? path.join(outputDir, "index.html") : "";
@@ -14886,10 +18650,67 @@ async function executeMissionPlanCapabilityAdapters(data = {}, mission = {}, pla
       if ((!indexPath || !fs.existsSync(indexPath)) && requestedMode !== "mock") continue;
     }
     const mode = skillExecutionModeForPlan(data, skillId, options);
-    const payload = buildMissionPlanSkillInput(mission, plan, skillId, options);
+    const policySkillId = missionPlanExecutionPolicySkillId(plan, requestedSkillId);
+    const payload = buildMissionPlanSkillInput(mission, plan, skillId, {
+      ...options,
+      policySkillId,
+    });
+    if (
+      (selectedProvider && skillId !== normalizeSkillId(requestedSkillId))
+      || policySkillId !== skillId
+    ) {
+      Object.defineProperty(payload, INTERNAL_PROVIDER_BINDING, {
+        enumerable: false,
+        value: {
+          requestedProviderId: policySkillId,
+          selectedProvider: selectedProvider || {
+            providerId: skillId,
+            runtimeSkillId: skillId,
+          },
+          requirement: resolution?.requirement || policySkillId,
+        },
+      });
+    }
+    const startedAt = Date.now();
     const result = await executeSkillCapability(data, skillId, payload, { mode });
     runs.push(result.toolRun);
     payloadsByRunId.set(result.toolRun.id, payload);
+    const provider = resolution?.providerCompetition?.selectedProvider || {
+      providerId: skillId,
+      runtimeSkillId: skillId,
+    };
+    recordMissionPluginExecution(data, provider, resolution?.requirement || skillId, result.toolRun, startedAt);
+    if (result.toolRun.status !== "completed" && resolution?.providerCompetition?.fallbackProviders?.length) {
+      const failure = {
+        code: result.toolRun.output?.code || result.toolRun.error?.code || result.toolRun.error || "",
+        statusCode: result.toolRun.output?.statusCode || 0,
+      };
+      const fallbackDecision = buildFallbackDecision({
+        failure,
+        currentProvider: provider,
+        fallbackProviders: resolution.providerCompetition.fallbackProviders,
+        operation: missionSkillOperationPolicy(data, skillId, payload),
+      });
+      result.toolRun.fallbackDecision = fallbackDecision;
+      if (fallbackDecision.allowed) {
+        const fallbackSkillId = normalizeSkillId(fallbackDecision.nextProvider.runtimeSkillId || fallbackDecision.nextProvider.providerId);
+        const fallbackPayload = { ...payload, skillId: fallbackSkillId };
+        Object.defineProperty(fallbackPayload, INTERNAL_PROVIDER_FALLBACK, {
+          enumerable: false,
+          value: {
+            providerFallbackFrom: skillId,
+            providerFallbackDecision: fallbackDecision,
+          },
+        });
+        const fallbackStartedAt = Date.now();
+        const fallbackMode = skillExecutionModeForPlan(data, fallbackSkillId, options);
+        const fallbackResult = await executeSkillCapability(data, fallbackSkillId, fallbackPayload, { mode: fallbackMode });
+        fallbackResult.toolRun.fallbackOfToolRunId = result.toolRun.id;
+        runs.push(fallbackResult.toolRun);
+        payloadsByRunId.set(fallbackResult.toolRun.id, fallbackPayload);
+        recordMissionPluginExecution(data, fallbackDecision.nextProvider, resolution.requirement, fallbackResult.toolRun, fallbackStartedAt);
+      }
+    }
     if (
       mission && typeof mission === "object"
       && result.toolRun?.tool === "skill:web_research:execute"
@@ -14935,6 +18756,17 @@ function updateSkillIntegrationConfig(data = {}, skillId = "", patch = {}) {
   const profile = normalizeProfile(data.profile || {});
   const current = profile.integrations?.[normalizedId] || {};
   const hasExplicitEnabled = Object.prototype.hasOwnProperty.call(patch, "enabled");
+  const verificationSensitiveFields = [
+    "apiKey", "accessToken", "refreshToken", "clientId", "clientSecret", "serviceAccountJson",
+    "endpoint", "accountId", "projectId", "orgId", "tenantId", "delegatedUser", "provider",
+  ];
+  const credentialsChanged = patch.preserveConnectionVerification !== true
+    && verificationSensitiveFields.some((field) => (
+      Object.prototype.hasOwnProperty.call(patch, field)
+      && patch[field] !== undefined
+      && patch[field] !== "<configured>"
+      && String(patch[field] ?? "") !== String(current[field] ?? "")
+    ));
   const next = {
     ...current,
     enabled: hasExplicitEnabled ? !(patch.enabled === false || patch.enabled === "false") : current.enabled !== false,
@@ -14951,6 +18783,13 @@ function updateSkillIntegrationConfig(data = {}, skillId = "", patch = {}) {
     webhookUrl: String(patch.webhookUrl ?? current.webhookUrl ?? "").trim(),
     defaultRecipient: String(patch.defaultRecipient ?? current.defaultRecipient ?? "").trim(),
     provider: String(patch.provider ?? current.provider ?? "").trim(),
+    oauthTokenExpiresAt: String(patch.oauthTokenExpiresAt ?? current.oauthTokenExpiresAt ?? "").trim(),
+    connectionVerifiedAt: Object.prototype.hasOwnProperty.call(patch, "connectionVerifiedAt")
+      ? String(patch.connectionVerifiedAt || "").trim()
+      : credentialsChanged ? "" : String(current.connectionVerifiedAt || "").trim(),
+    connectionVerificationRunId: Object.prototype.hasOwnProperty.call(patch, "connectionVerificationRunId")
+      ? String(patch.connectionVerificationRunId || "").trim()
+      : credentialsChanged ? "" : String(current.connectionVerificationRunId || "").trim(),
     extra: patch.extra && typeof patch.extra === "object" && !Array.isArray(patch.extra) ? patch.extra : current.extra || {},
     updatedAt: now(),
   };
@@ -15151,7 +18990,7 @@ function setOrganizationWorkUnitsStageStatus(data = {}, mission = {}, stageKey =
       logs: [
         ...(unit.logs || []),
         { at: timestamp, level: status === "failed" ? "error" : "info", message: `${unit.roleTitle || unit.roleId} ${status}` },
-      ].slice(-20),
+      ].slice(-200),
       updatedAt: timestamp,
     });
   });
@@ -15188,7 +19027,7 @@ function setOrganizationWorkPackageStatus(data = {}, mission = {}, workPackageId
           level: ["failed", "blocked"].includes(status) ? "error" : status === "rework_required" ? "warning" : "info",
           message: `${unit.roleTitle || unit.roleId || workPackageId} ${status}`,
         },
-      ].slice(-40),
+      ].slice(-200),
       updatedAt: timestamp,
     });
   });
@@ -15209,6 +19048,14 @@ function stageKeysFromMissionPlan(plan = {}) {
       .map((task) => normalizeDispatchStage(task.stageKey || task.worker || task.agent))
       .filter(Boolean),
   )];
+}
+
+function missionPlanHasExecutableWork(plan = {}) {
+  const tasks = Array.isArray(plan?.tasks) ? plan.tasks : [];
+  const workPackages = Array.isArray(plan?.workPackageGraph?.nodes) ? plan.workPackageGraph.nodes : [];
+  return plan?.requiresUserInput !== true
+    && !missionPlanIsDirectOwnerReply(plan)
+    && (workPackages.length > 0 || tasks.length > 0);
 }
 
 function workOrdersFromMissionPlan(plan = {}) {
@@ -15868,6 +19715,18 @@ function missionPlanSchema() {
       ceoReply: { type: "string" },
       requiredCapabilities: stringArraySchema(),
       requiredTools: stringArraySchema(),
+      industryContext: {
+        type: "object",
+        properties: {
+          packId: { type: "string", enum: ["commerce", "manufacturing", "local_service"] },
+          editionName: { type: "string" },
+          scenarioId: { type: "string" },
+          scenarioTitle: { type: "string" },
+          sourceRefs: stringArraySchema(),
+        },
+        required: ["packId", "editionName", "scenarioId", "scenarioTitle", "sourceRefs"],
+        additionalProperties: false,
+      },
       executionBudget: {
         type: "object",
         properties: {
@@ -16402,6 +20261,10 @@ function recordModelGatewayUsage(data, payload = {}, options = {}) {
       providerSource: accounting.providerSource,
       billableToLamboo: accounting.billableToLamboo,
       enterpriseSecurityMode: enterpriseSecurity.mode,
+      modelRoute: payload.modelRoute || null,
+      routeTier: payload.modelRoute?.tier || "",
+      targetLatencyMs: Number(payload.modelRoute?.targetLatencyMs || 0),
+      promptRef: payload.promptRef || null,
       createdAt: now(),
     },
     ...(Array.isArray(data.modelGateway.calls) ? data.modelGateway.calls : []),
@@ -16417,17 +20280,28 @@ function recordModelGatewayUsage(data, payload = {}, options = {}) {
 }
 
 async function withModelGateway(data, payload = {}, fn, options = {}) {
-  const preflight = preflightModelGateway(data, payload, options);
+  const modelRoute = payload.modelRoute || routeModelRequest({
+    purpose: payload.reason || payload.label || "model_call",
+    provider: payload.provider || "deepseek",
+    model: payload.model || "",
+    budget: payload.budget || payload.executionBudget || {},
+    complexity: payload.complexity,
+  });
+  const routedPayload = {
+    ...payload,
+    modelRoute,
+  };
+  const preflight = preflightModelGateway(data, routedPayload, options);
   return modelGatewayRequestContext.run({
     data,
-    payload,
+    payload: routedPayload,
     enterpriseSecurity: preflight.enterpriseSecurity || null,
     accounting: preflight.accounting || null,
     env: options.env || process.env,
   }, async () => {
     const output = await fn();
     recordModelGatewayUsage(data, {
-      ...payload,
+      ...routedPayload,
       outputJson: output && typeof output === "object" ? output : null,
       outputText: typeof output === "string" ? output : "",
     }, options);
@@ -16741,7 +20615,12 @@ function parseJsonObjectFromText(text) {
       }
     }
   }
-  throw new Error("Provider did not return parseable JSON.");
+  const error = new Error("Provider did not return parseable JSON.");
+  error.name = "ModelGatewayInvalidJsonError";
+  error.code = "MODEL_GATEWAY_INVALID_JSON";
+  error.statusCode = 502;
+  error.retryable = true;
+  throw error;
 }
 
 const MODEL_MOJIBAKE_MARKERS = /[锛銆鈥鈿绔璇鍙鐢瀹鎴浠鍏缁妫楠浜鎵浣鐞绾浼绉鍔淇鍒鏂妯鐨澶鍥鍚璺閫姝锟�]/g;
@@ -16838,6 +20717,15 @@ function buildWorkerModelPayload(stageKey, mission = {}, context = {}) {
     executionProtocol: mission.workPackageContext?.executionProtocol || (stageKey === "universal" ? UNIVERSAL_EXECUTION_PROTOCOL : `legacy-${stageKey}.v1`),
     specialization: mission.workPackageContext?.specialization || mission.workPackageContext?.roleId || stageKey,
     stageKey,
+    promptRef: mission.workPackageContext?.executionProfile?.prompt
+      || mission.workPackageContext?.prompt
+      || null,
+    runtimeToolProjection: mission.workPackageContext?.executionProfile?.toolProjection
+      || mission.workPackageContext?.toolProjection
+      || [],
+    modelRoute: mission.workPackageContext?.executionProfile?.modelRoute
+      || mission.workPackageContext?.modelRoute
+      || null,
     mission: safeMission,
     context: safeContext,
   };
@@ -16958,6 +20846,30 @@ async function requestDeepSeekJson(endpoint, body, timeoutMs, options = {}) {
   }
 }
 
+function isModelRequestTimeout(error = {}) {
+  const name = String(error?.name || "").toLowerCase();
+  const code = String(error?.code || "").toLowerCase();
+  const message = String(error?.message || error || "").toLowerCase();
+  return name === "timeouterror"
+    || name === "aborterror"
+    || code === "etimedout"
+    || code === "und_err_connect_timeout"
+    || /aborted due to timeout|timed?\s*out|timeout/.test(message);
+}
+
+function normalizeModelGatewayError(error = {}, label = "model_request", timeoutMs = 0) {
+  if (!isModelRequestTimeout(error)) return error;
+  const normalized = new Error("CEO 规划等待超时，当前指令和附件已保留，可以直接重新派发。");
+  normalized.name = "ModelGatewayTimeoutError";
+  normalized.code = "MODEL_GATEWAY_TIMEOUT";
+  normalized.statusCode = 504;
+  normalized.retryable = true;
+  normalized.stage = String(label || "model_request");
+  normalized.timeoutMs = Number(timeoutMs || 0);
+  normalized.cause = error;
+  return normalized;
+}
+
 async function callDeepSeekJsonObject({
   label,
   system,
@@ -16965,8 +20877,10 @@ async function callDeepSeekJsonObject({
   schema,
   timeoutMs = Math.min(AI_TIMEOUT_MS, 60000),
   maxAttempts = 2,
+  retryOnInvalidJsonOnly = false,
   maxTokens = DEEPSEEK_STRUCTURED_MAX_TOKENS,
 }) {
+  const gatewayRoute = modelGatewayRequestContext.getStore()?.payload?.modelRoute || null;
   const providerConfig = activeModelProviderConfig("deepseek");
   const baseUrl = providerConfig.baseUrl || DEEPSEEK_BASE_URL;
   const endpoint = openAiCompatibleChatEndpoint(baseUrl);
@@ -16996,7 +20910,11 @@ async function callDeepSeekJsonObject({
     response_format: { type: "json_object" },
     thinking: { type: DEEPSEEK_THINKING },
     reasoning_effort: DEEPSEEK_REASONING_EFFORT,
-    max_tokens: Math.max(512, Math.min(32768, Number(maxTokens || DEEPSEEK_STRUCTURED_MAX_TOKENS))),
+    max_tokens: Math.max(512, Math.min(
+      32768,
+      Number(maxTokens || DEEPSEEK_STRUCTURED_MAX_TOKENS),
+      Number(gatewayRoute?.maxOutputTokens || 32768),
+    )),
     stream: false,
   };
   let lastError = null;
@@ -17028,7 +20946,13 @@ async function callDeepSeekJsonObject({
             : "The previous structured response was not parseable JSON. Rebuild the complete object from scratch, use strict JSON quoting, shorten prose, and do not emit any text outside the object.",
         ].join("\n");
         if (finishReason === "length" || finishReason === "max_tokens") {
-          throw new Error(`DeepSeek ${label || "request"} JSON was truncated at max_tokens=${body.max_tokens}.`);
+          const truncatedError = new Error(`DeepSeek ${label || "request"} JSON was truncated at max_tokens=${body.max_tokens}.`);
+          truncatedError.name = "ModelGatewayInvalidJsonError";
+          truncatedError.code = "MODEL_GATEWAY_INVALID_JSON";
+          truncatedError.statusCode = 502;
+          truncatedError.retryable = true;
+          truncatedError.finishReason = finishReason;
+          throw truncatedError;
         }
         throw error;
       }
@@ -17037,12 +20961,16 @@ async function callDeepSeekJsonObject({
       if (process.env.MODEL_GATEWAY_TRACE === "1") {
         console.error(`[model-gateway] ${label || "deepseek"} failed elapsedMs=${Date.now() - startedAt} error=${error.name || "Error"}:${error.message || error}`);
       }
-      if (attempt < attempts - 1) {
+      const canRetry = attempt < attempts - 1
+        && (!retryOnInvalidJsonOnly || error?.code === "MODEL_GATEWAY_INVALID_JSON");
+      if (canRetry) {
         await new Promise((resolve) => setTimeout(resolve, 700 * (attempt + 1)));
+      } else {
+        break;
       }
     }
   }
-  throw lastError;
+  throw normalizeModelGatewayError(lastError, label, timeoutMs);
 }
 
 async function callDeepSeekStructured(stageKey, mission, context) {
@@ -17053,18 +20981,29 @@ async function callDeepSeekStructured(stageKey, mission, context) {
     Number(process.env.DEEPSEEK_STAGE_TIMEOUT_MS || ({ design: 90000, code: 180000, qa: 120000, cs: 90000 }[stageKey] || 90000)),
   );
   const modelPayload = buildWorkerModelPayload(stageKey, mission, context);
+  const workerPromptId = stageKey === "qa"
+    ? "worker.qa"
+    : stageKey === "code"
+      ? "worker.code"
+      : stageKey === "cs"
+        ? "worker.delivery"
+        : "worker.universal";
+  const workerPrompt = renderRegisteredPrompt(workerPromptId);
   const system = stageKey === "universal"
     ? [
+        workerPrompt.text,
         "You are a dynamically staffed specialist in an AI-native company executing one independently accepted work package.",
         "Follow workPackageContext.executionProtocol, specialization, required capabilities, outputContract, acceptanceContract, access policy, budget, and dependency artifacts; do not imitate a fixed Design/Code/QA/CS pipeline.",
         "Produce the concrete result now. A plan, promise, filename, or summary is not a completed result.",
         "When files are required, return complete non-empty generatedFiles. When research is required, return traceable source URLs, capture times, and citations. When review is required, return explicit acceptanceTests with evidence and remediation.",
+        "When the output is a runnable application or code project, return the complete runtime rather than representative snippets: include an entrypoint, dependency/runtime descriptor, every locally referenced source asset, concise README start and test commands, and executable acceptance tests. Never claim a command, browser flow, screenshot, log, or test-evidence directory was executed or created unless the corresponding tool evidence or materialized file exists.",
         "For PDF delivery, provide the complete source text or Markdown; the trusted local document runtime will render the PDF. Never invent a PDF path or fake binary/base64 payload.",
         "Put owner-readable output in content and structured values in result. Never claim a tool action, delivery, deployment, or verification without concrete evidence.",
         "Use Chinese for user-facing fields and return structured JSON matching the schema.",
       ].join(" ")
     : stageKey === "qa"
       ? [
+          workerPrompt.text,
           "You are the independent QA and release-gate worker in an AI-native delivery system.",
           "Inspect the concrete codeArtifact, delivery files, tool runs, citations, counts, formats, and the newest founder request against every MissionPlan acceptance criterion.",
           "When mission.skillExecutions contains completed webapp_testing evidence, cite its executed steps, assertions, viewports, console errors, page errors, and overflow measurements; do not claim browser evidence is missing.",
@@ -17074,6 +21013,7 @@ async function callDeepSeekStructured(stageKey, mission, context) {
         ].join(" ")
       : stageKey === "code"
         ? [
+            workerPrompt.text,
             "You are the Code Agent in an AI-native delivery system.",
             "Return complete customer-reviewable files in generatedFiles, not only a file plan or prose summary.",
             "Use safe relative paths only. Use utf8 for text files and base64 only for genuinely binary files.",
@@ -17085,7 +21025,10 @@ async function callDeepSeekStructured(stageKey, mission, context) {
             "When mission.workPackageContext.reworkFeedback exists, fix every failed check using its evidence and remediation. Do not repeat the previous artifact unchanged.",
             "Use Chinese for product-facing fields and return structured JSON matching the schema.",
           ].join(" ")
-        : "You are one worker in an AI-native SMB delivery org. Return structured JSON that matches the schema. Be concrete, product-oriented, and implementation-ready. Use Chinese for user-facing fields.";
+        : [
+            workerPrompt.text,
+            "Return structured JSON that matches the schema. Be concrete, product-oriented, and implementation-ready. Use Chinese for user-facing fields.",
+          ].join(" ");
   let artifact = null;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     artifact = await callDeepSeekJsonObject({
@@ -17789,6 +21732,15 @@ function buildCeoContextMemory(prompt = "", currentMission = null, data = {}, mo
   return {
     mode,
     founderCommand: String(prompt || "").trim(),
+    ownerInputContext: extraContext.ownerInputContext && typeof extraContext.ownerInputContext === "object"
+      ? {
+          kind: String(extraContext.ownerInputContext.kind || ""),
+          missionId: String(extraContext.ownerInputContext.missionId || ""),
+          label: String(extraContext.ownerInputContext.label || ""),
+          target: String(extraContext.ownerInputContext.target || ""),
+        }
+      : null,
+    sessionBoundary: extraContext.sessionBoundary || null,
     deploymentDecision: {
       provider: normalizeDeploymentProviderId(extraContext.deploymentDecision?.provider || extraContext.deploymentTarget || ""),
       explicitlyConfirmed: Boolean(
@@ -17823,6 +21775,15 @@ function buildCeoContextMemory(prompt = "", currentMission = null, data = {}, mo
       modules: selectedIndustryPack.defaultModules,
       connectors: selectedIndustryPack.connectors,
       kpis: selectedIndustryPack.kpis,
+      sellableScenarios: (selectedIndustryPack.sellableScenarios || []).map((scenario) => ({
+        id: scenario.id,
+        title: scenario.title,
+        ownerOutcome: scenario.ownerOutcome,
+        requiredInputGroups: scenario.requiredInputGroups,
+        sourceOptions: scenario.sourceOptions,
+        kpis: scenario.kpis,
+        acceptanceCriteria: scenario.acceptanceCriteria,
+      })),
       ceoContext: buildIndustryCeoContext(selectedIndustryPack),
       productBlueprintSummary: selectedIndustryPack.productBlueprint ? {
         customerService: {
@@ -17850,6 +21811,21 @@ function buildCeoContextMemory(prompt = "", currentMission = null, data = {}, mo
     organization: organizationContextForModel(data.organizationDirectory),
     externalSkills: externalSkillRegistryForModel(),
     skillCapabilities: buildSkillCapabilitiesForModel(data),
+    pluginMarketplace: buildMarketplacePluginCatalogForClient(data).map((plugin) => ({
+      id: plugin.id,
+      name: plugin.name,
+      provider: plugin.provider,
+      category: plugin.category,
+      capabilities: plugin.capabilities || [],
+      installed: plugin.installed,
+      installable: plugin.installable,
+      effective: plugin.effective,
+      verified: plugin.verified,
+      catalogState: plugin.catalogState,
+      status: plugin.status,
+      installAction: plugin.installAction,
+      runtimeSkillId: plugin.runtimeSkillId,
+    })),
     hybridRuntime: buildHybridRuntimeState(data, {
       env: process.env,
       paths: {
@@ -18146,7 +22122,12 @@ function normalizeMissionPlanConfigKey(value = "") {
   const key = String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
   if (!key || ["none", "configured", "default", "personal_center", "unknown", "n/a"].includes(key)) return "";
   if (/composio|external_app|third_party/.test(key)) return "composio";
-  if (/(?:^|_)(?:google(?:_workspace|_drive|_calendar|_docs?|_sheets?|_mail)?|gmail|gdrive|gcal|gdocs|gsheets|gws)(?:_|$)/.test(key)) return "google_workspace";
+  if (/(?:^|_)(?:gmail|google_mail|gmail_read|gmail_send)(?:_|$)/.test(key)) return "gmail";
+  if (/(?:^|_)(?:google_drive|gdrive|drive_files|drive_metadata)(?:_|$)/.test(key)) return "google_drive";
+  if (/(?:^|_)(?:google(?:_workspace|_calendar|_docs?|_sheets?)?|gcal|gdocs|gsheets|gws)(?:_|$)/.test(key)) return "google_workspace";
+  if (/(?:^|_)(?:github|github_repositories|pull_requests|issues)(?:_|$)/.test(key)) return "github";
+  if (/(?:^|_)(?:figma|figma_files|figma_comments|design_to_code)(?:_|$)/.test(key)) return "figma";
+  if (/(?:^|_)(?:canva|canva_designs|visual_content)(?:_|$)/.test(key)) return "canva";
   if (/azure|document_intelligence|form_recognizer|ocr|hybrid_search|vector_search/.test(key)) return "azure_document_intelligence";
   if (/firecrawl|crawl|scrape|web_access|web_search/.test(key)) return "firecrawl";
   if (/playwright|webapp_testing|browser_test|qa_browser/.test(key)) return "webapp_testing";
@@ -18296,6 +22277,7 @@ function normalizeMissionPlan(raw = {}, prompt = "", contextMemory = {}) {
   };
   const declaredShouldCreateNewMission = normalizePlanBoolean(planField(raw, "shouldCreateNewMission", "should_create_new_mission", true), true);
   const requiresUserInput = normalizePlanBoolean(planField(raw, "requiresUserInput", "requires_user_input", false), false);
+  const rawIndustryContext = planAnyField(raw, ["industryContext", "industry_context"], {});
   const staffedPlan = staffMissionPlan({
     id: String(raw.id || id("plan")),
     planVersion: String(planField(raw, "planVersion", "plan_version", "mission-plan.v2") || "mission-plan.v2"),
@@ -18314,6 +22296,15 @@ function normalizeMissionPlan(raw = {}, prompt = "", contextMemory = {}) {
       planField(raw, "requiredTools", "required_tools", []),
       tasks,
     ),
+    industryContext: rawIndustryContext && typeof rawIndustryContext === "object" && (rawIndustryContext.packId || rawIndustryContext.pack_id)
+      ? {
+          packId: normalizeIndustryPackId(rawIndustryContext.packId || rawIndustryContext.pack_id),
+          editionName: String(rawIndustryContext.editionName || rawIndustryContext.edition_name || ""),
+          scenarioId: normalizeSkillId(rawIndustryContext.scenarioId || rawIndustryContext.scenario_id),
+          scenarioTitle: String(rawIndustryContext.scenarioTitle || rawIndustryContext.scenario_title || ""),
+          sourceRefs: normalizeList(rawIndustryContext.sourceRefs || rawIndustryContext.source_refs),
+        }
+      : null,
     requiredPermissions: normalizeMissionPlanRequiredPermissions(planAnyField(
       raw,
       ["requiredPermissions", "required_permissions", "permissionsRequired", "permissions_required", "permissionRequirements"],
@@ -18577,7 +22568,10 @@ function normalizeOptionalToolContracts(plan = {}) {
       skillId,
     })),
   ];
-  return plan;
+  // The first staffing pass happens before deterministic minimum-tool repair.
+  // Rebuild both derived contracts after pruning so the verifier and executor
+  // cannot observe stale capabilities in workPackageGraph or staffing snapshots.
+  return staffMissionPlan(plan);
 }
 
 function missionPlanRecipients(plan = {}, contextMemory = {}) {
@@ -18907,6 +22901,178 @@ function explicitRequestedOutputLimit(value = "") {
   return 0;
 }
 
+function missionPlanSupportingArtifactKind(deliverable = {}) {
+  const text = [
+    deliverable.id,
+    deliverable.type,
+    deliverable.title,
+    deliverable.outputFormat,
+    deliverable.ownerVisibleResult,
+  ].filter(Boolean).join(" ").toLowerCase();
+  if (/readme|使用说明|启动说明|运行说明|部署说明|operation[_\s-]*guide|runbook/.test(text)) return "instructions";
+  if (/ui\s*[/_-]?\s*ux|ux\s*[/_-]?\s*ui|设计稿|设计说明|交互说明|界面说明|原型|wireframe|design[_\s-]*(?:spec|document|doc)/.test(text)) return "design";
+  if (/投票规则|业务规则|规则说明|规则文档|policy[_\s-]*(?:spec|document|doc)|requirements?|需求文档|需求说明|product[_\s-]*(?:spec|requirements)/.test(text)) return "requirements";
+  if (/architecture[_\s-]*(?:spec|document|doc)|架构文档|架构说明|technical[_\s-]*(?:spec|document|doc)/.test(text)) return "architecture";
+  return "";
+}
+
+function founderExplicitlyRequestsSupportingArtifact(kind = "", founderText = "", requestedArtifacts = []) {
+  const text = [founderText, ...normalizeList(requestedArtifacts)].join(" ").toLowerCase();
+  if (kind === "instructions") {
+    return /readme|(?:使用|启动|运行|部署)(?:说明|手册|文档|指南)|operation[_\s-]*guide|runbook/.test(text);
+  }
+  if (kind === "design") {
+    return /(?:ui\s*[/_-]?\s*ux|ux\s*[/_-]?\s*ui|界面|交互|产品)?设计(?:稿|说明|文档|文件|原型)|wireframe|design[_\s-]*(?:spec|document|doc)/.test(text);
+  }
+  if (kind === "requirements") {
+    return /(?:规则|需求|policy|requirements?)[^，。；;\n]{0,12}(?:文档|说明|清单|文件|报告|spec)|(?:文档|说明|spec)[^，。；;\n]{0,12}(?:规则|需求|policy|requirements?)/.test(text);
+  }
+  if (kind === "architecture") {
+    return /(?:架构|architecture|technical)[^，。；;\n]{0,12}(?:文档|说明|设计|文件|报告|spec)/.test(text);
+  }
+  return false;
+}
+
+function compactUnrequestedLocalAppSupportingArtifacts(plan = {}, founderText = "", reconciliations = []) {
+  const deliverables = Array.isArray(plan.deliverables) ? plan.deliverables : [];
+  const hasLocalApp = deliverables.some((item) => missionPlanDeliverableFamilyFromType(item.type) === "app")
+    && !missionPlanNeedsPublicDeployment(plan);
+  if (!hasLocalApp) return;
+
+  const requestedArtifacts = plan.founderIntent?.requestedArtifacts || [];
+  const removed = [];
+  const kept = [];
+  for (const deliverable of deliverables) {
+    const kind = missionPlanSupportingArtifactKind(deliverable);
+    if (
+      !kind
+      || missionPlanDeliverableIsAcceptanceEvidence(deliverable)
+      || founderExplicitlyRequestsSupportingArtifact(kind, founderText, requestedArtifacts)
+    ) {
+      kept.push(deliverable);
+      continue;
+    }
+    removed.push({ deliverable, kind });
+  }
+  if (!removed.length) return;
+
+  plan.deliverables = kept;
+  const keptProducerIds = new Set(kept.map((item) => String(item.producerWorkPackageId || "")).filter(Boolean));
+  const removableProducerIds = new Set(removed
+    .map(({ deliverable }) => String(deliverable.producerWorkPackageId || ""))
+    .filter((taskId) => taskId && !keptProducerIds.has(taskId)));
+  const tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
+  const taskById = new Map(tasks.map((task) => [String(task.id || ""), task]));
+  const retainedTaskIds = new Set(tasks
+    .map((task) => String(task.id || ""))
+    .filter((taskId) => taskId && !removableProducerIds.has(taskId)));
+  const dependencyQueue = [...retainedTaskIds];
+  while (dependencyQueue.length) {
+    const task = taskById.get(dependencyQueue.shift());
+    for (const dependencyId of normalizeList(task?.dependsOn).map(String)) {
+      if (!dependencyId || retainedTaskIds.has(dependencyId)) continue;
+      retainedTaskIds.add(dependencyId);
+      dependencyQueue.push(dependencyId);
+    }
+  }
+  const removableTaskIds = new Set([...removableProducerIds]
+    .filter((taskId) => !retainedTaskIds.has(taskId)));
+  if (removableTaskIds.size) {
+    plan.tasks = tasks
+      .filter((task) => !removableTaskIds.has(String(task.id || "")))
+      .map((task) => ({
+        ...task,
+        dependsOn: normalizeList(task.dependsOn).filter((taskId) => !removableTaskIds.has(String(taskId))),
+      }));
+  }
+
+  for (const { deliverable, kind } of removed) {
+    reconciliations.push({
+      code: "UNREQUESTED_LOCAL_APP_SUPPORTING_DELIVERABLE_INTERNALIZED",
+      deliverableId: deliverable.id || "",
+      supportingArtifactKind: kind,
+      producerWorkPackageId: deliverable.producerWorkPackageId || "",
+    });
+  }
+  for (const taskId of removableTaskIds) {
+    reconciliations.push({
+      code: "ORPHANED_LOCAL_APP_SUPPORTING_WORK_PACKAGE_REMOVED",
+      workPackageId: taskId,
+    });
+  }
+  plan.assumptions = [...new Set(normalizeList([
+    ...normalizeList(plan.assumptions),
+    "未被老板单独要求的规则、设计和运行说明属于应用内部实现资料，随可运行应用一起交付，不单独触发工作包和验收轮次。",
+  ]))];
+}
+
+function compactLocalAppPreparatoryWorkPackages(plan = {}, founderText = "", reconciliations = []) {
+  const deliverables = Array.isArray(plan.deliverables) ? plan.deliverables : [];
+  if (
+    !deliverables.some((item) => missionPlanDeliverableFamilyFromType(item.type) === "app")
+    || missionPlanNeedsPublicDeployment(plan)
+    || missionPlanHasRecurringContract(plan)
+  ) return;
+  const tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
+  if (tasks.length < 3) return;
+  const deliverableProducerIds = new Set(deliverables
+    .map((item) => String(item.producerWorkPackageId || ""))
+    .filter(Boolean));
+  const implementationTasks = tasks.filter((task) => deliverableProducerIds.has(String(task.id || "")));
+  if (implementationTasks.length !== 1) return;
+  const implementation = implementationTasks[0];
+  const deliverableLinkedIds = new Set(deliverableProducerIds);
+  const taskById = new Map(tasks.map((task) => [String(task.id || ""), task]));
+  const supportingKinds = new Set(["requirements", "design", "architecture"]);
+  const compactableIds = new Set();
+  const queue = normalizeList(implementation.dependsOn).map(String);
+  while (queue.length) {
+    const taskId = queue.shift();
+    const task = taskById.get(taskId);
+    if (!task || deliverableLinkedIds.has(taskId)) continue;
+    const kind = missionPlanSupportingArtifactKind({
+      id: task.id,
+      type: task.outputContract?.type,
+      title: task.expectedOutput,
+      outputFormat: normalizeList(task.outputContract?.formats).join(" "),
+      ownerVisibleResult: `${task.goal || ""} ${task.outputContract?.description || ""}`,
+    });
+    if (!supportingKinds.has(kind) || founderExplicitlyRequestsSupportingArtifact(kind, founderText, plan.founderIntent?.requestedArtifacts)) continue;
+    compactableIds.add(taskId);
+    queue.push(...normalizeList(task.dependsOn).map(String));
+  }
+  if (!compactableIds.size) return;
+
+  const compactedTasks = tasks.filter((task) => compactableIds.has(String(task.id || "")));
+  implementation.goal = [
+    implementation.goal,
+    "在同一个实现工作包内完成以下内部产品与体验约束，不单独触发模型执行：",
+    ...compactedTasks.map((task) => `- ${task.goal || task.outputContract?.description || task.id}`),
+  ].filter(Boolean).join("\n");
+  implementation.dependsOn = normalizeList(implementation.dependsOn)
+    .filter((taskId) => !compactableIds.has(String(taskId)));
+  implementation.acceptanceContract = {
+    ...(implementation.acceptanceContract || {}),
+    criteria: [...new Set([
+      ...normalizeList(implementation.acceptanceContract?.criteria),
+      ...compactedTasks.flatMap((task) => normalizeList(task.acceptanceContract?.criteria || task.acceptanceCriteria)),
+    ])],
+  };
+  plan.tasks = tasks
+    .filter((task) => !compactableIds.has(String(task.id || "")))
+    .map((task) => ({
+      ...task,
+      dependsOn: normalizeList(task.dependsOn).filter((taskId) => !compactableIds.has(String(taskId))),
+    }));
+  for (const task of compactedTasks) {
+    reconciliations.push({
+      code: "LOCAL_APP_PREPARATORY_WORK_PACKAGE_INTERNALIZED",
+      workPackageId: task.id || "",
+      implementationWorkPackageId: implementation.id || "",
+    });
+  }
+}
+
 function reconcileMissionPlanDeterministicContracts(plan = {}, contextMemory = {}) {
   const founderText = String(contextMemory.founderCommand || plan.understanding || "");
   const explicitOutputLimit = explicitRequestedOutputLimit(founderText);
@@ -18915,6 +23081,9 @@ function reconcileMissionPlanDeterministicContracts(plan = {}, contextMemory = {
   const selectedDeploymentProvider = deploymentDecisionConfirmed
     ? normalizeDeploymentProviderId(contextMemory.deploymentDecision?.provider || "")
     : "";
+
+  compactUnrequestedLocalAppSupportingArtifacts(plan, founderText, reconciliations);
+  compactLocalAppPreparatoryWorkPackages(plan, founderText, reconciliations);
 
   if (selectedDeploymentProvider) {
     for (const deliverable of Array.isArray(plan.deliverables) ? plan.deliverables : []) {
@@ -18974,6 +23143,14 @@ function reconcileMissionPlanDeterministicContracts(plan = {}, contextMemory = {
       reconciliations.push({ code: "UNAUTHORIZED_CONTEXT_RECIPIENTS_REMOVED" });
     }
   }
+
+  // A model may attach generic identity/permission requirements merely because
+  // business text mentions a refund, customer, or approver. Producing a
+  // workspace-only investigation, proposal, or reply draft is read-only work;
+  // it must not be turned into a fake owner approval. Real external writes,
+  // publication, deployment, and other declared side effects retain their
+  // permission contracts and are checked by the verifier/runtime.
+  removeUnjustifiedReadOnlyPermissionContracts(plan, reconciliations);
 
   const uploadedAttachments = normalizeList(contextMemory.uploadedAttachments);
   const explicitlyMissingReferencedInput = uploadedAttachments.length === 0 && (
@@ -19133,6 +23310,44 @@ function reconcileMissionPlanDeterministicContracts(plan = {}, contextMemory = {
     }
   }
   if (reconciliations.length) {
+    // Deterministic contract repair may add acceptance work packages after the
+    // planner-owned aggregate budget was normalized. Recompute the aggregate
+    // ceiling from the repaired DAG unless the founder declared a hard budget;
+    // otherwise a valid internal QA gate makes the Mission contradict itself.
+    plan.executionBudget = normalizePlannerMissionBudget(
+      plan.executionBudget,
+      plan.tasks,
+      founderText,
+    );
+    const founderBudget = explicitFounderMissionBudget(founderText);
+    // buildWorkPackageGraph applies the runtime defaults for planner-added work
+    // packages (for example the deterministic final QA gate). Summing the raw
+    // task objects misses those defaults and can leave the Mission ceiling below
+    // the exact DAG that will execute.
+    const repairedGraphBudget = buildWorkPackageGraph(plan).budget || {};
+    const repairedEstimatedTokens = Math.max(0, Number(repairedGraphBudget.estimatedTokens || 0));
+    const repairedEstimatedCostCny = Math.max(0, Number(repairedGraphBudget.estimatedCostCny || 0));
+    if (!founderBudget.maxTokens) {
+      plan.executionBudget.maxTokens = Math.max(
+        Number(plan.executionBudget.maxTokens || 0),
+        repairedEstimatedTokens,
+      );
+    }
+    if (!founderBudget.maxCostCny) {
+      plan.executionBudget.maxCostCny = Math.max(
+        Number(plan.executionBudget.maxCostCny || 0),
+        repairedEstimatedCostCny,
+      );
+    }
+    reconciliations.push({
+      code: "PLANNER_AGGREGATE_BUDGET_RECONCILED",
+      founderMaxTokens: founderBudget.maxTokens,
+      founderMaxCostCny: founderBudget.maxCostCny,
+      repairedEstimatedTokens,
+      repairedEstimatedCostCny,
+      maxTokens: Number(plan.executionBudget.maxTokens || 0),
+      maxCostCny: Number(plan.executionBudget.maxCostCny || 0),
+    });
     plan.contractReconciliations = [
       ...(Array.isArray(plan.contractReconciliations) ? plan.contractReconciliations : []),
       ...reconciliations,
@@ -19140,7 +23355,8 @@ function reconcileMissionPlanDeterministicContracts(plan = {}, contextMemory = {
     // normalizeMissionPlan may already contain a staffing graph. Any
     // deterministic task correction must invalidate that snapshot so the
     // verifier and dispatcher see the exact revised DAG.
-    plan.workPackageGraph = buildWorkPackageGraph(plan);
+    Object.assign(plan, staffMissionPlan(plan));
+    return plan;
   }
   return plan;
 }
@@ -19309,24 +23525,37 @@ function missionPlanTaskProducesArtifact(task = {}) {
 }
 
 function missionPlanDeliverableIsAcceptanceEvidence(deliverable = {}) {
-  const key = normalizeSkillId(`${deliverable.id || ""} ${deliverable.type || ""} ${deliverable.outputFormat || ""} ${deliverable.title || ""}`);
-  return /(?:^|_)(?:qa|quality|acceptance|validation|verification|test|testing|release_gate)(?:_|$)/.test(key)
-    && /report|evidence|record|result|checklist|gate|certificate|certification|audit/.test(key);
+  const raw = `${deliverable.id || ""} ${deliverable.type || ""} ${deliverable.outputFormat || ""} ${deliverable.title || ""}`;
+  const key = normalizeSkillId(raw);
+  const chineseAcceptanceEvidence = /(?:验收|质量|测试|验证|审核|审计).*(?:报告|证据|记录|结果|清单|结论|凭证)|(?:报告|证据|记录|结果|清单|结论|凭证).*(?:验收|质量|测试|验证|审核|审计)/u.test(raw);
+  return chineseAcceptanceEvidence || (
+    /(?:^|_)(?:qa|quality|acceptance|validation|verification|test|testing|release_gate)(?:_|$)/.test(key)
+    && /report|evidence|record|result|checklist|gate|certificate|certification|audit/.test(key)
+  );
 }
 
 function missionPlanTaskProducesAcceptanceEvidence(task = {}) {
-  const key = normalizeSkillId(`${task.outputContract?.type || ""} ${normalizeList(task.outputContract?.formats).join(" ")}`);
-  return /(?:^|_)(?:qa|quality|acceptance|validation|verification|test|testing|release_gate)(?:_|$)/.test(key)
-    && /report|evidence|record|result|checklist|gate|certificate|certification|audit/.test(key);
+  const raw = `${task.outputContract?.type || ""} ${normalizeList(task.outputContract?.formats).join(" ")} ${task.goal || ""} ${task.expectedOutput || ""}`;
+  const key = normalizeSkillId(raw);
+  const chineseAcceptanceEvidence = /(?:验收|质量|测试|验证|审核|审计).*(?:报告|证据|记录|结果|清单|结论|凭证)|(?:报告|证据|记录|结果|清单|结论|凭证).*(?:验收|质量|测试|验证|审核|审计)/u.test(raw);
+  return chineseAcceptanceEvidence || (
+    /(?:^|_)(?:qa|quality|acceptance|validation|verification|test|testing|release_gate)(?:_|$)/.test(key)
+    && /report|evidence|record|result|checklist|gate|certificate|certification|audit/.test(key)
+  );
 }
 
 function missionPlanTaskCanMaterializeDeliverable(task = {}, deliverable = {}) {
   const taskProducesAcceptanceEvidence = missionPlanTaskProducesAcceptanceEvidence(task);
+  const acceptanceEvidence = missionPlanDeliverableIsAcceptanceEvidence(deliverable) || taskProducesAcceptanceEvidence;
   if (
-    (missionPlanDeliverableIsAcceptanceEvidence(deliverable) || taskProducesAcceptanceEvidence)
+    acceptanceEvidence
     && missionPlanTaskIsIndependentReviewer(task)
     && missionPlanTaskProducesArtifact(task)
   ) return true;
+  // Acceptance evidence may only be produced by the independent reviewer.
+  // A broad implementation capability such as frontend_development must not
+  // win the generic fallback below and steal the QA report producer binding.
+  if (acceptanceEvidence) return false;
   if (
     !missionPlanTaskProducesArtifact(task)
     || (missionPlanTaskIsIndependentReviewer(task) && !missionPlanDeliverableIsAcceptanceEvidence(deliverable) && !taskProducesAcceptanceEvidence)
@@ -19394,6 +23623,55 @@ function missionPlanTaskHasExternalSideEffect(task = {}) {
   return /payment|refund_write|money_write|email_delivery|notification|outbound|publishing|account_automation|browser_automation|filesystem_delete|network_write/.test(
     `${capabilities} ${allowedTools} ${permissions}`,
   );
+}
+
+function missionPlanDeclaresPermissionProtectedSideEffect(plan = {}) {
+  const founderIntent = plan.founderIntent && typeof plan.founderIntent === "object"
+    ? normalizeFounderIntent(plan.founderIntent, plan.understanding || "")
+    : null;
+  if (
+    founderIntent?.requiresExternalAction === true
+    || normalizeList(founderIntent?.requestedSideEffects).length > 0
+  ) return true;
+  const hasExternalDelivery = (plan.deliverables || []).some((deliverable) => (
+    ["email", "notification", "public"].includes(normalizeMissionPlanDeliverableChannel(deliverable.channel))
+  ));
+  if (hasExternalDelivery) return true;
+  return (plan.tasks || []).some((task) => {
+    const capabilities = [...missionPlanTaskCapabilityIds(task)].join(" ");
+    const allowedTools = normalizeList(task.accessPolicy?.allowedToolIds).map(normalizeSkillId).join(" ");
+    return /payment|refund_write|money_write|email_delivery|notification|outbound|publishing|deployment|integration_manage|account_automation|browser_automation|filesystem_delete|network_write/.test(
+      `${capabilities} ${allowedTools}`,
+    );
+  });
+}
+
+function removeUnjustifiedReadOnlyPermissionContracts(plan = {}, reconciliations = []) {
+  if (missionPlanDeclaresPermissionProtectedSideEffect(plan)) return;
+  const topLevelPermissions = Array.isArray(plan.requiredPermissions) ? plan.requiredPermissions : [];
+  let removedCount = topLevelPermissions.length;
+  plan.requiredPermissions = [];
+  plan.tasks = (plan.tasks || []).map((task) => {
+    const taskPermissions = Array.isArray(task.requiredPermissions) ? task.requiredPermissions : [];
+    const accessPermissions = Array.isArray(task.accessPolicy?.requiredPermissions)
+      ? task.accessPolicy.requiredPermissions
+      : [];
+    removedCount += taskPermissions.length + accessPermissions.length;
+    return {
+      ...task,
+      requiredPermissions: [],
+      accessPolicy: task.accessPolicy && typeof task.accessPolicy === "object"
+        ? { ...task.accessPolicy, requiredPermissions: [] }
+        : task.accessPolicy,
+    };
+  });
+  if (removedCount > 0) {
+    reconciliations.push({
+      code: "UNJUSTIFIED_READ_ONLY_PERMISSIONS_REMOVED",
+      removedCount,
+      reason: "Workspace-only analysis and draft delivery do not require a new owner approval.",
+    });
+  }
 }
 
 function missionPlanDeliverableRequiredCapabilityIds(deliverable = {}) {
@@ -19621,7 +23899,9 @@ function verifyMissionPlan(plan = {}, contextMemory = {}, data = {}) {
   }
   const planningText = [
     plan.ceoReply || "",
-    ...deliverables.map((item) => `${item.ownerVisibleResult || ""} ${item.status || ""}`),
+    ...deliverables
+      .filter((item) => ["completed", "delivered", "published", "sent"].includes(String(item.status || "").trim().toLowerCase()))
+      .map((item) => `${item.ownerVisibleResult || ""} ${item.status || ""}`),
   ].join(" ");
   const completionClaimText = planningText
     .replace(/完成后|完成之后|执行后|交付后|通过后|验收后|审核后|批准后|审批后|确认后|待验收|待审核|待批准|待审批|待确认|将会|将要|届时|after completion|once completed|when completed|after approval|after acceptance|after review|will receive|will deliver/gi, "");
@@ -19803,11 +24083,76 @@ function verifyMissionPlan(plan = {}, contextMemory = {}, data = {}) {
     Boolean(skillIdFromConfigKey(skillId))
     || !organizationCapabilityIds.has(normalizeSkillId(skillId))
   ));
+  if (missionSkillIds.map(normalizeSkillId).includes("industry_scenario_delivery")) {
+    const currentPack = getIndustryPack(contextMemory.industryPack?.id || data.profile?.industryPackId || "");
+    const plannedPackId = normalizeIndustryPackId(plan.industryContext?.packId || "");
+    const scenarioId = normalizeSkillId(plan.industryContext?.scenarioId || "");
+    if (!plannedPackId || !scenarioId) {
+      issues.push(planIssue(
+        "INDUSTRY_SCENARIO_BINDING_REQUIRED",
+        "industry_scenario_delivery requires an exact industryContext.packId and registered industryContext.scenarioId.",
+        "replan",
+        "industryContext",
+      ));
+    } else if (!currentPack || currentPack.id !== plannedPackId) {
+      issues.push(planIssue(
+        "INDUSTRY_PACK_ENTITLEMENT_MISMATCH",
+        `The plan targets ${plannedPackId}, but the current customer edition is ${currentPack?.id || "unbound"}. Do not execute another Industry Pack without an explicit admin entitlement change.`,
+        "blocking",
+        "industryContext.packId",
+      ));
+    } else if (!(currentPack.sellableScenarios || []).some((scenario) => scenario.id === scenarioId)) {
+      issues.push(planIssue(
+        "INDUSTRY_SCENARIO_NOT_REGISTERED",
+        `Scenario ${scenarioId} is not one of the three registered sellable scenarios for ${currentPack.editionName}.`,
+        "replan",
+        "industryContext.scenarioId",
+      ));
+    }
+    const sourceRefs = normalizeList(plan.industryContext?.sourceRefs || plan.contextUsed?.dataSourceIds);
+    if (!sourceRefs.length && plan.requiresUserInput !== true) {
+      issues.push(planIssue(
+        "INDUSTRY_SCENARIO_SOURCE_EVIDENCE_REQUIRED",
+        "Industry scenario execution needs a traceable authorized source or owner-provided file/table reference before it can run.",
+        "blocking",
+        "industryContext.sourceRefs",
+      ));
+    }
+  }
+  const declaredMarketplacePlugins = new Map();
+  missionSkillIds = missionSkillIds.map((skillId) => {
+    const plugin = marketplacePluginForDeclaredSkillId(skillId);
+    if (!plugin) return skillId;
+    declaredMarketplacePlugins.set(plugin.id, plugin);
+    if (!isMarketplacePluginInstalled(data, plugin)) return plugin.id;
+    return plugin.runtimeSkillId || plugin.id;
+  });
+  for (const plugin of declaredMarketplacePlugins.values()) {
+    if (!isMarketplacePluginInstalled(data, plugin)) {
+      issues.push(planIssue(
+        plugin.installable ? "MARKETPLACE_PLUGIN_INSTALL_REQUIRED" : "MARKETPLACE_PLUGIN_NOT_AVAILABLE",
+        plugin.installable
+          ? `${plugin.name} has a verified install package but is not installed in this workspace yet.`
+          : `${plugin.name} is discoverable in Plugin Marketplace, but Lamboo has no verified install package or runtime adapter for it yet. Resolve the abstract capability through a ready alternative or capability acquisition; do not pretend this provider is usable.`,
+        "blocking",
+        plugin.id,
+      ));
+    }
+  }
+  missionSkillIds = [...new Set(missionSkillIds.filter((skillId) => {
+    const plugin = marketplacePluginForDeclaredSkillId(skillId);
+    return !plugin || isMarketplacePluginInstalled(data, plugin);
+  }))];
   const configurableSkills = configurableExternalSkillIds();
   const declaredExternalSkillIds = [...new Set(
     missionSkillIds.filter((skillId) => configurableSkills.has(skillId)),
   )];
   const structurallyJustifiedSkillIds = structurallyJustifiedSkillIdsFromMissionPlan(plan);
+  for (const plugin of declaredMarketplacePlugins.values()) {
+    if (isMarketplacePluginInstalled(data, plugin) && plugin.runtimeSkillId) {
+      structurallyJustifiedSkillIds.add(normalizeSkillId(plugin.runtimeSkillId));
+    }
+  }
   const intentJustifiedSkillIds = founderIntentJustifiedSkillIds(plan, declaredExternalSkillIds);
   const hasStructuredFounderIntent = Boolean(
     plan.founderIntent
@@ -19842,8 +24187,17 @@ function verifyMissionPlan(plan = {}, contextMemory = {}, data = {}) {
   ].join(" ");
   const legacyFreshnessSignal = /\b(current|latest|today|recent|real[- ]?time|up[- ]?to[- ]?date|as of)\b|当前|最新|今天|今日|实时|近期|截至/i.test(freshnessText);
   const hasResearchIntent = /research|comparison|compare|ranking|benchmark|market|price|调研|研究|比较|排行|排名|价格/i.test(researchIntentText);
-  const requiresFreshExternalEvidence = founderIntent?.requiresFreshExternalData === true
-    || (legacyFreshnessSignal && hasResearchIntent);
+  const freshExternalContractSignal = (
+    /research|lookup|comparison|benchmark|market|price|current_info|fresh_external/i.test(String(plan.missionType || ""))
+    || missionSkillIds.includes("web_research")
+    || missionPlanResearchDeliverableCandidates(plan).some((item) => (
+      Boolean(item.researchSpec?.query)
+      || ["configured", "external", "web", "public_web"].includes(String(item.sourceType || item.researchSpec?.sourceType || "").trim().toLowerCase())
+    ))
+    || (founderIntent?.requiresFreshExternalData === true && !missionPlanHasAppDeliverable(plan))
+  );
+  const requiresFreshExternalEvidence = freshExternalContractSignal
+    && (founderIntent?.requiresFreshExternalData === true || (legacyFreshnessSignal && hasResearchIntent));
   if (requiresFreshExternalEvidence && !missionSkillIds.includes("web_research")) {
     issues.push(planIssue(
       "FRESH_EXTERNAL_EVIDENCE_REQUIRED",
@@ -19933,11 +24287,15 @@ function verifyMissionPlan(plan = {}, contextMemory = {}, data = {}) {
       }
     }
     if (capability.status !== "ready" && !contractMatchedToolReady) {
+      const installedPlugin = [...declaredMarketplacePlugins.values()].find((plugin) => (
+        isMarketplacePluginInstalled(data, plugin)
+        && normalizeSkillId(plugin.runtimeSkillId) === normalizeSkillId(skillId)
+      ));
       issues.push(planIssue(
-        "SKILL_CAPABILITY_NOT_READY",
+        installedPlugin ? "MARKETPLACE_PLUGIN_CONNECTION_REQUIRED" : "SKILL_CAPABILITY_NOT_READY",
         `${capability.name} is not production-ready yet. Missing: ${capability.missingConfig.join(", ") || "authorization"}.`,
         "blocking",
-        capability.id,
+        installedPlugin?.id || capability.id,
       ));
     }
   }
@@ -20207,6 +24565,270 @@ function verifyMissionPlan(plan = {}, contextMemory = {}, data = {}) {
   };
 }
 
+const INTEGRATION_CHAT_CREDENTIAL_FIELDS = new Set([
+  "apiKey",
+  "accessToken",
+  "refreshToken",
+  "clientSecret",
+  "searchKey",
+]);
+
+function missionCredentialAuthorization(data = {}, mission = {}, requestedSkillId = "", requestedField = "") {
+  const skillId = normalizeSkillId(requestedSkillId);
+  const field = String(requestedField || "").trim();
+  const plan = getMissionPlanForExecution(mission) || {};
+  const verifierIssues = Array.isArray(plan.verification?.issues) ? plan.verification.issues : [];
+  const authorizedTargets = new Set([
+    ...skillIdsFromMissionPlan(plan),
+    missionPlanDeploymentProvider(plan),
+    ...(Array.isArray(plan.blockingConfig) ? plan.blockingConfig : []).map((item) => (
+      skillIdFromConfigKey(item) || normalizeSkillId(item)
+    )),
+    ...verifierIssues.map((issue) => normalizeSkillId(issue.target || "")),
+  ].filter(Boolean));
+  const hasExactConnectorBlocker = verifierIssues.some((issue) => (
+    String(issue.severity || "").toLowerCase() === "blocking"
+    && normalizeSkillId(issue.target || "") === skillId
+    && /CONFIG|CREDENTIAL|AUTH|SKILL_CAPABILITY_NOT_READY/i.test(String(issue.code || ""))
+  ));
+  if (!skillId || (!authorizedTargets.has(skillId) && !hasExactConnectorBlocker)) {
+    const error = new Error("This Mission is not waiting for that integration credential.");
+    error.statusCode = 409;
+    error.code = "MISSION_INTEGRATION_CREDENTIAL_NOT_REQUESTED";
+    throw error;
+  }
+  const capability = getSkillCapabilityById(data, skillId, { includeUnreadyInstalled: true });
+  if (!capability) {
+    const error = new Error("The requested integration is not registered.");
+    error.statusCode = 404;
+    error.code = "SKILL_NOT_FOUND";
+    throw error;
+  }
+  const definition = integrationConnectionDefinition(skillId, capability);
+  const requiredFields = new Set((definition.required || []).flat().map((item) => String(item || "").trim()));
+  if (!INTEGRATION_CHAT_CREDENTIAL_FIELDS.has(field) || !requiredFields.has(field)) {
+    const error = new Error("That field cannot be supplied through a Mission credential reply.");
+    error.statusCode = 400;
+    error.code = "MISSION_INTEGRATION_CREDENTIAL_FIELD_NOT_ALLOWED";
+    throw error;
+  }
+  return { skillId, field, plan, verifierIssues, authorizedTargets, capability, definition };
+}
+
+async function configureMissionIntegrationCredential(data = {}, missionId = "", input = {}) {
+  const missionIndex = (data.missions || []).findIndex((item) => String(item.id || "") === String(missionId || ""));
+  if (missionIndex < 0) {
+    const error = new Error("Mission not found");
+    error.statusCode = 404;
+    error.code = "MISSION_NOT_FOUND";
+    throw error;
+  }
+  const mission = normalizeMission(data.missions[missionIndex]);
+  const authorization = missionCredentialAuthorization(
+    data,
+    mission,
+    input.skillId,
+    input.field,
+  );
+  const credential = String(input.credential || "").trim();
+  if (credential.length < 12 || credential.length > 8192 || /[\u0000\r\n]/.test(credential)) {
+    const error = new Error("The credential value is incomplete or has an invalid format.");
+    error.statusCode = 400;
+    error.code = "MISSION_INTEGRATION_CREDENTIAL_INVALID";
+    throw error;
+  }
+  const profileBefore = cloneJson(normalizeProfile(data.profile || {}));
+  updateSkillIntegrationConfig(data, authorization.skillId, {
+    enabled: true,
+    mode: "real",
+    [authorization.field]: credential,
+  });
+  const checked = await testSkillCapability(data, authorization.skillId, {
+    mode: "real",
+    providerPreflight: true,
+    timeoutMs: Number(input.timeoutMs || 12000),
+  });
+  const connected = checked.toolRun?.status === "completed"
+    && checked.toolRun?.output?.connectionVerified === true;
+  if (!connected) {
+    data.profile = profileBefore;
+    mission.status = "waiting_config";
+    transitionMissionLifecycle(mission, mission.status, {
+      source: "integration-runtime",
+      type: "mission.waiting_config",
+      code: checked.toolRun?.errorCode || "INTEGRATION_PROVIDER_PREFLIGHT_FAILED",
+      message: "The credential failed the provider read-only preflight; the original Mission remains at the same configuration checkpoint.",
+      evidenceRefs: [checked.toolRun?.id ? `toolrun://${checked.toolRun.id}` : ""].filter(Boolean),
+      metadata: { skillId: authorization.skillId, credentialPersisted: false },
+    });
+    mission.integrationResume = {
+      skillId: authorization.skillId,
+      field: authorization.field,
+      status: "connection_failed",
+      toolRunId: checked.toolRun?.id || "",
+      message: "凭证未通过服务商只读校验，未覆盖原有连接配置。",
+      updatedAt: now(),
+    };
+    mission.ceoActivityEvents = [
+      ...(Array.isArray(mission.ceoActivityEvents) ? mission.ceoActivityEvents : []),
+      {
+        stage: "configuration",
+        label: `${authorization.capability.name} 连接检测未通过`,
+        detail: "凭证没有进入 CEO 模型，也没有写入聊天记录；原任务仍保留在当前阻塞点。",
+        status: "blocked",
+        createdAt: now(),
+      },
+    ].slice(-200);
+    mission.updatedAt = now();
+    data.missions[missionIndex] = mission;
+    return {
+      connected: false,
+      resumeReady: false,
+      mission,
+      capability: compactSkillCapabilityForClient(getSkillCapabilityById(data, authorization.skillId, { includeUnreadyInstalled: true })),
+      toolRun: checked.toolRun,
+      verification: authorization.plan.verification || null,
+    };
+  }
+
+  updateSkillIntegrationConfig(data, authorization.skillId, {
+    connectionVerifiedAt: now(),
+    connectionVerificationRunId: checked.toolRun?.id || "",
+  });
+
+  const deploymentProvider = missionPlanDeploymentProvider(authorization.plan);
+  const contextMemory = buildCeoContextMemory(
+    getActiveMissionPrompt(mission),
+    mission,
+    data,
+    "follow_up",
+    {
+      deploymentDecision: deploymentProvider
+        ? { provider: deploymentProvider, confirmedAt: now() }
+        : {},
+      profile: sanitizeProfileForModel(data.profile || {}),
+    },
+  );
+  const reverifiedPlan = {
+    ...authorization.plan,
+    blockingConfig: (authorization.plan.blockingConfig || []).filter((item) => (
+      normalizeMissionPlanConfigKey(item) !== authorization.skillId
+    )),
+  };
+  const verification = verifyMissionPlan(reverifiedPlan, contextMemory, data);
+  reverifiedPlan.verification = verification;
+  mission.missionPlan = reverifiedPlan;
+  if (mission.ceoDispatch) mission.ceoDispatch = { ...mission.ceoDispatch, missionPlan: reverifiedPlan };
+  if (mission.followUps?.[0]?.missionPlan) {
+    mission.followUps[0] = { ...mission.followUps[0], missionPlan: reverifiedPlan };
+  }
+  const resumeReady = verification.status === "ready" && missionPlanHasExecutableWork(reverifiedPlan);
+  const pluginPausedMission = Boolean(mission.pluginResolution?.checkpoint);
+  mission.status = resumeReady
+    ? (pluginPausedMission ? "waiting_capability" : "queued")
+    : verification.status === "ready" ? mission.status : "blocked";
+  transitionMissionLifecycle(mission, mission.status, {
+    source: "integration-runtime",
+    type: resumeReady ? "mission.configuration_resolved" : "mission.configuration_reverified",
+    code: resumeReady ? "MISSION_ORIGINAL_EXECUTION_RESUMING" : "MISSION_CONFIGURATION_REVERIFIED",
+    message: resumeReady
+      ? "The required integration is verified and the original Mission is resuming from its checkpoint."
+      : "The integration is verified, but other Mission blockers remain.",
+    evidenceRefs: [checked.toolRun?.id ? `toolrun://${checked.toolRun.id}` : ""].filter(Boolean),
+    metadata: { skillId: authorization.skillId, continuedOriginalMission: false },
+  });
+  mission.ceoReply = resumeReady
+    ? `${authorization.capability.name} 已连接并通过服务商校验，正在从原 Mission 的阻塞点继续。`
+    : `${authorization.capability.name} 已连接；原 Mission 已重新校验，请处理剩余阻塞项。`;
+  mission.integrationResume = {
+    skillId: authorization.skillId,
+    field: authorization.field,
+    status: resumeReady ? "ready_to_resume" : "reverified",
+    toolRunId: checked.toolRun?.id || "",
+    continuedOriginalMission: false,
+    updatedAt: now(),
+  };
+  mission.ceoActivityEvents = [
+    ...(Array.isArray(mission.ceoActivityEvents) ? mission.ceoActivityEvents : []),
+    {
+      stage: "configuration",
+      label: `${authorization.capability.name} 已连接`,
+      detail: resumeReady ? "服务商已确认授权有效，原 Mission 已解除此项阻塞。" : "服务商已确认授权有效，正在等待处理其他阻塞项。",
+      status: "completed",
+      createdAt: now(),
+    },
+  ].slice(-200);
+  mission.updatedAt = now();
+  data.missions[missionIndex] = mission;
+  const resumedMissions = resumeReady && pluginPausedMission
+    ? await resumeMissionsWaitingForPlugin(data, authorization.skillId, { mode: "real" })
+    : [];
+  return {
+    connected: true,
+    resumeReady,
+    mission,
+    capability: compactSkillCapabilityForClient(getSkillCapabilityById(data, authorization.skillId, { includeUnreadyInstalled: true })),
+    toolRun: checked.toolRun,
+    verification,
+    resumedMissions,
+  };
+}
+
+async function resumeMissionsWaitingForPlugin(data = {}, pluginId = "", options = {}) {
+  const normalizedPluginId = normalizeSkillId(pluginId);
+  const results = [];
+  for (let index = 0; index < (data.missions || []).length; index += 1) {
+    const mission = data.missions[index];
+    if (mission?.status !== "waiting_capability") continue;
+    if (normalizeSkillId(mission.pluginResolution?.runtimeSkillId || mission.pluginResolution?.providerId) !== normalizedPluginId) continue;
+    const plan = getMissionPlanForExecution(mission) || {};
+    const resolution = resolveMissionPluginCapabilities(plan, data, options);
+    const ready = resolution.status === "ready";
+    mission.pluginResolution = {
+      ...(mission.pluginResolution || {}),
+      status: ready ? "resuming" : mission.pluginResolution?.status || "waiting_capability",
+      resolution,
+      continuedOriginalMission: false,
+      readyEventAt: ready ? now() : "",
+      updatedAt: now(),
+    };
+    if (!ready) {
+      results.push({ missionId: mission.id, status: "still_waiting", resolution });
+      continue;
+    }
+    mission.status = "queued";
+    transitionMissionLifecycle(mission, mission.status, {
+      source: "plugin-runtime",
+      type: "mission.capability_resolved",
+      code: "MISSION_ORIGINAL_EXECUTION_RESUMING",
+      message: "The required plugin is ready and the original Mission is continuing from its checkpoint.",
+      metadata: { pluginId: normalizedPluginId, checkpoint: mission.pluginResolution?.checkpoint || null },
+    });
+    const runs = await executeMissionPlanCapabilityAdapters(data, mission, plan, {
+      ...options,
+      acquireMissingCapabilities: true,
+    });
+    const continuedRuns = runs.filter((run) => (
+      !["plugin_orchestrator:resolve", "skill_runtime:capability_acquisition_lifecycle"].includes(run.tool)
+    ));
+    const continued = continuedRuns.some((run) => run.status === "completed");
+    mission.pluginResolution = {
+      ...(mission.pluginResolution || {}),
+      status: continued ? "resumed" : "ready_to_resume",
+      continuedOriginalMission: continued,
+      continuedToolRunIds: continuedRuns.map((run) => run.id).filter(Boolean),
+      resumedAt: now(),
+    };
+    mission.ceoReply = continued
+      ? `${mission.pluginResolution.providerId || normalizedPluginId} 已连接并通过验证，原任务已从暂停位置继续执行。`
+      : `${mission.pluginResolution.providerId || normalizedPluginId} 已连接并通过验证，原任务已恢复到可执行状态。`;
+    mission.updatedAt = now();
+    data.missions[index] = mission;
+    results.push({ missionId: mission.id, status: mission.pluginResolution.status, continuedToolRunIds: mission.pluginResolution.continuedToolRunIds });
+  }
+  return results;
+}
+
 function deepSeekProviderIsConfigured() {
   const providerConfig = activeModelProviderConfig("deepseek");
   return Boolean(providerConfig.apiKey || process.env.DEEPSEEK_API_KEY);
@@ -20310,23 +24932,26 @@ function founderInteractiveParticipationInputContract(founderCommand = "") {
   const requestsInteractiveParticipation = /投票|问卷|报名|抽签|转盘|poll|survey|signup|raffle|wheel/i.test(command);
   if (!requestsConcreteAction || !requestsInteractiveParticipation) return null;
 
+  const hasSubject = /(?:主题|关于|用于|要选|想知道|晚餐|午餐|早餐|活动|产品|日期|地点|人选|吃什么)/i.test(command);
+  const hasDeclaredChoices = /(?:选项|候选|可选|包括|分别是|餐食(?:有|为|包括)|[A-DＡ-Ｄ][.、:：)]|(?:^|\\s)[1-9][.、:：)])/i.test(command)
+    || /(?:选|选择|想吃|吃|想要|为|是)[^。；\n]{0,28}(?:、|，|,|\/|还是|或者|或)[^。；\n]{1,32}/i.test(command);
+  const ambiguousMechanism = /投票.{0,4}转盘|转盘.{0,4}投票/i.test(command)
+    && !/(?:按票数统计|投票统计|随机转动|随机抽取|按权重抽取)/i.test(command);
+  const completeSimplePoll = hasSubject && hasDeclaredChoices && !ambiguousMechanism;
   const missing = [];
-  if (!/(?:主题|关于|用于|要选|想知道|晚餐|午餐|早餐|活动|产品|日期|地点|人选|吃什么)/i.test(command)) {
+  if (!hasSubject) {
     missing.push("主题或要解决的问题");
   }
-  if (!/(?:选项|候选|可选|包括|分别是|餐食(?:有|为|包括)|[A-DＡ-Ｄ][.、:：)]|(?:^|\\s)[1-9][.、:：)])/i.test(command)) {
+  if (!hasDeclaredChoices) {
     missing.push("完整候选项");
   }
-  if (
-    /投票.{0,4}转盘|转盘.{0,4}投票/i.test(command)
-    && !/(?:按票数统计|投票统计|随机转动|随机抽取|按权重抽取)/i.test(command)
-  ) {
+  if (ambiguousMechanism) {
     missing.push("互动方式是投票统计还是随机转盘");
   }
-  if (!/(?:每人|单选|多选|匿名|实名|重复提交|只能一次|最多.{0,3}(?:项|票)|随机抽取|按票数)/i.test(command)) {
+  if (!completeSimplePoll && !/(?:每人|单选|多选|匿名|实名|重复提交|只能一次|最多.{0,3}(?:项|票)|随机抽取|按票数)/i.test(command)) {
     missing.push("参与和防重复规则");
   }
-  if (!/(?:截止|结束时间|有效期|今天|明天|后天|\\d{1,2}[:：]\\d{2}|\\d{1,2}月\\d{1,2}日)/i.test(command)) {
+  if (!completeSimplePoll && !/(?:截止|结束时间|有效期|今天|明天|后天|\\d{1,2}[:：]\\d{2}|\\d{1,2}月\\d{1,2}日)/i.test(command)) {
     missing.push("截止时间");
   }
   const mentionsGroupDelivery = /公司群|微信群|企业微信群|企微群|wecom|wechat\s*group/i.test(command);
@@ -20334,7 +24959,7 @@ function founderInteractiveParticipationInputContract(founderCommand = "") {
     && !/(?:发送到|发到)(?:公司群|微信群|企业微信群|企微群)(?:里|中)?(?:[，。；]|$)/i.test(command);
   if (mentionsGroupDelivery && !namesExactGroup) {
     missing.push("具体目标企业微信群");
-  } else if (!/(?:群|群聊|网页|链接|二维码|邮件|短信|工作台|public|web)/i.test(command)) {
+  } else if (!completeSimplePoll && !/(?:群|群聊|网页|链接|二维码|邮件|短信|工作台|public|web)/i.test(command)) {
     missing.push("交付或发送渠道");
   }
   if (!missing.length) return null;
@@ -20375,7 +25000,9 @@ async function interpretFounderIntent(founderCommand, contextMemory = {}, data =
   if (CEO_DISPATCH_PROVIDER !== "deepseek" || !deepSeekProviderIsConfigured()) {
     throw ceoModelNotConfiguredError(prompt);
   }
+  const promptContract = renderRegisteredPrompt("ceo.founder_intent");
   const system = [
+    promptContract.text,
     "You are the semantic intent interpreter before lamboo's CEO Mission Planner.",
     "Judge the desired outcome from the full meaning and conversation context. Never classify by matching isolated keywords.",
     "Choose answer only when the complete answer can be supported by runtime/account context or stable knowledge without retrieving current public information.",
@@ -20405,6 +25032,11 @@ async function interpretFounderIntent(founderCommand, contextMemory = {}, data =
       contextMemory: compactCeoContextForModel(contextMemory),
     }),
     schema: founderIntentSchema(),
+    promptRef: {
+      id: promptContract.promptId,
+      version: promptContract.promptVersion,
+      digest: promptContract.promptDigest,
+    },
   };
   const raw = await withModelGateway(
     data,
@@ -20415,7 +25047,7 @@ async function interpretFounderIntent(founderCommand, contextMemory = {}, data =
       system,
       user: gatewayPayload.user,
       timeoutMs: Math.min(AI_TIMEOUT_MS, 45000),
-      maxAttempts: 2,
+      maxAttempts: 1,
       maxTokens: Math.max(700, Number(process.env.CEO_INTENT_MAX_OUTPUT_TOKENS || 1200)),
     }),
   );
@@ -20576,8 +25208,51 @@ function compactCeoContextForModel(contextMemory = {}) {
   const subscription = accountControl.subscription || {};
   const entitlements = subscription.entitlements || {};
   const organization = contextMemory.organization || {};
-  return {
-    ...contextMemory,
+  const compactModelValue = (value, depth = 0, key = "") => {
+    if (value === null || value === undefined || typeof value === "boolean" || typeof value === "number") return value;
+    if (typeof value === "string") {
+      const limit = /(?:content|text|summary|description|request|prompt|transcript|retrieval)/i.test(key) ? 4000 : 1600;
+      return value.length > limit ? `${value.slice(0, limit)}…` : value;
+    }
+    if (depth >= 6) return Array.isArray(value) ? [] : {};
+    if (Array.isArray(value)) {
+      const limit = /(?:message|conversation|artifact|mission|delivery|document|attachment|source)/i.test(key) ? 12 : 30;
+      return value.slice(0, limit).map((item) => compactModelValue(item, depth + 1, key));
+    }
+    if (typeof value === "object") {
+      return Object.fromEntries(Object.entries(value)
+        .filter(([entryKey]) => !/(?:base64|dataUrl|rawHtml|binary|secret|apiKey|token|password)/i.test(entryKey))
+        .slice(0, 60)
+        .map(([entryKey, entryValue]) => [entryKey, compactModelValue(entryValue, depth + 1, entryKey)]));
+    }
+    return String(value);
+  };
+  const compacted = {
+    mode: contextMemory.mode || "",
+    runtimeClock: contextMemory.runtimeClock || null,
+    founderIntent: contextMemory.founderIntent || null,
+    deploymentDecision: contextMemory.deploymentDecision || null,
+    currentMission: contextMemory.currentMission || null,
+    activeMission: contextMemory.activeMission || null,
+    recentMissions: (contextMemory.recentMissions || []).slice(0, 4),
+    artifacts: (contextMemory.artifacts || []).slice(0, 10),
+    currentArtifacts: (contextMemory.currentArtifacts || []).slice(0, 10),
+    reusableContext: contextMemory.reusableContext || null,
+    recipients: contextMemory.recipients || [],
+    profile: contextMemory.profile || null,
+    industryPack: contextMemory.industryPack || null,
+    configurationStatus: contextMemory.configurationStatus || null,
+    dataSources: contextMemory.dataSources || [],
+    uploadedAttachments: contextMemory.uploadedAttachments || [],
+    documentSources: contextMemory.documentSources || [],
+    documentRetrieval: contextMemory.documentRetrieval || null,
+    customerServiceWorkspace: contextMemory.customerServiceWorkspace || null,
+    referenceAnalysis: contextMemory.referenceAnalysis || null,
+    agentCapabilities: contextMemory.agentCapabilities || [],
+    externalSkills: contextMemory.externalSkills || [],
+    pluginMarketplace: (contextMemory.pluginMarketplace || []).slice(0, 120),
+    hybridRuntime: contextMemory.hybridRuntime || null,
+    executionPolicy: contextMemory.executionPolicy || null,
     billingGateway: {
       status: billingGateway.status || "",
       currency: billingGateway.currency || "cny",
@@ -20629,6 +25304,21 @@ function compactCeoContextForModel(contextMemory = {}) {
       missingConfig: capability.missingConfig || [],
       capabilities: capability.capabilities || [],
     })),
+    pluginMarketplace: (contextMemory.pluginMarketplace || []).map((plugin) => ({
+      id: plugin.id,
+      name: plugin.name,
+      provider: plugin.provider,
+      category: plugin.category,
+      capabilities: plugin.capabilities || [],
+      installed: plugin.installed,
+      installable: plugin.installable,
+      effective: plugin.effective,
+      verified: plugin.verified,
+      catalogState: plugin.catalogState,
+      status: plugin.status,
+      installAction: plugin.installAction,
+      runtimeSkillId: plugin.runtimeSkillId,
+    })),
     accountControl: {
       account: accountControl.account ? {
         status: accountControl.account.status || "",
@@ -20656,6 +25346,26 @@ function compactCeoContextForModel(contextMemory = {}) {
         canBind: accountControl.device.canBind !== false,
       } : null,
       runtimeLicense: accountControl.runtimeLicense || {},
+    },
+  };
+  const legacyProjection = compactModelValue(compacted);
+  const envelope = createContextEnvelope({
+    ...contextMemory,
+    ...legacyProjection,
+  }, {
+    boundary: contextMemory.sessionBoundary || undefined,
+    requiredCapabilities: contextMemory.compilationRequirements?.requiredCapabilities || [],
+    requiredToolIds: contextMemory.compilationRequirements?.requiredToolIds || [],
+    maxTools: 12,
+  });
+  return {
+    ...envelope.modelContext,
+    runtimeToolProjection: envelope.runtimeToolProjection,
+    contextEnvelope: {
+      protocol: envelope.protocol,
+      digest: envelope.digest,
+      metrics: envelope.metrics,
+      boundary: envelope.boundary,
     },
   };
 }
@@ -20721,7 +25431,12 @@ async function callDeepSeekMissionPlan(prompt, contextMemory = {}, verifierFeedb
   if (CEO_DISPATCH_PROVIDER !== "deepseek" || !deepSeekProviderIsConfigured()) {
     throw ceoModelNotConfiguredError();
   }
+  const promptContract = renderRegisteredPrompt("ceo.mission_plan", {
+    provider: CEO_DISPATCH_PROVIDER || "deepseek",
+    model: activeModelProviderConfig(CEO_DISPATCH_PROVIDER || "deepseek").model || DEEPSEEK_MODEL,
+  });
   const system = [
+    promptContract.text,
     "You are Eon, the CEO Brain of an AI-native one-person company.",
     `Identity rule: you are lamboo CEO Brain running through the configured provider ${CEO_DISPATCH_PROVIDER || "deepseek"} / ${(activeModelProviderConfig(CEO_DISPATCH_PROVIDER || "deepseek").model || DEEPSEEK_MODEL)}. Never claim to be Claude, Anthropic, OpenAI, ChatGPT, Gemini, or any model family unless that exact configured provider/model is being reported as runtime metadata.`,
     "Do not classify the request by keyword. First understand the founder's real desired outcome, then produce a MissionPlan.",
@@ -20731,20 +25446,26 @@ async function callDeepSeekMissionPlan(prompt, contextMemory = {}, verifierFeedb
     "Never let missing optional capability configuration transform an answer or clarification into an execution blocker. Configuration readiness is checked only for capabilities required by an authorized execute plan.",
     "All owner-visible fields must follow founderIntent.userLanguage. Chinese requests require natural Chinese replies and Chinese explanations; internal codes and provider diagnostics belong only in structured internal fields.",
     "The backend executes a WorkPackage DAG derived from your MissionPlan. Define the smallest set of independently accepted work packages instead of assuming every compatibility engine must participate.",
+    "For a small one-time local MVP, default to exactly 2 work packages: one complete runnable implementation that internalizes product/UX decisions, then one independent end-to-end acceptance package. Add a third package only when a distinct security, deployment, integration, or owner-requested output contract makes it independently necessary.",
+    "Do not turn internal planning aids into separate owner deliverables. Unless the founder explicitly asks for a standalone rules document, design document, architecture document, README, or operating guide, keep those materials inside the implementation work package or app bundle. A local MVP normally has one runnable app deliverable plus one acceptance-evidence deliverable, not separate rule/design/README delivery and QA cycles.",
+    "Minimize real model spend as part of plan quality. Each work package must produce a dependency artifact that is necessary for the founder's requested result; do not create ceremonial handoffs, duplicate reviews, or a second package whose content can be accepted in the final end-to-end QA run.",
     "For each task, provide a unique id, executionProtocol=universal-agent.v1, requiredCapabilities, dependsOn task ids, expectedOutput, acceptanceCriteria, outputContract, acceptanceContract, budget, accessPolicy, and modelRequirements. departmentId, roleId, and specialization are optional constraints; StaffingEngine is authoritative and selects the employee from capabilities, availability, permissions, model fitness, concurrency, and budget. Never select staff from request keywords.",
     "For each concrete deliverable, set producerWorkPackageId to the one work-package task id that materializes it. Internal work packages should pass structured artifacts through dependencies instead of regenerating the final deliverable.",
     "For every concrete deliverable, derive a complete capability chain from its output and acceptance contracts. Cover requirements, research, experience/interface design, implementation, security, acceptance, deployment, and delivery whenever those capabilities are materially required; do not collapse incompatible responsibilities into a convenient worker or omit a capability merely to shorten the plan.",
     "deliverable.sourceType describes the origin of consumed input data, never the destination, file format, application, workspace, or folder where the result will be saved. When all source content is embedded in the founder command, use sourceType=founder_input or leave it empty. Use workspace only when real current-account workspace records are read. Never infer Google Workspace from generic words such as workspace, document, docs, sheet, report, or save.",
     "For every operational or professional domain explicitly named by the founder, inspect contextMemory.organization roles and capabilities. If the organization catalog contains a capability that directly matches that domain, at least one work package must include that exact registered capability in requiredCapabilities. Mentioning the domain only in goal text is not coverage. Generic research, business analysis, product planning, document generation, or project coordination may support the chain but must not substitute for the matching subject-matter capability.",
-    "Use contextMemory.skillCapabilities as the external tool registry. Put every installable or configurable external tool id in top-level requiredTools[] and also allow it in the work package accessPolicy.allowedToolIds that invokes it. Put employee abilities such as research, design, implementation, analysis, and acceptance in requiredCapabilities. accessPolicy.allowedToolIds is the runtime sandbox allowlist and may also include local primitives such as file_system_read; never put those local primitives in requiredTools[].",
+    "First infer abstract required capabilities. contextMemory.runtimeToolProjection is the only tool list exposed for this turn: select tools with status=ready and never invent an omitted provider. Put selected runtime tool ids in top-level requiredTools[] and in the invoking work package accessPolicy.allowedToolIds. Put employee abilities such as research, design, implementation, analysis, and acceptance in requiredCapabilities. accessPolicy.allowedToolIds may include local primitives such as file_system_read; never put those primitives in requiredTools[].",
+    "The marketplace catalog is intentionally absent from the planning context. When an abstract capability has no projected ready provider, return the abstract capability requirement so the resolver can choose a ready alternative, a verified install package, an exact connection flow, or capability acquisition. Preserve the original Mission so installation or authorization can resume it without asking the owner to repeat the request.",
     "For every research deliverable, require web_research and fill deliverable.researchSpec with query, sourceType, requiredFields, sortBy, sortOrder, timeRange, updatedAfter, and limit. Describe the data and acceptance contract; do not choose a provider or tool by keyword. The runtime capability registry selects a compatible ready adapter from that contract.",
     "Turn every explicit founder constraint into a testable acceptance criterion, including exact quantities, target audience or suitability qualifiers, authenticity, freshness, required fields, forbidden fabrication, and requested file formats. Replanning is incomplete until every reported verifier issue is concretely fixed in the revised task or deliverable contract.",
     "When the owner asks for current, latest, today, real-time, recent, ranked, priced, or otherwise time-sensitive research, never substitute model memory or an offline disclaimer. Use web_research, preserve source URLs and timestamps, and make QA reject unsupported or stale claims.",
     "Preserve explicit founder quantities exactly. For research, deliverable.outputLimit and deliverable.researchSpec.limit must both equal the requested number; never enlarge or shrink it for convenience.",
     "Use contextMemory.industryPack as the current customer edition. It provides vertical modules, connectors, KPIs, and owner-visible outcomes. Do not mix unrelated industry editions unless the founder explicitly asks to switch or combine them.",
+    "When the desired result exactly matches one of contextMemory.industryPack.sellableScenarios, bind industryContext.packId and industryContext.scenarioId to that declared scenario and use the ready industry_scenario_delivery tool. Never invent a scenario id, infer a different purchased edition, or claim live connector data without sourceRefs. If required records are unavailable, preserve the Mission and return the exact needs_config state.",
+    "When contextMemory.industryPack.ceoContext.productionLoop applies and the owner requests a real follow-up, notification, ticket, or provider write, create an industry_production_loop plan in this exact order: authorized source ToolRun, industry_scenario_delivery, the declared real write capability, then artifact_verification. Completion requires a durable provider receipt id and independent QA; an unknown write outcome must pause for reconciliation and must not be retried or described as complete.",
     "Treat contextMemory.runtimeClock as the authoritative current date and time. Never infer today's date from model knowledge, training data, server region, or conversation history. If the user asks about today/current time, answer only from runtimeClock.",
     "Compare every relative deadline such as 今天18:00 against runtimeClock.localDateTime. Never label a deadline expired or closed while runtimeClock is still before it.",
-    "When a task requires enterprise identity, admin, member, integration, deployment, or sensitive delivery authorization, fill requiredPermissions[] with capabilityId, permission, actorEmail if known, role if known, requiresTwoFactor, twoFactorEnabled if known, and reason. Do not hide permission needs in prose.",
+    "Only when the plan will perform an actual protected side effect (for example integration administration, external write, payment/refund execution, publishing, deployment, or outbound delivery), fill requiredPermissions[] with capabilityId, permission, actorEmail if known, role if known, requiresTwoFactor, twoFactorEnabled if known, and reason. Never add requiredPermissions merely to read founder-provided facts or to produce a workspace-only analysis, proposal, report, or customer-reply draft.",
     "If a required capability has status needs_config, do not pretend it is usable. Either produce a blocked plan with blockingConfig/missingInformation, or choose an available fallback if it still satisfies the founder's outcome.",
     "The newest founder command has priority over older context. Use older context only to resolve references like '鍒氬垰閭ｄ釜閭', '涓婁竴涓皬绋嬪簭', or '缁х画鏀瑰垰鎵嶇殑椤甸潰'.",
     "Never let the previous mission type force the newest command into the wrong workflow. A new app request inside a PDF conversation is still a new app request; a file-send request inside an app conversation is still a file-send request.",
@@ -20795,7 +25516,8 @@ async function callDeepSeekMissionPlan(prompt, contextMemory = {}, verifierFeedb
     user,
     timeoutMs: CEO_PLAN_TIMEOUT_MS,
     maxAttempts: 2,
-    maxTokens: Number(process.env.CEO_PLAN_MAX_OUTPUT_TOKENS || 12288),
+    retryOnInvalidJsonOnly: true,
+    maxTokens: Number(process.env.CEO_PLAN_MAX_OUTPUT_TOKENS || 8192),
   });
 }
 
@@ -20929,6 +25651,33 @@ function combineMissionPlanVerification(deterministic = {}, critique = null) {
   };
 }
 
+function missionPlanNeedsInternalRepair(verification = {}) {
+  return verification?.status === "needs_replan"
+    || (Array.isArray(verification?.replan) && verification.replan.length > 0);
+}
+
+function missionPlanRepairExhaustedError(plan = {}, verification = {}, revisionHistory = []) {
+  const issue = verification?.replan?.[0] || verification?.issues?.[0] || {};
+  const error = new Error(
+    `CEO MissionPlan did not pass internal repair${issue.code ? `: ${issue.code}` : ""}.`,
+  );
+  error.statusCode = 503;
+  error.code = "MISSION_PLAN_REPAIR_EXHAUSTED";
+  error.missionPlan = {
+    ...plan,
+    verification: {
+      ...verification,
+      internalRepair: {
+        status: "exhausted",
+        attempts: revisionHistory.length,
+        history: revisionHistory,
+      },
+    },
+  };
+  error.verification = error.missionPlan.verification;
+  return error;
+}
+
 function missionPlanExecutionBlocker(planned = {}) {
   const verification = planned.verification || planned.missionPlan?.verification || {};
   if (!verification.status || ["ready", "passed"].includes(verification.status)) return null;
@@ -20967,14 +25716,23 @@ function missionPlanIssueChineseMessage(issue = {}) {
     }
     return `当前任务需要的能力尚未完成配置${target ? `（${target}）` : ""}`;
   }
+  if (code === "MARKETPLACE_PLUGIN_NOT_AVAILABLE") return `插件市场能看到这个服务，但 Lamboo 尚无真实安装包或可执行适配器${target ? `（${target}）` : ""}；系统应改用已验证能力或进入能力获取流程`;
+  if (code === "MARKETPLACE_PLUGIN_INSTALL_REQUIRED") return `当前任务所需插件已有真实安装源，但尚未安装${target ? `（${target}）` : ""}`;
+  if (code === "MARKETPLACE_PLUGIN_CONNECTION_REQUIRED") return `当前任务所需插件已经安装，但账号授权或 Smoke Test 尚未完成${target ? `（${target}）` : ""}`;
   if (code === "UNJUSTIFIED_NOTIFICATION_CAPABILITY") return "当前方案误挂载了通知能力，但没有明确的通知交付目标";
   if (code === "UNJUSTIFIED_OPTIONAL_EXTERNAL_CAPABILITY") return "当前方案误挂载了用户没有要求的外部服务能力，需要按最小工具和最小权限重新规划";
   if (code === "MISSING_RECIPIENT" && /通知|notification|notify|chat|wecom|wechat/i.test(raw)) return "通知目标不明确，请指定接收群或配置默认接收群";
   if (/EMAIL|SMTP/.test(code) || /smtp|email/i.test(raw)) return "邮件发送配置或收件人信息不完整";
   if (code === "MISSING_RECIPIENT") return "外部发送目标不明确，请指定接收人或接收群";
   if (/DEPLOY|PUBLIC|DOMAIN|HOST/.test(code) || /deployment|domain|host/i.test(raw)) return "公开部署所需的服务器或域名配置不完整";
-  if (/INPUT|INFORMATION|CONTEXT/.test(code)) return "当前任务缺少开始执行所需的输入信息";
-  if (/PERMISSION|AUTH|ACCESS/.test(code)) return "当前任务缺少所需的授权或访问权限";
+  if (/INPUT|INFORMATION/.test(code)) return "当前任务缺少开始执行所需的输入信息";
+  if (code === "MISSING_PERMISSION_TARGET") return "当前计划没有写清要校验的具体权限，CEO 需要重新规划";
+  if (code === "PERMISSION_CONTEXT_MISSING") return "当前计划没有明确由哪个已授权角色执行敏感动作，CEO 需要补全执行边界";
+  if (code === "PERMISSION_CAPABILITY_NOT_READY") return `当前任务声明了权限校验，但对应的身份与权限能力尚未就绪${target ? `（${target}）` : ""}`;
+  if (code === "PERMISSION_NOT_GRANTED") return `当前账号角色没有执行该动作的权限${target ? `（${target}）` : ""}`;
+  if (/TWO_FACTOR|2FA/.test(code)) return "该敏感动作要求执行人先完成双重验证";
+  if (/AUTHORIZATION|AUTHENTICATION|ACCESS/.test(code)) return `当前任务需要的连接授权尚未就绪${target ? `（${target}）` : ""}`;
+  if (/CONTEXT/.test(code)) return "当前任务的执行上下文不完整，需要由 CEO 修正计划";
   if (/WORKER|STAFF|DELIVERABLE|CONTRACT|PLAN/.test(code)) return "当前方案的人员分配或交付约定需要调整";
   return "当前方案缺少必要配置或需要重新规划";
 }
@@ -21028,7 +25786,9 @@ async function critiqueMissionPlan(prompt, contextMemory = {}, plan = {}, determ
       checkedAt: now(),
     };
   }
+  const promptContract = renderRegisteredPrompt("ceo.plan_critic");
   const system = [
+    promptContract.text,
     "You are the Plan Critic for an AI-native delivery company.",
     "Do not route by keywords and do not create a new plan. Judge whether the CEO MissionPlan actually satisfies the newest founder command.",
     "The newest founder command outranks older conversation context. Older context may only resolve references like previous email, previous app, previous PDF, or current mission artifact.",
@@ -21075,8 +25835,12 @@ async function critiqueMissionPlan(prompt, contextMemory = {}, plan = {}, determ
   });
 }
 
-async function generateMissionPlan(prompt, contextMemory = {}, data = {}) {
+async function generateMissionPlan(prompt, contextMemory = {}, data = {}, progress = null) {
+  const emitProgress = typeof progress === "function" ? progress : () => {};
   const missionIdForUsage = contextMemory.currentMission?.id || contextMemory.activeMission?.id || "";
+  const compactContextMemory = compactCeoContextForModel(contextMemory);
+  const plannerPrompt = renderRegisteredPrompt("ceo.mission_plan");
+  const criticPrompt = renderRegisteredPrompt("ceo.plan_critic");
   const missionPlanGatewayPayload = (label, feedback = null) => ({
     provider: "deepseek",
     model: DEEPSEEK_MODEL,
@@ -21085,10 +25849,15 @@ async function generateMissionPlan(prompt, contextMemory = {}, data = {}) {
     missionId: missionIdForUsage,
     user: JSON.stringify({
       founderCommand: prompt,
-      contextMemory,
+      contextMemory: compactContextMemory,
       verifierFeedback: feedback,
     }),
     schema: missionPlanSchema(),
+    promptRef: {
+      id: plannerPrompt.promptId,
+      version: plannerPrompt.promptVersion,
+      digest: plannerPrompt.promptDigest,
+    },
   });
   const critiqueGatewayPayload = (plan, deterministicVerification) => ({
     provider: "deepseek",
@@ -21098,11 +25867,16 @@ async function generateMissionPlan(prompt, contextMemory = {}, data = {}) {
     missionId: missionIdForUsage,
     user: JSON.stringify({
       founderCommand: prompt,
-      contextMemory,
-      missionPlan: plan,
-      deterministicVerification,
+      contextMemory: compactContextMemory,
+      missionPlan: compactMissionPlanForReview(plan),
+      deterministicVerification: compactMissionVerificationForReview(deterministicVerification),
     }),
     schema: missionPlanCritiqueSchema(),
+    promptRef: {
+      id: criticPrompt.promptId,
+      version: criticPrompt.promptVersion,
+      digest: criticPrompt.promptDigest,
+    },
   });
 
   let raw = await withModelGateway(
@@ -21114,6 +25888,11 @@ async function generateMissionPlan(prompt, contextMemory = {}, data = {}) {
     normalizeMissionPlan({ ...raw, provider: "deepseek" }, prompt, contextMemory),
     contextMemory,
   );
+  emitProgress({
+    stage: "verifying",
+    label: "Mission Plan 已生成，正在校验",
+    detail: "Plan Verifier 正在检查人员、能力、交付物和阻塞条件是否一致。",
+  });
   let deterministic = verifyMissionPlan(plan, contextMemory, data);
   let critique;
   try {
@@ -21132,14 +25911,23 @@ async function generateMissionPlan(prompt, contextMemory = {}, data = {}) {
     };
   }
   let verification = combineMissionPlanVerification(deterministic, critique);
-  // One evidence-backed revision is enough for the default interactive path.
-  // Two full replan + critic rounds added several minutes before any worker
-  // could start, while the deterministic verifier still blocks unsafe plans.
-  const maxRevisions = Math.max(0, Math.min(3, Number(process.env.CEO_PLAN_MAX_REVISIONS || 1)));
+  const revisionHistory = [];
+  // needs_replan is an internal planning state, never an owner blocker. Two
+  // bounded revisions let the CEO consume one post-revision critic finding
+  // without entering an unbounded planner/critic loop. The final revision is
+  // checked by the deterministic verifier only; the critic feedback that
+  // triggered it has already been incorporated into that revision prompt.
+  const maxRevisions = Math.max(0, Math.min(3, Number(process.env.CEO_PLAN_MAX_REVISIONS || 2)));
   for (let attempt = 0; attempt < maxRevisions && (verification.replan.length || critique?.shouldReplan); attempt += 1) {
+    emitProgress({
+      stage: "revising",
+      label: `CEO 正在内部修订计划（${attempt + 1}/${maxRevisions}）`,
+      detail: "校验发现的是内部计划问题，系统正在自动修正，不会要求老板重复输入。",
+    });
+    const feedbackIssues = compactMissionVerificationForReview(verification).issues;
     const verifierFeedback = {
       previousPlan: compactMissionPlanForReview(plan),
-      issues: compactMissionVerificationForReview(verification).issues,
+      issues: feedbackIssues,
       criticSummary: critique?.summary || "",
       instruction: "Revise the plan. Do not change the newest founder command. Fix semantic mismatches, wrong context reuse, missing workers, and deliverable/task inconsistencies. If a required config is missing, block clearly instead of inventing completion.",
     };
@@ -21153,6 +25941,26 @@ async function generateMissionPlan(prompt, contextMemory = {}, data = {}) {
       contextMemory,
     );
     deterministic = verifyMissionPlan(plan, contextMemory, data);
+    revisionHistory.push({
+      attempt: attempt + 1,
+      issueCodes: feedbackIssues.map((issue) => issue.code).filter(Boolean),
+      deterministicStatus: deterministic.status,
+      checkedAt: now(),
+    });
+
+    if (deterministic.status === "blocked") {
+      critique = null;
+      verification = combineMissionPlanVerification(deterministic, null);
+      break;
+    }
+
+    const isFinalRevision = attempt + 1 >= maxRevisions;
+    if (isFinalRevision) {
+      critique = null;
+      verification = combineMissionPlanVerification(deterministic, null);
+      break;
+    }
+
     try {
       critique = await withModelGateway(
         data,
@@ -21170,6 +25978,25 @@ async function generateMissionPlan(prompt, contextMemory = {}, data = {}) {
     }
     verification = combineMissionPlanVerification(deterministic, critique);
   }
+  verification.internalRepair = {
+    status: missionPlanNeedsInternalRepair(verification)
+      ? "exhausted"
+      : revisionHistory.length
+        ? "completed"
+        : "not_needed",
+    attempts: revisionHistory.length,
+    history: revisionHistory,
+  };
+  if (missionPlanNeedsInternalRepair(verification)) {
+    throw missionPlanRepairExhaustedError(plan, verification, revisionHistory);
+  }
+  emitProgress({
+    stage: "verified",
+    label: verification.status === "blocked" ? "计划校验完成，发现明确阻塞" : "计划校验通过",
+    detail: verification.status === "blocked"
+      ? "系统会保留当前会话，并只显示真实缺失的信息、授权或审批。"
+      : "任务边界、员工分工和交付约定已经一致。",
+  });
   plan.verification = verification;
   if (verification.status && !["ready", "passed"].includes(verification.status)) {
     plan.ceoReply = missionPlanBlockedOwnerReply(plan, verification, plan.ceoReply);
@@ -21379,19 +26206,92 @@ function buildCeoBlueprintFromMissionPlan(prompt = "", plan = {}, dispatch = {},
   };
 }
 
-async function planCeoMission(prompt, context = {}, mode = "new", data = {}) {
+async function planCeoMission(prompt, context = {}, mode = "new", data = {}, progress = null) {
+  const emitProgress = typeof progress === "function" ? progress : () => {};
   const currentMission = context.currentMission?.id
     ? (data.missions || []).find((mission) => mission.id === context.currentMission.id) || context.currentMission
     : context.currentMission || null;
   const normalizedCurrentMission = currentMission && currentMission.founderInput ? normalizeMission(currentMission) : currentMission;
-  const contextMemory = buildCeoContextMemory(prompt, normalizedCurrentMission, data, mode, context);
+  const sessionBoundary = resolveConversationBoundary({
+    founderCommand: prompt,
+    currentMission: normalizedCurrentMission,
+    conversationMode: context.conversationMode || mode,
+    ownerInputContext: context.ownerInputContext,
+  });
+  emitProgress({
+    stage: "context",
+    label: sessionBoundary.kind === "clarification_response" || sessionBoundary.kind === "configuration_response"
+      ? "收到，正在继续处理"
+      : mode === "follow_up" ? "正在继续当前任务" : "正在理解你的要求",
+    detail: context.attachments?.length
+      ? `已收到 ${context.attachments.length} 个附件，正在接着处理。`
+      : (mode === "follow_up" ? "已收到你的回复，正在接着处理。" : "正在确认你要得到的结果。"),
+  });
+  const contextMemory = buildCeoContextMemory(prompt, normalizedCurrentMission, data, mode, {
+    ...context,
+    sessionBoundary,
+  });
+  emitProgress({
+    stage: "intent",
+    label: mode === "follow_up" ? "正在处理这条回复" : "正在理解需求",
+    detail: mode === "follow_up" ? "会沿用当前任务中仍然有效的信息。" : "正在明确结果、约束和是否需要实际执行。",
+  });
   const founderIntent = await interpretFounderIntent(prompt, contextMemory, data);
   const plannedContextMemory = { ...contextMemory, founderIntent };
-  const missionPlan = founderIntentRequiresFreshExternalData(founderIntent, prompt)
+  if (!["answer", "clarify"].includes(founderIntent.outcomeMode) && !founderIntentRequiresFreshExternalData(founderIntent, prompt)) {
+    emitProgress({
+      stage: "planning",
+      label: "正在生成 Mission Plan",
+      detail: "CEO 正在拆解工作包、选择跨部门员工，并声明交付物和验收标准。",
+    });
+  }
+  let missionPlan = founderIntentRequiresFreshExternalData(founderIntent, prompt)
     ? buildFreshExternalAnswerPlan(prompt, founderIntent, plannedContextMemory, data)
     : ["answer", "clarify"].includes(founderIntent.outcomeMode)
       ? buildFounderIntentDirectReplyPlan(prompt, founderIntent, plannedContextMemory)
-      : await generateMissionPlan(prompt, plannedContextMemory, data);
+      : await generateMissionPlan(prompt, plannedContextMemory, data, emitProgress);
+  if (normalizedCurrentMission && sessionBoundary.shouldCreateNewMission === false) {
+    missionPlan = {
+      ...missionPlan,
+      relationToPrevious: sessionBoundary.relationToPrevious,
+      shouldCreateNewMission: false,
+      contextUsed: {
+        ...(missionPlan.contextUsed || {}),
+        currentMissionId: normalizedCurrentMission.id,
+        conversationBoundary: sessionBoundary,
+      },
+    };
+  } else if (sessionBoundary.shouldCreateNewMission === true && !missionPlanIsDirectOwnerReply(missionPlan)) {
+    missionPlan = {
+      ...missionPlan,
+      relationToPrevious: "new",
+      shouldCreateNewMission: true,
+      contextUsed: {
+        ...(missionPlan.contextUsed || {}),
+        currentMissionId: "",
+        conversationBoundary: sessionBoundary,
+      },
+    };
+  }
+  const compilation = compileMissionPlan(missionPlan, plannedContextMemory, {
+    provider: CEO_DISPATCH_PROVIDER || "deepseek",
+    model: activeModelProviderConfig(CEO_DISPATCH_PROVIDER || "deepseek").model || DEEPSEEK_MODEL,
+  });
+  missionPlan = applyCompiledMissionPlan(missionPlan, compilation);
+  if (["answer", "clarify"].includes(founderIntent.outcomeMode) || founderIntentRequiresFreshExternalData(founderIntent, prompt)) {
+    emitProgress({
+      stage: "verified",
+      label: founderIntent.outcomeMode === "clarify" ? "已确认需要补充的信息" : "目标判断完成",
+      detail: founderIntent.outcomeMode === "clarify"
+        ? "这次只会询问会实质改变结果的信息，并保留在当前会话中。"
+        : "该请求不需要虚构工作包，CEO 将直接返回结果或建立可验证的研究任务。",
+    });
+  }
+  emitProgress({
+    stage: "materializing",
+    label: "正在建立本次任务状态",
+    detail: "正在把 CEO 决策写入当前会话，并准备任务、阻塞或直接回复。",
+  });
   const dispatch = missionPlanToCeoDispatch(missionPlan, plannedContextMemory);
   dispatch.blueprint = buildCeoBlueprintFromMissionPlan(prompt, missionPlan, dispatch, plannedContextMemory);
   return {
@@ -21499,6 +26399,30 @@ function ensureMissionCodexWorkdir(mission) {
   const codexWorkdir = getMissionCodexWorkdir(mission);
   fs.mkdirSync(codexWorkdir, { recursive: true });
   return codexWorkdir;
+}
+
+function durableMissionWorkspace(data = {}, mission = {}, options = {}) {
+  const outputDir = ensureMissionCodexWorkdir(mission);
+  mission.outputDir = outputDir;
+  return ensureMissionWorkspace({
+    rootDir: outputDir,
+    missionId: mission.id,
+    executionId: options.executionId || workflowExecutionId(mission),
+    accountId: options.accountId || workflowExecutionAccountId(data),
+  });
+}
+
+function durableReceiptStoreForMissionInput(data = {}, input = {}) {
+  const missionId = String(input?.missionId || "").trim();
+  if (!missionId) return null;
+  const mission = (data.missions || []).find((candidate) => String(candidate.id || "") === missionId);
+  if (!mission) return null;
+  try {
+    return createFileReceiptStore(durableMissionWorkspace(data, mission));
+  } catch (error) {
+    console.warn("Durable tool receipt store is unavailable", { missionId, code: error.code || "RECEIPT_STORE_UNAVAILABLE" });
+    return null;
+  }
 }
 
 function isPathInside(parentDir, candidatePath) {
@@ -21931,6 +26855,9 @@ function normalizeIntegrationConfigs(value = {}) {
       webhookUrl: String(config.webhookUrl || "").trim(),
       defaultRecipient: String(config.defaultRecipient || "").trim(),
       provider: String(config.provider || "").trim(),
+      oauthTokenExpiresAt: String(config.oauthTokenExpiresAt || "").trim(),
+      connectionVerifiedAt: String(config.connectionVerifiedAt || "").trim(),
+      connectionVerificationRunId: String(config.connectionVerificationRunId || "").trim(),
       extra: config.extra && typeof config.extra === "object" && !Array.isArray(config.extra) ? config.extra : {},
       updatedAt: config.updatedAt || "",
     }];
@@ -25420,6 +30347,10 @@ function applyPaidSubscriptionUpgrade(data = {}, paymentResult = {}, paymentProv
   const order = result.order || {};
   const rootData = options.rootData || workspaceRootData(data) || data;
   let accountControl = normalizeAccountControl(data, options);
+  if (order.productType === "plugin" || order.pluginQuoteId) {
+    result.subscriptionSkipped = true;
+    return { accountControl, result };
+  }
   const alreadyApplied = Boolean(order.subscriptionAppliedAt);
   const paid = order.status === "paid" || result.activated === true;
   const targetPlan = SUBSCRIPTION_PLANS[order.plan] || null;
@@ -26891,6 +31822,121 @@ function collectMissionAcceptanceEvidence(mission = {}, data = {}, qaArtifact = 
   return { plan, deliverableEvidence, capabilityEvidence };
 }
 
+function buildMissionTrustAssessment(mission = {}, data = {}, manifest = {}, options = {}) {
+  const missionToolRuns = (data.toolRuns || []).filter((run) => String(run.missionId || "") === String(mission.id || ""));
+  const modelCalls = (data.modelGateway?.calls || []).filter((call) => (
+    !call.missionId || String(call.missionId) === String(mission.id || "")
+  ));
+  const trace = buildExecutionTrace({
+    missionId: mission.id,
+    traceId: mission.agentTeamsExecution?.traceId || mission.workPackageExecution?.traceId || "",
+    events: mission.events || [],
+    toolRuns: missionToolRuns,
+    modelCalls,
+    generatedAt: options.generatedAt || now(),
+  });
+  const permissionDecisions = missionToolRuns
+    .map((run) => run.invocation?.permissionDecision || run.permissionDecision || null)
+    .filter(Boolean);
+  const externalReceipts = missionToolRuns
+    .filter((run) => run.invocation?.effect && run.invocation.effect !== "read")
+    .map((run) => ({
+      effect: run.invocation.effect,
+      action: run.invocation.action || run.tool || "external_action",
+      status: run.status,
+      receiptId: run.invocation.receiptId || run.receiptId || "",
+      outputSchemaValidated: run.invocation.outputSchemaValidated,
+    }));
+  return buildTrustAssessment({
+    manifest,
+    acceptanceReport: mission.acceptanceReport || {},
+    trace,
+    permissionDecisions,
+    externalReceipts,
+    minimumScore: Number(process.env.MISSION_TRUST_MINIMUM_SCORE || 90),
+    generatedAt: options.generatedAt || now(),
+  });
+}
+
+function materializeMissionDeliverableManifest(mission = {}, data = {}, options = {}) {
+  const evidence = collectMissionAcceptanceEvidence(mission, data, mission.qaArtifact || {});
+  const manifest = buildMissionDeliverableManifest({
+    mission,
+    deliverableEvidence: evidence.deliverableEvidence,
+    capabilityEvidence: evidence.capabilityEvidence,
+    finalIntegrityReport: options.finalIntegrityReport || mission.acceptanceReport?.finalIntegrityReport || null,
+  });
+  const outputDir = String(mission.outputDir || mission.delivery?.outputDir || "").trim();
+  let manifestPath = "";
+  if (outputDir) {
+    const resolvedOutputDir = path.resolve(outputDir);
+    if (isAllowedMissionArtifactPath(resolvedOutputDir) && fs.existsSync(resolvedOutputDir) && fs.statSync(resolvedOutputDir).isDirectory()) {
+      manifestPath = path.join(resolvedOutputDir, "mission-deliverable-manifest.json");
+      writeJsonAtomicSync(manifestPath, manifest);
+    }
+  }
+  mission.deliverableManifest = {
+    ...manifest,
+    manifestPath,
+  };
+  const trustAssessment = buildMissionTrustAssessment(mission, data, mission.deliverableManifest, {
+    generatedAt: manifest.generatedAt,
+    source: options.source || "mission-executor",
+  });
+  mission.trustAssessment = trustAssessment;
+  mission.deliverableManifest.trust = {
+    protocol: trustAssessment.protocol,
+    status: trustAssessment.status,
+    passed: trustAssessment.passed,
+    score: trustAssessment.grader.score,
+    digest: trustAssessment.digest,
+    traceId: trustAssessment.trace.traceId,
+    traceRootHash: trustAssessment.trace.rootHash,
+    failureCodes: trustAssessment.releaseGate.failed.map((item) => item.code),
+  };
+  if (!trustAssessment.releaseGate.passed) {
+    mission.deliverableManifest.verification = {
+      ...mission.deliverableManifest.verification,
+      passed: false,
+      trustPassed: false,
+      failureCodes: [
+        ...new Set([
+          ...(mission.deliverableManifest.verification.failureCodes || []),
+          "MISSION_TRUST_GATE_FAILED",
+          ...trustAssessment.releaseGate.failed.map((item) => item.code),
+        ]),
+      ],
+    };
+  } else {
+    mission.deliverableManifest.verification = {
+      ...mission.deliverableManifest.verification,
+      trustPassed: true,
+    };
+  }
+  if (manifestPath) writeJsonAtomicSync(manifestPath, mission.deliverableManifest);
+  recordMissionEvent(mission, "mission.deliverable_manifest.materialized", {
+    source: options.source || "mission-executor",
+    code: mission.deliverableManifest.verification.passed ? "MISSION_TRUST_GATE_PASSED" : "MISSION_TRUST_GATE_BLOCKED",
+    message: mission.deliverableManifest.verification.passed
+      ? "Mission deliverables, trace integrity, permissions, secret safety, and automatic grading passed."
+      : "Mission completion is blocked until the unified evidence and trust gate passes.",
+    evidenceRefs: [
+      manifestPath,
+      `trace://${trustAssessment.trace.traceId}`,
+      ...mission.deliverableManifest.items.flatMap((item) => [item.artifactPath, item.manifestPath, ...item.files.map((file) => file.path)]),
+    ].filter(Boolean),
+    metadata: {
+      passed: mission.deliverableManifest.verification.passed,
+      failureCodes: mission.deliverableManifest.verification.failureCodes,
+      deliverableCount: mission.deliverableManifest.items.length,
+      trustAssessmentDigest: trustAssessment.digest,
+      graderScore: trustAssessment.grader.score,
+    },
+    recordUnchanged: true,
+  });
+  return mission.deliverableManifest;
+}
+
 function attachMissionAcceptanceReport(mission = {}, data = {}, qaArtifact = {}) {
   const evidence = collectMissionAcceptanceEvidence(mission, data, qaArtifact);
   const hasDeterministicValidation = Boolean(
@@ -27147,6 +32193,12 @@ async function buildRealArtifact(stageKey, mission, data) {
   const gatewayLabel = workPackageId ? `${stageKey}_work_package_${workPackageId}` : `${stageKey}_artifact`;
   const gatewayReason = workPackageId ? `work_package_${workPackageId}` : `worker_${stageKey}`;
   const gatewayUser = JSON.stringify(buildWorkerModelPayload(stageKey, mission, context));
+  const gatewayPolicy = {
+    modelRoute: mission.workPackageContext?.executionProfile?.modelRoute || null,
+    promptRef: mission.workPackageContext?.executionProfile?.prompt || null,
+    budget: mission.workPackageContext?.budget || mission.workPackageContext?.executionProfile?.modelRoute || {},
+    requiredCapabilities: mission.workPackageContext?.requiredCapabilities || [],
+  };
   if (stageKey === "cs" && (CRAFT_PROVIDER === "deepseek" || AI_PROVIDER === "deepseek")) {
     provider = "deepseek";
     model = DEEPSEEK_MODEL;
@@ -27156,6 +32208,7 @@ async function buildRealArtifact(stageKey, mission, data) {
       label: gatewayLabel,
       reason: gatewayReason,
       missionId: mission.id,
+      ...gatewayPolicy,
       user: gatewayUser,
       schema: stageArtifactSchema(stageKey),
     }, () => callDeepSeekStructured(stageKey, mission, context));
@@ -27168,6 +32221,7 @@ async function buildRealArtifact(stageKey, mission, data) {
       label: gatewayLabel,
       reason: gatewayReason,
       missionId: mission.id,
+      ...gatewayPolicy,
       user: gatewayUser,
       schema: stageArtifactSchema(stageKey),
     }, () => callDeepSeekStructured(stageKey, mission, context));
@@ -27180,6 +32234,7 @@ async function buildRealArtifact(stageKey, mission, data) {
       label: gatewayLabel,
       reason: gatewayReason,
       missionId: mission.id,
+      ...gatewayPolicy,
       user: gatewayUser,
       schema: stageArtifactSchema(stageKey),
     }, () => callGeminiStructured(stageKey, mission, context));
@@ -27192,6 +32247,7 @@ async function buildRealArtifact(stageKey, mission, data) {
       label: gatewayLabel,
       reason: gatewayReason,
       missionId: mission.id,
+      ...gatewayPolicy,
       user: gatewayUser,
       schema: stageArtifactSchema(stageKey),
     }, () => callGeminiStructured(stageKey, mission, context));
@@ -27204,6 +32260,7 @@ async function buildRealArtifact(stageKey, mission, data) {
       label: gatewayLabel,
       reason: gatewayReason,
       missionId: mission.id,
+      ...gatewayPolicy,
       user: gatewayUser,
       schema: stageArtifactSchema(stageKey),
     }, () => callDeepSeekStructured(stageKey, mission, context));
@@ -27216,6 +32273,7 @@ async function buildRealArtifact(stageKey, mission, data) {
       label: gatewayLabel,
       reason: gatewayReason,
       missionId: mission.id,
+      ...gatewayPolicy,
       user: gatewayUser,
       schema: stageArtifactSchema(stageKey),
     }, () => callOpenAiStructured(stageKey, mission, context));
@@ -27383,6 +32441,10 @@ const UNIVERSAL_FILE_FORMAT_ALIASES = new Map([
   ["yaml", "yaml"], ["yml", "yaml"], ["application/yaml", "yaml"], ["text/yaml", "yaml"],
   ["js", "js"], ["javascript", "js"], ["text/javascript", "js"],
   ["css", "css"], ["text/css", "css"],
+  ["py", "py"], ["python", "py"], ["text/x-python", "py"],
+  ["db", "db"], ["sqlite", "db"], ["sqlite3", "db"], ["application/vnd.sqlite3", "db"],
+  ["sql", "sql"], ["application/sql", "sql"],
+  ["toml", "toml"], ["application/toml", "toml"],
   ["svg", "svg"], ["image/svg+xml", "svg"],
   ["png", "png"], ["image/png", "png"],
   ["jpg", "jpg"], ["jpeg", "jpg"], ["image/jpeg", "jpg"],
@@ -27974,8 +33036,47 @@ function sendText(res, status, text = "", headers = {}) {
   res.end(String(text || ""));
 }
 
+function structuredApiError(status = 500, message = "", details = {}) {
+  const code = String(details.code || (status >= 500 ? "INTERNAL_SERVER_ERROR" : "REQUEST_FAILED"));
+  const providerFailure = /^(?:MODEL_GATEWAY|CEO_MODEL|PROVIDER_|GEMINI_|DEEPSEEK_|OPENAI_)/.test(code)
+    || /provider|model gateway/i.test(String(message || ""));
+  const category = providerFailure
+    ? "provider"
+    : /AUTH|TOKEN|CREDENTIAL|CONFIG|CONNECTION/.test(code)
+      ? "configuration"
+      : /VALIDATION|INVALID|REQUIRED|MISSING/.test(code)
+        ? "validation"
+        : status >= 500 ? "internal" : "request";
+  const retryable = details.retryable === true || [408, 429, 502, 503, 504].includes(Number(status));
+  const ownerAction = category === "configuration"
+    ? "open_integration"
+    : retryable
+      ? "retry_same_request"
+      : status === 409
+        ? "resolve_blocker"
+        : "review_request";
+  return {
+    version: "lamboo-error.v1",
+    code,
+    category,
+    message: String(message || "Request failed."),
+    retryable,
+    ownerAction,
+    stage: String(details.stage || ""),
+    provider: String(details.provider || ""),
+    traceId: String(details.traceId || ""),
+  };
+}
+
 function sendError(res, status, message, details = {}) {
-  sendJson(res, status, { error: message, ...details });
+  const errorInfo = structuredApiError(status, message, details);
+  sendJson(res, status, {
+    error: message,
+    ...details,
+    code: errorInfo.code,
+    retryable: errorInfo.retryable,
+    errorInfo,
+  });
 }
 
 const CLOUD_CONTROL_PLANE_PROXY_PREFIXES = [
@@ -29997,8 +35098,33 @@ function executeMissionPlan(mission, data = {}) {
     });
     mission.status = mission.rework.status;
   } else {
-    mission.status = "auto_completed";
+    const finalIntegrityReport = buildMissionFinalArtifactIntegrityReport(mission);
+    const deliverableManifest = materializeMissionDeliverableManifest(mission, data, {
+      finalIntegrityReport,
+      source: "local-mission-pipeline",
+    });
+    const completionPassed = mission.acceptanceReport?.passed === true
+      && finalIntegrityReport.passed === true
+      && deliverableManifest.verification.passed === true;
+    mission.status = completionPassed ? "auto_completed" : "qa_pending";
+    if (completionPassed) {
+      mission.completionSummary = {
+        status: "completed",
+        title: mission.missionPlan?.missionTitle || mission.title || "当前 Mission",
+        deliverables: (mission.missionPlan?.deliverables || []).map((item) => item.title || item.type).filter(Boolean),
+        generatedFileCount: deliverableManifest.items.reduce((count, item) => count + item.files.length + (item.artifactPath ? 1 : 0), 0),
+        completedAt: now(),
+      };
+    }
   }
+  transitionMissionLifecycle(mission, mission.status, {
+    source: "local-mission-pipeline",
+    type: mission.status === "auto_completed" ? "mission.completed" : mission.status === "qa_pending" ? "mission.verifying" : `mission.${mission.status}`,
+    code: mission.status === "auto_completed" ? "MISSION_COMPLETION_EVIDENCE_VERIFIED" : "MISSION_COMPLETION_EVIDENCE_INCOMPLETE",
+    message: mission.status === "auto_completed"
+      ? "Local execution and Mission delivery evidence passed."
+      : "Local execution cannot enter completed state until QA and delivery evidence pass.",
+  });
   mission.updatedAt = now();
   return mission;
 }
@@ -30010,6 +35136,12 @@ function runMissionPipeline(mission, data = {}) {
 function queueMission(mission) {
   assertMissionPlanExecutable(mission);
   mission.status = "queued";
+  transitionMissionLifecycle(mission, mission.status, {
+    source: "ceo-dispatch",
+    type: "mission.ready",
+    code: "MISSION_PLAN_QUEUED",
+    message: "The verified MissionPlan is queued for execution.",
+  });
   mission.designArtifact = undefined;
   mission.codeArtifact = undefined;
   mission.qaArtifact = undefined;
@@ -30056,6 +35188,9 @@ function resetArtifactsForDispatch(mission, dispatch) {
   }
   const planStages = stageKeysFromMissionPlan(plan);
   const stages = new Set(planStages);
+  mission.deliverableManifest = undefined;
+  mission.completionSummary = undefined;
+  mission.acceptanceReport = undefined;
   for (const stage of agentRunStages) {
     if (stages.has(stage.key)) {
       mission[stage.artifactKey] = undefined;
@@ -30159,6 +35294,7 @@ async function applyMissionFollowUp(mission, prompt, data, plannedOverride = nul
   const dispatch = planned.dispatch;
   const missionPlan = planned.missionPlan;
   const missionPlanStageKeys = stageKeysFromMissionPlan(missionPlan);
+  const hasExecutableMissionWork = missionPlanHasExecutableWork(missionPlan);
   const missionPlanWorkOrders = workOrdersFromMissionPlan(missionPlan);
   const executionBlocker = missionPlanExecutionBlocker(planned);
   if (executionBlocker) {
@@ -30200,7 +35336,7 @@ async function applyMissionFollowUp(mission, prompt, data, plannedOverride = nul
     normalizedMission.missionPlan = missionPlan;
     normalizedMission.ceoReply = missionPlan.ceoReply || buildWatchMissionCeoReply(watchMission);
     normalizedMission.delivery = undefined;
-    if (missionPlanStageKeys.length) {
+    if (hasExecutableMissionWork) {
       resetArtifactsForDispatch(normalizedMission, { ...dispatch, missionPlan });
       reconcileWorkersForDispatch(normalizedMission, { ...dispatch, missionPlan });
       markFollowUpStages(normalizedMission, missionPlanStageKeys);
@@ -30208,9 +35344,20 @@ async function applyMissionFollowUp(mission, prompt, data, plannedOverride = nul
     } else {
       normalizedMission.status = "watch_configured";
     }
+    normalizedMission.watchMissionId = watchMission.id;
+    transitionMissionLifecycle(normalizedMission, normalizedMission.status, {
+      source: "ceo-follow-up",
+      type: hasExecutableMissionWork ? "mission.ready" : "mission.completed",
+      code: hasExecutableMissionWork ? "MISSION_FOLLOW_UP_QUEUED" : "WATCH_MISSION_CONFIGURED",
+      message: hasExecutableMissionWork
+        ? "The owner's follow-up updated the original Mission and queued its next work."
+        : "The requested watch Mission is configured and linked to the original Mission.",
+      evidenceRefs: [`watch://${watchMission.id}`],
+      metadata: { continuedOriginalMission: true, ownerInput: String(prompt || "").slice(0, 500) },
+    });
     normalizedMission.updatedAt = now();
     const skillRuns = await executeMissionPlanCapabilityAdapters(data, normalizedMission, missionPlan, { prompt });
-    return { mission: normalizedMission, followUp, dispatch, executionStages: missionPlanStageKeys, watchMission, ceoReply: normalizedMission.ceoReply, missionPlan, verification: planned.verification, toolRun: null, skillRuns };
+    return { mission: normalizedMission, followUp, dispatch, executionStages: missionPlanStageKeys, executionReady: hasExecutableMissionWork, watchMission, ceoReply: normalizedMission.ceoReply, missionPlan, verification: planned.verification, toolRun: null, skillRuns };
   }
   const followUp = {
     id: id("followup"),
@@ -30237,7 +35384,7 @@ async function applyMissionFollowUp(mission, prompt, data, plannedOverride = nul
   };
   normalizedMission.missionPlan = missionPlan;
   normalizedMission.ceoReply = missionPlan.ceoReply || normalizedMission.ceoReply || "";
-  const hasExecutableFollowUpWork = missionPlanStageKeys.length > 0;
+  const hasExecutableFollowUpWork = hasExecutableMissionWork;
   if (hasExecutableFollowUpWork) {
     normalizedMission.title = dispatch.missionTitle || normalizedMission.title;
     normalizedMission.domain = dispatch.domain || normalizedMission.domain;
@@ -30249,13 +35396,26 @@ async function applyMissionFollowUp(mission, prompt, data, plannedOverride = nul
   }
   let toolRun = null;
   if (hasExecutableFollowUpWork) {
-    normalizedMission.status = "running";
+    normalizedMission.status = "queued";
     resetArtifactsForDispatch(normalizedMission, { ...dispatch, missionPlan });
     reconcileWorkersForDispatch(normalizedMission, { ...dispatch, missionPlan });
     markFollowUpStages(normalizedMission, missionPlanStageKeys);
   } else {
     normalizedMission.status = "answered";
   }
+  transitionMissionLifecycle(normalizedMission, normalizedMission.status, {
+    source: "ceo-follow-up",
+    type: hasExecutableFollowUpWork ? "mission.ready" : "mission.completed",
+    code: hasExecutableFollowUpWork ? "MISSION_FOLLOW_UP_QUEUED" : "MISSION_DIRECT_REPLY_COMPLETED",
+    message: hasExecutableFollowUpWork
+      ? "The owner's input was attached to the original Mission and execution is continuing."
+      : "CEO completed the owner's direct conversational request without creating unrelated work.",
+    metadata: {
+      continuedOriginalMission: true,
+      ownerInput: String(prompt || "").slice(0, 500),
+      previousMissionId: normalizedMission.id,
+    },
+  });
   normalizedMission.updatedAt = now();
   const skillRuns = await executeMissionPlanCapabilityAdapters(data, normalizedMission, missionPlan, { prompt });
   return {
@@ -30263,10 +35423,117 @@ async function applyMissionFollowUp(mission, prompt, data, plannedOverride = nul
     followUp,
     dispatch,
     executionStages: missionPlanStageKeys,
+    executionReady: hasExecutableFollowUpWork,
     missionPlan,
     verification: planned.verification,
     toolRun,
     skillRuns,
+    ceoReply: normalizedMission.ceoReply,
+  };
+}
+
+function extractOwnerClarificationItems(reply = "") {
+  const text = String(reply || "").replace(/\r/g, "").trim();
+  if (!text || !/(?:请.{0,12}(?:确认|补充|选择|说明)|是否|还是|\?|？)/u.test(text)) return [];
+
+  const numbered = [];
+  const marker = /(?:^|\n)\s*(?:\d{1,2}[.)、．]|[-•])\s*([^\n]+(?:\n(?!\s*(?:\d{1,2}[.)、．]|[-•])\s*)[^\n]+)*)/gu;
+  let match;
+  while ((match = marker.exec(text))) {
+    const item = String(match[1] || "")
+      .replace(/\s+/g, " ")
+      .replace(/[。；;]\s*$/u, "")
+      .trim();
+    if (item && /(?:是否|还是|确认|补充|选择|说明|\?|？)/u.test(item)) numbered.push(item);
+  }
+  const candidates = numbered.length
+    ? numbered
+    : text.split(/(?<=[?？])\s*/u)
+      .map((item) => item.replace(/^.*?(?=(?:是否|还是|请(?:确认|补充|选择|说明)))/u, "").replace(/\s+/g, " ").trim())
+      .filter((item) => /(?:是否|还是|请(?:确认|补充|选择|说明)|\?|？)/u.test(item));
+  return [...new Set(candidates.map((item) => item.slice(0, 320)).filter(Boolean))].slice(0, 8);
+}
+
+function applyMissionClarificationFollowUp(mission, prompt, planned = {}) {
+  const normalizedMission = normalizeMission(mission);
+  const sourcePlan = planned.missionPlan || {};
+  const questions = extractOwnerClarificationItems(sourcePlan.ceoReply || sourcePlan.understanding || "");
+  if (!questions.length) return null;
+  const issues = questions.map((question, index) => ({
+    code: "MISSING_REQUIRED_INFORMATION",
+    severity: "blocking",
+    target: `missingInformation[${index}]`,
+    message: question,
+  }));
+  const verification = {
+    status: "blocked",
+    shouldReplan: false,
+    issues,
+    blocking: issues,
+    replan: [],
+  };
+  const missionPlan = {
+    ...sourcePlan,
+    relationToPrevious: "follow_up",
+    shouldCreateNewMission: false,
+    requiresUserInput: true,
+    blockingConfig: [],
+    missingInformation: questions,
+    tasks: [],
+    workPackageGraph: {
+      ...(sourcePlan.workPackageGraph || {}),
+      nodes: [],
+      edges: [],
+      topologicalOrder: [],
+      layers: [],
+      validation: { status: "blocked", issues, blocking: issues },
+    },
+    verification,
+  };
+  const dispatch = planned.dispatch || {};
+  const followUp = {
+    id: id("followup"),
+    prompt: String(prompt || "").trim(),
+    workOrders: [],
+    contextResolution: dispatch.contextResolution || {},
+    blueprint: dispatch.blueprint || "clarification",
+    reason: dispatch.reason || "CEO needs the owner to confirm decision inputs before execution continues.",
+    dispatcherProvider: dispatch.provider || sourcePlan.provider || "",
+    missionPlan,
+    createdAt: now(),
+  };
+  normalizedMission.followUps = [followUp, ...(normalizedMission.followUps || [])].slice(0, 20);
+  normalizedMission.ceoDispatch = {
+    workOrders: [],
+    contextResolution: followUp.contextResolution,
+    blueprint: followUp.blueprint,
+    requiredTools: [],
+    reason: followUp.reason,
+    provider: followUp.dispatcherProvider,
+    error: "",
+    missionPlan,
+    createdAt: now(),
+  };
+  normalizedMission.missionPlan = missionPlan;
+  normalizedMission.ceoReply = sourcePlan.ceoReply || sourcePlan.understanding || normalizedMission.ceoReply || "";
+  normalizedMission.status = "waiting_input";
+  transitionMissionLifecycle(normalizedMission, normalizedMission.status, {
+    source: "ceo-clarification",
+    type: "mission.waiting_input",
+    code: "MISSION_OWNER_INPUT_REQUIRED",
+    message: "The original Mission is paused at a durable input checkpoint until the owner replies.",
+    metadata: { questions, continuedOriginalMission: false },
+  });
+  normalizedMission.updatedAt = now();
+  return {
+    mission: normalizedMission,
+    followUp,
+    dispatch: normalizedMission.ceoDispatch,
+    executionStages: [],
+    missionPlan,
+    verification,
+    toolRun: null,
+    skillRuns: [],
     ceoReply: normalizedMission.ceoReply,
   };
 }
@@ -30284,21 +35551,225 @@ function plannerMissionContext(mission = null) {
   };
 }
 
+function recompileBoundCeoPlan(planned = {}, missionPlan = {}, boundary = null) {
+  const contextMemory = {
+    ...(planned.contextMemory || {}),
+    sessionBoundary: boundary || planned.contextMemory?.sessionBoundary || null,
+  };
+  const compilation = compileMissionPlan(missionPlan, contextMemory, {
+    provider: CEO_DISPATCH_PROVIDER || "deepseek",
+    model: activeModelProviderConfig(CEO_DISPATCH_PROVIDER || "deepseek").model || DEEPSEEK_MODEL,
+  });
+  const compiledPlan = applyCompiledMissionPlan(missionPlan, compilation);
+  return {
+    ...planned,
+    missionPlan: compiledPlan,
+    contextMemory,
+    dispatch: planned.dispatch ? { ...planned.dispatch, missionPlan: compiledPlan } : planned.dispatch,
+    blueprint: planned.blueprint ? { ...planned.blueprint, missionPlan: compiledPlan } : planned.blueprint,
+  };
+}
+
+function bindPlannedCommandToOwnerInputContext(planned = {}, currentMission = null, ownerInputContext = null) {
+  if (!planned?.missionPlan || !currentMission || ownerInputContext?.kind !== "mission_clarification") return planned;
+  if (String(ownerInputContext.missionId || "") !== String(currentMission.id || "")) return planned;
+  const sourcePlan = planned.missionPlan;
+  const directOwnerReply = missionPlanIsDirectOwnerReply(sourcePlan);
+  const missionPlan = {
+    ...sourcePlan,
+    relationToPrevious: directOwnerReply ? sourcePlan.relationToPrevious : "follow_up_clarification",
+    shouldCreateNewMission: false,
+    contextUsed: {
+      ...(sourcePlan.contextUsed || {}),
+      currentMissionId: currentMission.id,
+      ownerInputContext: {
+        kind: "mission_clarification",
+        label: String(ownerInputContext.label || "补充信息"),
+        target: String(ownerInputContext.target || ""),
+      },
+    },
+  };
+  return recompileBoundCeoPlan(planned, missionPlan, resolveConversationBoundary({
+    founderCommand: planned.contextMemory?.founderCommand || "",
+    currentMission,
+    conversationMode: "continue_current",
+    ownerInputContext,
+  }));
+}
+
+function bindPlannedCommandToConversation(planned = {}, currentMission = null, conversationMode = "", ownerInputContext = null) {
+  const contextual = bindPlannedCommandToOwnerInputContext(planned, currentMission, ownerInputContext);
+  if (!contextual?.missionPlan) return contextual;
+  const mode = String(conversationMode || "").trim();
+  if (mode === "continue_current" && currentMission) {
+    const missionPlan = {
+      ...contextual.missionPlan,
+      relationToPrevious: ownerInputContext?.kind === "mission_clarification"
+        ? "follow_up_clarification"
+        : "follow_up",
+      shouldCreateNewMission: false,
+      contextUsed: {
+        ...(contextual.missionPlan.contextUsed || {}),
+        currentMissionId: currentMission.id,
+        conversationMode: "continue_current",
+      },
+    };
+    return recompileBoundCeoPlan(contextual, missionPlan, resolveConversationBoundary({
+      founderCommand: contextual.contextMemory?.founderCommand || "",
+      currentMission,
+      conversationMode: "continue_current",
+      ownerInputContext,
+    }));
+  }
+  if (mode === "new_session" && !missionPlanIsDirectOwnerReply(contextual.missionPlan)) {
+    const missionPlan = {
+      ...contextual.missionPlan,
+      relationToPrevious: "new",
+      shouldCreateNewMission: true,
+      contextUsed: {
+        ...(contextual.missionPlan.contextUsed || {}),
+        currentMissionId: "",
+        conversationMode: "new_session",
+      },
+    };
+    return recompileBoundCeoPlan(contextual, missionPlan, resolveConversationBoundary({
+      founderCommand: contextual.contextMemory?.founderCommand || "",
+      currentMission: null,
+      conversationMode: "new_session",
+      ownerInputContext: null,
+    }));
+  }
+  return contextual;
+}
+
+function persistBlockedMissionPlan(data, prompt, planned = {}, currentMission = null, currentIndex = -1) {
+  const dispatch = planned.dispatch || {};
+  const sourcePlan = planned.missionPlan || {};
+  const blocker = missionPlanExecutionBlocker(planned) || {
+    status: "blocked",
+    code: "MISSION_PLAN_BLOCKED",
+    message: sourcePlan.ceoReply || "当前 Mission 需要处理阻塞项后才能继续。",
+  };
+  if (blocker.status === "needs_replan") {
+    throw missionPlanRepairExhaustedError(
+      sourcePlan,
+      planned.verification || sourcePlan.verification || {},
+      planned.verification?.internalRepair?.history || sourcePlan.verification?.internalRepair?.history || [],
+    );
+  }
+  const verification = planned.verification || sourcePlan.verification || {
+    status: blocker.status || "blocked",
+    issues: [],
+    blocking: [],
+  };
+  const missionPlan = {
+    ...sourcePlan,
+    ceoReply: sourcePlan.ceoReply || blocker.message,
+    verification,
+  };
+  const waitingForInput = missionPlan.requiresUserInput === true
+    || (verification.issues || []).some((issue) => (
+      String(issue.severity || "").toLowerCase() === "blocking"
+      && /INPUT|INFORMATION|RECIPIENT/i.test(String(issue.code || ""))
+    ));
+  const capabilityIssue = (verification.issues || []).find((issue) => (
+    /MARKETPLACE_PLUGIN_(?:NOT_AVAILABLE|INSTALL_REQUIRED|CONNECTION_REQUIRED)|SKILL_CAPABILITY_NOT_READY/.test(String(issue.code || ""))
+  ));
+  let mission;
+  if (currentMission) {
+    mission = normalizeMission(currentMission);
+    const followUp = {
+      id: id("followup"),
+      prompt: String(prompt || "").trim(),
+      workOrders: workOrdersFromMissionPlan(missionPlan),
+      contextResolution: dispatch.contextResolution || {},
+      blueprint: dispatch.blueprint || null,
+      reason: dispatch.reason || "The current conversation is paused until its blocker is resolved.",
+      dispatcherProvider: dispatch.provider || missionPlan.provider || "",
+      missionPlan,
+      createdAt: now(),
+    };
+    mission.followUps = [followUp, ...(mission.followUps || [])].slice(0, 20);
+    mission.missionPlan = missionPlan;
+    mission.ceoReply = missionPlan.ceoReply;
+    mission.ceoDispatch = {
+      ...(mission.ceoDispatch || {}),
+      workOrders: followUp.workOrders,
+      contextResolution: followUp.contextResolution,
+      blueprint: followUp.blueprint,
+      requiredTools: dispatch.requiredTools || [],
+      reason: followUp.reason,
+      provider: followUp.dispatcherProvider,
+      error: blocker.code,
+      missionPlan,
+      createdAt: now(),
+    };
+  } else {
+    mission = applyMissionPlanToMission(createMissionShellFromPlan(prompt, missionPlan), missionPlan, {
+      ...dispatch,
+      missionPlan,
+      error: blocker.code,
+    });
+  }
+  mission.status = capabilityIssue ? "waiting_capability" : waitingForInput ? "waiting_input" : "blocked";
+  transitionMissionLifecycle(mission, mission.status, {
+    source: "plan-verifier",
+    type: `mission.${mission.status}`,
+    code: blocker.code,
+    message: blocker.message,
+    metadata: {
+      continuedOriginalMission: false,
+      verificationStatus: verification.status,
+      blockerCount: (verification.blocking || []).length,
+    },
+  });
+  if (capabilityIssue) {
+    const requirement = normalizeCapabilityLookupValue(capabilityIssue.target || "");
+    const resolution = resolveEffectiveCapabilities(data, [requirement]);
+    mission.capabilityWait = {
+      state: "WAITING_CAPABILITY",
+      requiredCapability: requirement,
+      verifierCode: capabilityIssue.code || "SKILL_CAPABILITY_NOT_READY",
+      resumeFrom: mission.missionPlan?.workPackageGraph?.topologicalOrder?.[0] || mission.missionPlan?.tasks?.[0]?.id || "mission_start",
+      resolution: resolution.resolutions?.[0] || null,
+      status: "waiting",
+      continuedOriginalMission: false,
+      createdAt: mission.capabilityWait?.createdAt || now(),
+      updatedAt: now(),
+    };
+  }
+  mission.updatedAt = now();
+  if (currentIndex >= 0) data.missions[currentIndex] = mission;
+  else data.missions.unshift(mission);
+  return {
+    mission,
+    watchMission: null,
+    ceoReply: missionPlan.ceoReply,
+    missionPlan,
+    verification,
+    dispatch,
+    executionStages: [],
+    executionReady: false,
+    commandMode: currentMission ? "follow_up" : "new_mission",
+    blocked: true,
+    error: {
+      code: blocker.code,
+      message: blocker.message,
+    },
+    skillRuns: [],
+  };
+}
+
 async function createMissionFromPlannedCommand(prompt, data, planned, autoRun = false) {
   if (!Array.isArray(data.missions)) data.missions = [];
   if (!Array.isArray(data.watchMissions)) data.watchMissions = [];
   const dispatch = planned.dispatch;
   const missionPlan = planned.missionPlan;
   const missionPlanStageKeys = stageKeysFromMissionPlan(missionPlan);
+  const hasExecutableMissionWork = missionPlanHasExecutableWork(missionPlan);
   const executionBlocker = missionPlanExecutionBlocker(planned);
   if (executionBlocker) {
-    const error = new Error(executionBlocker.message);
-    error.statusCode = 409;
-    error.code = executionBlocker.code;
-    error.missionPlan = missionPlan;
-    error.verification = planned.verification;
-    error.dispatch = dispatch;
-    throw error;
+    return persistBlockedMissionPlan(data, prompt, planned);
   }
   let mission = applyMissionPlanToMission(createMissionShellFromPlan(prompt, missionPlan), missionPlan, dispatch);
   let watchMission = null;
@@ -30313,12 +35784,20 @@ async function createMissionFromPlannedCommand(prompt, data, planned, autoRun = 
     mission.ceoReply = missionPlan.ceoReply || buildWatchMissionCeoReply(watchMission);
     mission.missionPlan = missionPlan;
     mission.delivery = undefined;
-    if (missionPlanStageKeys.length) {
+    if (hasExecutableMissionWork) {
       mission = autoRun === false ? queueMission(mission) : runMissionPipeline(mission, data);
       mission.outputDir = ensureMissionCodexWorkdir(mission);
       ensureAgentRunsForMission(data, mission);
     } else {
       mission.status = "watch_configured";
+      mission.watchMissionId = watchMission.id;
+      transitionMissionLifecycle(mission, mission.status, {
+        source: "ceo-dispatch",
+        type: "mission.completed",
+        code: "WATCH_MISSION_CONFIGURED",
+        message: "The watch Mission was configured and linked to its scheduled runtime.",
+        evidenceRefs: [`watch://${watchMission.id}`],
+      });
       mission.outputDir = "";
       mission.updatedAt = now();
     }
@@ -30334,16 +35813,23 @@ async function createMissionFromPlannedCommand(prompt, data, planned, autoRun = 
       verification: planned.verification,
       dispatch,
       executionStages: missionPlanStageKeys,
+      executionReady: hasExecutableMissionWork,
       commandMode: "new_mission",
       skillRuns,
     };
   }
-  if (missionPlanStageKeys.length) {
+  if (hasExecutableMissionWork) {
     mission = autoRun === false ? queueMission(mission) : runMissionPipeline(mission, data);
     mission.outputDir = ensureMissionCodexWorkdir(mission);
     ensureAgentRunsForMission(data, mission);
   } else {
     mission.status = "answered";
+    transitionMissionLifecycle(mission, mission.status, {
+      source: "ceo-dispatch",
+      type: "mission.completed",
+      code: "MISSION_DIRECT_REPLY_COMPLETED",
+      message: "CEO completed a direct owner reply without dispatching unrelated worker tasks.",
+    });
     mission.updatedAt = now();
   }
   data.missions.unshift(mission);
@@ -30356,6 +35842,7 @@ async function createMissionFromPlannedCommand(prompt, data, planned, autoRun = 
     ceoReply: mission.ceoReply,
     dispatch,
     executionStages: missionPlanStageKeys,
+    executionReady: hasExecutableMissionWork,
     commandMode: "new_mission",
     skillRuns,
   };
@@ -30376,6 +35863,54 @@ async function executePlannedCeoCommand(data, {
   }
   const plan = planned.missionPlan;
   if (missionPlanIsDirectOwnerReply(plan)) {
+    const explicitMissionConversation = plan.contextUsed?.conversationMode === "continue_current"
+      || plan.contextUsed?.ownerInputContext?.kind === "mission_clarification"
+      || /^follow_up(?:_|$)/.test(String(plan.relationToPrevious || "").trim().toLowerCase());
+    if (currentMission) {
+      const clarification = applyMissionClarificationFollowUp(currentMission, prompt, planned);
+      if (clarification) {
+        if (currentIndex >= 0) data.missions[currentIndex] = clarification.mission;
+        return { ...clarification, commandMode: "follow_up" };
+      }
+    }
+    if (currentMission && explicitMissionConversation) {
+      const normalizedMission = normalizeMission(currentMission);
+      const conversationPlan = {
+        ...plan,
+        relationToPrevious: "follow_up",
+        shouldCreateNewMission: false,
+        contextUsed: {
+          ...(plan.contextUsed || {}),
+          currentMissionId: normalizedMission.id,
+          conversationMode: "continue_current",
+        },
+      };
+      normalizedMission.followUps = [{
+        id: id("followup"),
+        prompt: String(prompt || "").trim(),
+        workOrders: [],
+        contextResolution: planned.dispatch?.contextResolution || {},
+        blueprint: planned.dispatch?.blueprint || null,
+        reason: "Direct CEO reply inside the explicitly selected Mission conversation.",
+        dispatcherProvider: planned.dispatch?.provider || conversationPlan.provider || "",
+        missionPlan: conversationPlan,
+        createdAt: now(),
+      }, ...(normalizedMission.followUps || [])].slice(0, 20);
+      normalizedMission.ceoReply = conversationPlan.ceoReply || normalizedMission.ceoReply || "";
+      normalizedMission.updatedAt = now();
+      if (currentIndex >= 0) data.missions[currentIndex] = normalizedMission;
+      return {
+        mission: normalizedMission,
+        watchMission: null,
+        missionPlan: conversationPlan,
+        verification: planned.verification || conversationPlan.verification,
+        ceoReply: normalizedMission.ceoReply,
+        executionStages: [],
+        executionReady: false,
+        commandMode: "follow_up_reply",
+        skillRuns: [],
+      };
+    }
     return {
       mission: null,
       watchMission: null,
@@ -30386,6 +35921,10 @@ async function executePlannedCeoCommand(data, {
       commandMode: "direct_reply",
       skillRuns: [],
     };
+  }
+  const executionBlocker = missionPlanExecutionBlocker(planned);
+  if (currentMission && plan.shouldCreateNewMission === false && executionBlocker) {
+    return persistBlockedMissionPlan(data, prompt, planned, currentMission, currentIndex);
   }
   if (currentMission && plan.shouldCreateNewMission === false) {
     const result = await applyMissionFollowUp(currentMission, prompt, data, planned);
@@ -30407,15 +35946,33 @@ async function executeCeoCommand(data, {
   attachments = [],
   industryPackId = "",
   deploymentTarget = "",
+  conversationMode = "",
+  ownerInputContext = null,
   plannedOverride = null,
+  progressId = "",
 } = {}) {
+  const emitProgress = (event = {}) => reportCeoCommandProgress(progressId, event);
   const currentIndex = currentMissionId
     ? (data.missions || []).findIndex((mission) => mission.id === currentMissionId)
     : -1;
   const currentMission = currentIndex >= 0 ? data.missions[currentIndex] : null;
+  if (conversationMode === "continue_current" && !currentMission) {
+    const error = new Error("The selected Mission conversation no longer exists. Choose another conversation or create a new one.");
+    error.statusCode = 409;
+    error.code = "MISSION_SESSION_NOT_FOUND";
+    throw error;
+  }
   const commandAttachments = resolveCommandAttachments(data, attachments);
   const completedVideoReuseReply = buildCompletedVideoReuseReplyResult(data, { prompt, currentMission, attachments: commandAttachments });
-  if (completedVideoReuseReply) return completedVideoReuseReply;
+  if (completedVideoReuseReply) {
+    emitProgress({
+      stage: "completed",
+      label: "已找到可复用的现有交付物",
+      detail: "这次无需重新执行，CEO 已把结果定位回当前会话。",
+      status: "completed",
+    });
+    return completedVideoReuseReply;
+  }
   const planned = plannedOverride || await planCeoMission(
     prompt,
     {
@@ -30427,6 +35984,8 @@ async function executeCeoCommand(data, {
         provider: normalizeDeploymentProviderId(deploymentTarget),
         confirmedAt: deploymentTarget ? now() : "",
       },
+      ownerInputContext,
+      conversationMode,
       profile: sanitizeProfileForModel(data.profile || {}),
       recentMissions: (data.missions || []).slice(0, 5).map((mission) => ({
         id: mission.id,
@@ -30437,12 +35996,14 @@ async function executeCeoCommand(data, {
     },
     currentMission ? "follow_up" : "new",
     data,
+    emitProgress,
   );
+  const boundPlanned = bindPlannedCommandToConversation(planned, currentMission, conversationMode, ownerInputContext);
   const result = await executePlannedCeoCommand(data, {
     prompt,
     currentMission,
     currentIndex,
-    planned,
+    planned: boundPlanned,
     // Always create/queue the Mission first. Auto-run is executed through the
     // generic work-package runtime below so the configured execution engine
     // (local or AgentTeams/HiClaw) cannot be bypassed by the legacy pipeline.
@@ -30460,12 +36021,11 @@ async function executeCeoCommand(data, {
     const resultIndex = (data.missions || []).findIndex((mission) => mission.id === result.mission.id);
     if (resultIndex >= 0) data.missions[resultIndex] = result.mission;
   }
-  if (autoRun === true && result.mission && result.executionStages?.length) {
+  if (autoRun === true && result.mission && missionPlanHasExecutableWork(result.missionPlan || getMissionPlanForExecution(result.mission))) {
     const resultIndex = (data.missions || []).findIndex((mission) => mission.id === result.mission.id);
     if (resultIndex >= 0) {
       const executionResult = await executeMissionWorkPackages(data, resultIndex, {
         persistTransitions: true,
-        executionEngine: resolveWorkPackageExecutionEngine(),
       });
       result.mission = executionResult.mission;
       result.workPackageExecution = executionResult.execution;
@@ -30474,6 +36034,14 @@ async function executeCeoCommand(data, {
       }
     }
   }
+  emitProgress({
+    stage: result.blocked ? "blocked" : "completed",
+    label: result.blocked ? "规划已暂停在明确阻塞项" : "CEO 规划完成",
+    detail: result.blocked
+      ? "当前会话、已提交内容和任务上下文已经保留，输入区可直接继续对话。"
+      : "Mission Plan 已写入工作台，下一步将按计划执行或直接返回结果。",
+    status: result.blocked ? "blocked" : "completed",
+  });
   return result;
 }
 
@@ -30548,9 +36116,13 @@ function buildWorkPackageScopedMission(mission = {}, staffedPlan = {}, graph = {
     executionProtocol: node.executionProtocol,
     specialization: sourceTask.specialization || node.specialization,
     assignedAgentId: sourceTask.assignedAgentId || "",
+    requiredCapabilities: sourceTask.requiredCapabilities || node.requiredCapabilities || [],
     outputContract: node.outputContract,
     acceptanceContract: node.acceptanceContract,
     budget: node.budget,
+    executionProfile: sourceTask.executionProfile
+      || staffedPlan.compilation?.tasks?.find((task) => String(task.taskId || "") === String(node.id || ""))
+      || null,
     dependencyArtifacts,
     previousAttempt: (mission.workPackageArtifacts || []).find((entry) => entry.workPackageId === node.id) || null,
     reworkFeedback: mission.workPackageReworkFeedback?.[node.id] || null,
@@ -30918,6 +36490,41 @@ function buildMissionFinalArtifactIntegrityReport(mission = {}) {
     const producerFiles = Array.isArray(producerArtifact.generatedFiles)
       ? producerArtifact.generatedFiles
       : Array.isArray(producerArtifact.files) ? producerArtifact.files : [];
+    const producerTask = (mission.missionPlan?.tasks || []).find((task) => String(task.id || "") === producerWorkPackageId) || {};
+    const deliverableFamily = missionPlanDeliverableFamilyFromType(deliverable.type);
+    const requiredResultFields = normalizeList(producerTask.outputContract?.requiredFields);
+    const resultValue = producerArtifact.result && typeof producerArtifact.result === "object"
+      ? producerArtifact.result
+      : {};
+    const resultFieldPresent = (fieldPath = "") => {
+      const parts = String(fieldPath || "").split(".").map((part) => part.trim()).filter(Boolean);
+      let current = resultValue;
+      for (const part of parts) {
+        if (!current || typeof current !== "object" || !(part in current)) return false;
+        current = current[part];
+      }
+      return current !== undefined && current !== null && current !== "";
+    };
+    const nonFileResultDeliverable = deliverableFamily === "reply"
+      || (
+        producerTask.outputContract?.artifactRequired === false
+        && !normalizeUniversalFileFormat(deliverable.outputFormat || deliverable.format || "")
+      );
+    if (nonFileResultDeliverable) {
+      const presentFields = requiredResultFields.filter(resultFieldPresent);
+      addCheck({
+        code: "MISSION_DELIVERABLE_STRUCTURED_RESULT",
+        target: String(deliverable.id || deliverable.title || deliverable.type || producerWorkPackageId),
+        workPackageId: producerWorkPackageId,
+        passed: Boolean(producerEntry)
+          && (!requiredResultFields.length || presentFields.length === requiredResultFields.length),
+        evidence: producerEntry
+          ? `${presentFields.length}/${requiredResultFields.length} required structured result field(s) are present; no file artifact is required.`
+          : `Producer work package ${producerWorkPackageId} did not return a structured result.`,
+        remediation: "Return the declared structured result fields from the producer work package.",
+      });
+      continue;
+    }
     const inferredFormats = normalizeDocumentOutputFormatsFromText(
       `${deliverable.id || ""} ${deliverable.type || ""} ${deliverable.title || ""}`,
     );
@@ -30951,14 +36558,76 @@ function buildMissionFinalArtifactIntegrityReport(mission = {}) {
   };
 }
 
+function missionPlanQualifiesForDirectLocalExecution(plan = {}) {
+  const tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
+  if (!tasks.length || tasks.length > 4) return false;
+  if (missionPlanHasRecurringContract(plan) || missionPlanNeedsPublicDeployment(plan)) return false;
+  if (normalizeList(plan.requiredPermissions).length) return false;
+  if (plan.founderIntent?.requiresExternalAction === true || normalizeList(plan.founderIntent?.requestedSideEffects).length) return false;
+  const externalChannels = (plan.deliverables || []).some((deliverable) => {
+    const channel = normalizeMissionPlanDeliverableChannel(deliverable.channel);
+    return !["", "workspace"].includes(channel)
+      || Boolean(String(deliverable.recipient || "").trim())
+      || Boolean(String(deliverable.deploymentTarget || "").trim());
+  });
+  if (externalChannels) return false;
+  const toolIds = [...new Set([
+    ...normalizeList(plan.requiredTools),
+    ...tasks.flatMap((task) => [
+      ...normalizeList(task.requiredTools),
+      ...normalizeList(task.accessPolicy?.allowedToolIds),
+    ]),
+  ].map(normalizeSkillId).filter(Boolean))];
+  if (toolIds.some((toolId) => /email|smtp|notification|slack|wecom|wechat|webhook|payment|publish|deployment|cloudflare|vercel|github|browser_automation|account_automation/.test(toolId))) return false;
+  if (tasks.some((task) => (
+    normalizeList(task.requiredPermissions).length
+    || normalizeList(task.accessPolicy?.requiredPermissions).length
+    || task.approvalPolicy?.required === true
+  ))) return false;
+  return true;
+}
+
+function workPackageExecutionRoutingDecision(options = {}) {
+  const explicit = String(options.executionEngine || options.execution_engine || "").trim().toLowerCase();
+  const configured = String(explicit || process.env.LAMBOO_WORK_PACKAGE_EXECUTION_ENGINE || "local").trim().toLowerCase();
+  const configuredEngine = ["agentteams", "hiclaw"].includes(configured) ? "agentteams" : "local";
+  if (configuredEngine === "local") {
+    return {
+      engine: "local",
+      strategy: explicit ? "explicit_local" : "configured_local",
+      reason: "Work-package execution is configured for the local generic executor.",
+      avoidedManagerPlanningCalls: 0,
+    };
+  }
+  if (explicit || normalizeBoolean(process.env.LAMBOO_FORCE_AGENTTEAMS_EXECUTION)) {
+    return {
+      engine: "agentteams",
+      strategy: explicit ? "explicit_agentteams" : "forced_agentteams",
+      reason: explicit
+        ? "The caller explicitly requested AgentTeams execution."
+        : "LAMBOO_FORCE_AGENTTEAMS_EXECUTION requires distributed AgentTeams execution.",
+      avoidedManagerPlanningCalls: 0,
+    };
+  }
+  const plan = options.missionPlan || options.plan || {};
+  if (missionPlanQualifiesForDirectLocalExecution(plan)) {
+    return {
+      engine: "local",
+      strategy: "cost_aware_direct_local",
+      reason: "Small one-time workspace-only Mission runs directly without a second manager-model planning pass.",
+      avoidedManagerPlanningCalls: 1,
+    };
+  }
+  return {
+    engine: "agentteams",
+    strategy: "distributed_collaboration",
+    reason: "Mission scale, recurrence, public delivery, permissions, or external side effects require distributed collaboration.",
+    avoidedManagerPlanningCalls: 0,
+  };
+}
+
 function resolveWorkPackageExecutionEngine(options = {}) {
-  const requested = String(
-    options.executionEngine
-      || options.execution_engine
-      || process.env.LAMBOO_WORK_PACKAGE_EXECUTION_ENGINE
-      || "local",
-  ).trim().toLowerCase();
-  return ["agentteams", "hiclaw"].includes(requested) ? "agentteams" : "local";
+  return workPackageExecutionRoutingDecision(options).engine;
 }
 
 function agentTeamsRuntimeConfig(overrides = {}) {
@@ -31091,6 +36760,16 @@ async function decideMissionWorkPackageApproval(data = {}, missionId = "", workP
     passed: false,
   };
   mission.status = approved ? "running" : "blocked";
+  transitionMissionLifecycle(mission, mission.status, {
+    source: "owner-approval",
+    type: approved ? "mission.executing" : "mission.blocked",
+    code: approved ? "MISSION_APPROVAL_GRANTED" : "MISSION_APPROVAL_REJECTED",
+    message: approved
+      ? "Owner approval was recorded and the original Mission is continuing."
+      : "Owner rejected the requested high-risk action; the Mission remains blocked.",
+    evidenceRefs: [`approval://${approvalRecord.id}`],
+    metadata: { workPackageId: task.id, decision, continuedOriginalMission: approved },
+  });
   mission.updatedAt = now();
   let dispatch = { status: "skipped", code: "AGENTTEAMS_APPROVAL_NOTICE_NOT_DISPATCHED" };
   const leaderRoomId = String(mission.agentTeamsExecution?.dispatch?.team?.leaderRoomId || "").trim();
@@ -31261,12 +36940,38 @@ async function dispatchMissionWorkPackagesToAgentTeams(data = {}, missionIndex =
     dispatchedAt: externalStatus === "dispatched" ? now() : null,
     taskCount: bundle.tasks.length,
     selectedAgentCount: bundle.selectedAgents.length,
+    routing: options.executionRouting
+      ? { ...options.executionRouting, selectedAt: now() }
+      : {
+          engine: "agentteams",
+          strategy: "distributed_collaboration",
+          reason: "Mission was projected to AgentTeams for distributed collaboration.",
+          avoidedManagerPlanningCalls: 0,
+          selectedAt: now(),
+        },
   };
   mission.status = externalStatus === "dispatched"
     ? "running"
     : externalStatus === "pending"
       ? "queued"
-      : "blocked";
+      : externalStatus === "needs_config"
+        ? "waiting_config"
+        : "blocked";
+  transitionMissionLifecycle(mission, mission.status, {
+    source: "agentteams-dispatch",
+    type: mission.status === "running"
+      ? "mission.executing"
+      : mission.status === "waiting_config"
+        ? "mission.waiting_config"
+        : `mission.${mission.status}`,
+    code: dispatch.code || (mission.status === "running" ? "AGENTTEAMS_DISPATCHED" : "AGENTTEAMS_DISPATCH_BLOCKED"),
+    message: mission.status === "running"
+      ? "Mission work packages were accepted by the distributed runtime."
+      : mission.status === "waiting_config"
+        ? "Mission is paused at a concrete AgentTeams configuration checkpoint."
+        : dispatch.message || "AgentTeams did not accept the Mission work packages.",
+    metadata: { externalStatus, missing: integration.missing || [] },
+  });
   mission.updatedAt = now();
   data.missions[missionIndex] = mission;
   syncCompatibilityAgentRunsFromWorkPackages(data, mission);
@@ -31480,12 +37185,28 @@ async function syncMissionAgentTeamsExecution(data = {}, missionIndex = -1, opti
     longPollMs: Math.max(0, Math.min(30000, Number(options.longPollMs || 0))),
     timeoutMs: options.timeoutMs,
     fetchImpl: options.fetchImpl,
+    matrixSyncAttempts: options.matrixSyncAttempts,
+    matrixSyncRetryIntervalMs: options.matrixSyncRetryIntervalMs,
   });
   if (synced.status !== "ready") {
-    current.status = synced.status;
-    current.lastSync = synced;
+    const transientTransportFailure = String(synced.code || "") === "HICLAW_EVENT_SYNC_FAILED";
+    current.status = transientTransportFailure ? "degraded" : synced.status;
+    current.lastSync = {
+      ...synced,
+      retryable: transientTransportFailure,
+      syncedAt: now(),
+    };
     current.updatedAt = now();
-    mission.status = "blocked";
+    mission.workPackageExecution = {
+      ...(mission.workPackageExecution || {}),
+      engine: "agentteams",
+      runtimeRef: HICLAW_RUNTIME_REF,
+      status: transientTransportFailure ? "degraded" : synced.status,
+      retryable: transientTransportFailure,
+      completed: false,
+      passed: false,
+    };
+    mission.status = transientTransportFailure ? "running" : "blocked";
     mission.updatedAt = now();
     data.missions[missionIndex] = mission;
     return { mission, sync: synced, events: [] };
@@ -31700,7 +37421,17 @@ async function syncMissionAgentTeamsExecution(data = {}, missionIndex = -1, opti
       attachMissionAcceptanceReport(mission, data, mission.qaArtifact);
     }
   }
-  const finalAcceptancePassed = allEvidenceReady && mission.acceptanceReport?.passed === true;
+  let finalAcceptancePassed = allEvidenceReady && mission.acceptanceReport?.passed === true;
+  let agentTeamsDeliverableManifest = null;
+  if (finalAcceptancePassed) {
+    const finalIntegrityReport = buildMissionFinalArtifactIntegrityReport(mission);
+    agentTeamsDeliverableManifest = materializeMissionDeliverableManifest(mission, data, {
+      finalIntegrityReport,
+      source: "agentteams-runtime",
+    });
+    finalAcceptancePassed = finalIntegrityReport.passed === true
+      && agentTeamsDeliverableManifest.verification.passed === true;
+  }
   if (finalAcceptancePassed) {
     const completedEvidenceByPackage = new Map(taskIds.map((taskId) => [taskId, latestByPackage.get(taskId)?.evidenceRefs || []]));
     if (mission.missionPlan?.deliverables) {
@@ -31710,6 +37441,17 @@ async function syncMissionAgentTeamsExecution(data = {}, missionIndex = -1, opti
         evidenceRefs: completedEvidenceByPackage.get(String(deliverable.producerWorkPackageId || "")) || deliverable.evidenceRefs || [],
       }));
     }
+    mission.completionSummary = {
+      status: "completed",
+      title: mission.missionPlan?.missionTitle || mission.title || "当前 Mission",
+      deliverables: (mission.missionPlan?.deliverables || []).map((item) => item.title || item.type).filter(Boolean),
+      generatedFileCount: (mission.workPackageArtifacts || []).reduce((count, entry) => {
+        const artifact = entry?.artifact || {};
+        const files = Array.isArray(artifact.generatedFiles) ? artifact.generatedFiles : Array.isArray(artifact.files) ? artifact.files : [];
+        return count + files.length;
+      }, 0),
+      completedAt: now(),
+    };
   }
   current.status = finalAcceptancePassed
     ? "completed"
@@ -31745,6 +37487,26 @@ async function syncMissionAgentTeamsExecution(data = {}, missionIndex = -1, opti
         : current.status === "blocked"
           ? "blocked"
           : "running";
+  transitionMissionLifecycle(mission, mission.status, {
+    source: "agentteams-runtime",
+    type: finalAcceptancePassed
+      ? "mission.completed"
+      : allEvidenceReady
+        ? "mission.verifying"
+        : `mission.${mission.status}`,
+    code: finalAcceptancePassed
+      ? "MISSION_COMPLETION_EVIDENCE_VERIFIED"
+      : allEvidenceReady
+        ? "MISSION_EVIDENCE_REVIEW_PENDING"
+        : "MISSION_RUNTIME_STATUS_CHANGED",
+    message: finalAcceptancePassed
+      ? "AgentTeams execution and Mission deliverable evidence passed final verification."
+      : allEvidenceReady
+        ? "Worker evidence is ready; Mission-level delivery verification is still pending."
+        : "AgentTeams runtime status was synchronized to the Mission lifecycle.",
+    evidenceRefs: [agentTeamsDeliverableManifest?.manifestPath].filter(Boolean),
+    metadata: { allEvidenceReady, finalAcceptancePassed },
+  });
   mission.updatedAt = now();
   data.missions[missionIndex] = mission;
   syncCompatibilityAgentRunsFromWorkPackages(data, mission);
@@ -31888,11 +37650,15 @@ async function acquireWorkPackageExecutionSlot({
 }
 
 async function executeMissionWorkPackages(data = {}, missionIndex = -1, options = {}) {
-  if (resolveWorkPackageExecutionEngine(options) === "agentteams") {
-    return dispatchMissionWorkPackagesToAgentTeams(data, missionIndex, options);
-  }
   const mission = normalizeMission(data.missions?.[missionIndex]);
   if (!mission?.id) throw new Error("Mission not found");
+  const routingDecision = workPackageExecutionRoutingDecision({
+    ...options,
+    missionPlan: options.missionPlan || options.plan || getMissionPlanForExecution(mission) || {},
+  });
+  if (routingDecision.engine === "agentteams") {
+    return dispatchMissionWorkPackagesToAgentTeams(data, missionIndex, { ...options, executionRouting: routingDecision });
+  }
   assertMissionPlanExecutable(mission);
   const plan = getMissionPlanForExecution(mission) || {};
   const staffedPlan = staffMissionPlan(plan, {
@@ -31919,18 +37685,54 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
   };
   const leaseOwner = String(options.executionOwnerId || WORKFLOW_EXECUTOR_INSTANCE_ID);
   const leaseTtlMs = Math.max(15000, Number(options.leaseTtlMs || WORKFLOW_EXECUTION_LEASE_TTL_MS));
-  const lease = await executionJournal.acquireExecutionLease({
-    ...executionIdentity,
+  const missionWorkspace = durableMissionWorkspace(data, mission, executionIdentity);
+  queueMissionExecution(missionWorkspace, {
+    status: mission.workPackageExecution?.status === "resuming" ? "resuming" : "queued",
+    reason: mission.workPackageExecution?.status === "resuming" ? "application_restart_recovery" : "verified_mission_plan_ready",
+  });
+  const workspaceLease = acquireMissionWorkspaceLease(missionWorkspace, {
     ownerId: leaseOwner,
     ttlMs: leaseTtlMs,
-    graphVersion: graph.version || "",
-    state: { status: "starting", planId: staffedPlan.id || plan.id || "" },
   });
-  if (!lease.acquired) throw workflowLeaseConflictError(lease);
+  if (!workspaceLease.acquired) {
+    const error = new Error("Mission execution is already owned by another local runtime instance.");
+    error.statusCode = 409;
+    error.code = "MISSION_WORKSPACE_LEASE_HELD";
+    error.details = {
+      leaseOwner: workspaceLease.current?.ownerId || "",
+      leaseExpiresAt: workspaceLease.current?.expiresAt || null,
+    };
+    throw error;
+  }
+  let lease;
+  try {
+    lease = await executionJournal.acquireExecutionLease({
+      ...executionIdentity,
+      ownerId: leaseOwner,
+      ttlMs: leaseTtlMs,
+      graphVersion: graph.version || "",
+      state: { status: "starting", planId: staffedPlan.id || plan.id || "" },
+    });
+  } catch (error) {
+    releaseMissionWorkspaceLease(missionWorkspace, workspaceLease);
+    throw error;
+  }
+  if (!lease.acquired) {
+    releaseMissionWorkspaceLease(missionWorkspace, workspaceLease);
+    throw workflowLeaseConflictError(lease);
+  }
+  markMissionExecutionRunning(missionWorkspace, { ownerId: leaseOwner });
   const projection = await executionJournal.loadExecutionProjection(executionIdentity);
   restoreMissionExecutionProjection(data, mission, graph, projection);
   ensureOrganizationWorkUnitsForMission(data, mission);
   mission.status = "running";
+  transitionMissionLifecycle(mission, mission.status, {
+    source: "work-package-executor",
+    type: "mission.executing",
+    code: "MISSION_EXECUTION_STARTED",
+    message: "The generic work-package executor started the verified MissionPlan.",
+    metadata: { executionId: executionIdentity.executionId, recoveredRevision: Number(projection.execution?.revision || 0) },
+  });
   const executionGovernorState = WORK_PACKAGE_EXECUTION_GOVERNOR.snapshot();
   mission.workPackageExecution = {
     ...mission.workPackageExecution,
@@ -31940,6 +37742,11 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
     leaseOwner,
     startedAt: mission.workPackageExecution?.startedAt || now(),
     maxConcurrency: Math.max(1, Math.min(8, Number(options.maxConcurrency || process.env.WORK_PACKAGE_MAX_CONCURRENCY || 2))),
+    engine: "local",
+    routing: {
+      ...routingDecision,
+      selectedAt: now(),
+    },
     concurrencyControl: {
       version: executionGovernorState.version,
       globalLimit: executionGovernorState.globalLimit,
@@ -31952,8 +37759,10 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
   data.missions[missionIndex] = mission;
 
   let leaseLostError = null;
+  let workspaceLeaseLostError = null;
   const assertExecutionLease = () => {
     if (leaseLostError) throw leaseLostError;
+    if (workspaceLeaseLostError) throw workspaceLeaseLostError;
   };
   const heartbeatTimer = lease.enabled === false ? null : setInterval(() => {
     executionJournal.heartbeatExecutionLease({
@@ -31970,13 +37779,23 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
     });
   }, Math.min(WORKFLOW_EXECUTION_HEARTBEAT_MS, Math.max(5000, Math.floor(leaseTtlMs / 3))));
   heartbeatTimer?.unref?.();
+  const workspaceHeartbeatTimer = setInterval(() => {
+    const heartbeat = heartbeatMissionWorkspaceLease(missionWorkspace, workspaceLease);
+    if (heartbeat.renewed) return;
+    workspaceLeaseLostError = new Error("Mission execution stopped because its durable workspace lease was lost.");
+    workspaceLeaseLostError.code = "MISSION_WORKSPACE_LEASE_LOST";
+    workspaceLeaseLostError.statusCode = 409;
+  }, Math.min(WORKFLOW_EXECUTION_HEARTBEAT_MS, Math.max(5000, Math.floor(leaseTtlMs / 3))));
+  workspaceHeartbeatTimer.unref?.();
 
   const persistTransition = () => {
     mission.updatedAt = now();
     data.missions[missionIndex] = mission;
     syncCompatibilityAgentRunsFromWorkPackages(data, mission);
-    if (options.persistTransitions === true) saveData(data);
+    if (typeof options.persistSnapshot === "function") options.persistSnapshot({ data, mission, missionIndex });
+    else if (options.persistTransitions === true) saveData(data);
   };
+  let durableCheckpointSequence = Math.max(0, Number(projection.execution?.revision || 0));
   try {
   const result = await executeWorkPackageGraph({
     graph,
@@ -32074,6 +37893,24 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
         error: details.error,
         rework: status === "rework_required" ? { attempt: run.attempts, failed: details.acceptanceReport?.failed || [] } : undefined,
       });
+      durableCheckpointSequence += 1;
+      checkpointMissionExecution(missionWorkspace, {
+        sequence: durableCheckpointSequence,
+        status: "running",
+        workPackageId: node.id,
+        workPackageStatus: status,
+        attempts: run.attempts,
+        completedWorkPackageIds: (data.organizationRuns || [])
+          .filter((unit) => unit.missionId === mission.id && unit.status === "done")
+          .map((unit) => unit.workPackageId || unit.taskId)
+          .filter(Boolean),
+        error: details.error || null,
+        metadata: {
+          graphVersion: graph.version || "",
+          artifactId: details.artifact?.id || "",
+          acceptancePassed: details.acceptanceReport?.passed === true,
+        },
+      });
       persistTransition();
     },
     executePackage: async ({ node, attempt, runs }) => {
@@ -32090,7 +37927,22 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
       artifact = { ...artifact, workPackageId: node.id, attempt, executorRoleId: (staffedPlan.staffing?.assignments || []).find((assignment) => assignment.workPackageId === node.id)?.roleId || "" };
       mergeWorkPackageArtifact(mission, node, artifact);
       const unit = (data.organizationRuns || []).find((run) => run.missionId === mission.id && run.workPackageId === node.id);
-      if (unit && providerRunLogs.length) unit.logs = [...(unit.logs || []), ...providerRunLogs.map((message) => ({ at: now(), level: "info", message: String(message).slice(0, 2000) }))].slice(-40);
+      if (unit) {
+        const activityAt = now();
+        const generatedFiles = Array.isArray(artifact?.generatedFiles)
+          ? artifact.generatedFiles
+          : Array.isArray(artifact?.files) ? artifact.files : [];
+        const ownerVisibleActivity = [
+          ...providerRunLogs.map((message) => ({ at: activityAt, level: "info", message: String(message).slice(0, 2000) })),
+          ...generatedFiles.map((file) => ({
+            at: activityAt,
+            level: "info",
+            message: `已编辑并保存文件：${String(file.relativePath || path.basename(file.path || "产物")).slice(0, 260)}`,
+          })),
+          ...(artifact?.summary ? [{ at: activityAt, level: "info", message: `工作摘要：${String(artifact.summary).slice(0, 600)}` }] : []),
+        ];
+        if (ownerVisibleActivity.length) unit.logs = [...(unit.logs || []), ...ownerVisibleActivity].slice(-200);
+      }
       if ((node.legacyStageKey || node.stageKey) === "qa" && node.executionProtocol !== UNIVERSAL_EXECUTION_PROTOCOL) {
         mission.qaArtifact = enrichQaArtifactWithDeliveryChecks(mission.qaArtifact || artifact, mission, data);
         attachMissionAcceptanceReport(mission, data, mission.qaArtifact);
@@ -32116,8 +37968,8 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
   });
 
   const finalIntegrityReport = buildMissionFinalArtifactIntegrityReport(mission);
-  const finalPassed = result.passed === true && finalIntegrityReport.passed === true;
-  const finalResult = {
+  let finalPassed = result.passed === true && finalIntegrityReport.passed === true;
+  let finalResult = {
     ...result,
     status: finalPassed ? result.status : "blocked",
     passed: finalPassed,
@@ -32132,7 +37984,66 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
     blockedCount: result.blocked.length,
   };
   mission.acceptanceReport = buildMissionWorkPackageAcceptanceSummary(finalResult);
+  const deliverableManifest = materializeMissionDeliverableManifest(mission, data, {
+    finalIntegrityReport,
+    source: "work-package-executor",
+  });
+  finalPassed = finalPassed && deliverableManifest.verification.passed === true;
+  finalResult = {
+    ...finalResult,
+    status: finalPassed ? result.status : "blocked",
+    passed: finalPassed,
+    deliverableManifest,
+  };
+  mission.workPackageExecution = {
+    ...mission.workPackageExecution,
+    status: finalPassed ? "completed" : "blocked",
+    passed: finalPassed,
+    completionEvidenceVerified: deliverableManifest.verification.passed === true,
+  };
+  if (finalPassed) {
+    mission.missionPlan = {
+      ...(mission.missionPlan || {}),
+      deliverables: (mission.missionPlan?.deliverables || []).map((deliverable) => ({
+        ...deliverable,
+        status: "completed",
+      })),
+    };
+    if (mission.ceoDispatch?.missionPlan) {
+      mission.ceoDispatch = { ...mission.ceoDispatch, missionPlan: mission.missionPlan };
+    }
+    const deliverableTitles = (mission.missionPlan.deliverables || [])
+      .map((deliverable) => String(deliverable.title || deliverable.ownerVisibleResult || deliverable.type || "").trim())
+      .filter(Boolean);
+    const generatedFileCount = (mission.workPackageArtifacts || []).reduce((count, entry) => {
+      const artifact = entry?.artifact || {};
+      const files = Array.isArray(artifact.generatedFiles) ? artifact.generatedFiles : Array.isArray(artifact.files) ? artifact.files : [];
+      return count + files.length;
+    }, 0);
+    const missionTitle = mission.missionPlan.missionTitle || mission.title || "当前 Mission";
+    const deliveredText = deliverableTitles.length
+      ? `交付物“${deliverableTitles.join("、")}”`
+      : `${generatedFileCount} 个可验收产物`;
+    mission.completionSummary = {
+      status: "completed",
+      title: missionTitle,
+      deliverables: deliverableTitles,
+      generatedFileCount,
+      completedAt: now(),
+    };
+    mission.ceoReply = `已完成「${missionTitle}」，${deliveredText}已通过执行与验收检查，可以在交付产物中直接打开。`;
+  }
   mission.status = finalPassed ? "auto_completed" : "blocked";
+  transitionMissionLifecycle(mission, mission.status, {
+    source: "work-package-executor",
+    type: finalPassed ? "mission.completed" : "mission.blocked",
+    code: finalPassed ? "MISSION_COMPLETION_EVIDENCE_VERIFIED" : "MISSION_COMPLETION_EVIDENCE_INCOMPLETE",
+    message: finalPassed
+      ? "Mission execution, QA, artifact integrity, and deliverable evidence all passed."
+      : "Mission cannot be completed because execution or deliverable evidence is incomplete.",
+    evidenceRefs: [deliverableManifest.manifestPath].filter(Boolean),
+    metadata: { failureCodes: deliverableManifest.verification.failureCodes },
+  });
   mission.updatedAt = now();
   for (const stage of getMissionStages(mission)) {
     const worker = getMissionWorker(mission, stage.role);
@@ -32155,26 +38066,92 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
       finalIntegrityFailureCount: finalIntegrityReport.failed.length,
     },
   });
+  completeMissionExecution(missionWorkspace, {
+    status: finalPassed ? "completed" : "blocked",
+    result: {
+      passed: finalPassed,
+      completedCount: result.completed.length,
+      blockedCount: result.blocked.length,
+      deliverableManifestPath: deliverableManifest.manifestPath || "",
+    },
+  });
+  persistTransition();
   return { mission, execution: finalResult, organizationRuns: (data.organizationRuns || []).filter((run) => run.missionId === mission.id) };
   } catch (error) {
+    const recoverableFailure = error.retryable === true
+      || /LEASE|TIMEOUT|TEMPORARY|UNAVAILABLE|CONNECTION/i.test(String(error.code || ""));
+    const waitingForCredential = credentialFailure(error);
+    mission.executionError = {
+      version: "lamboo-error.v1",
+      code: String(error.code || "WORK_PACKAGE_EXECUTION_FAILED"),
+      category: waitingForCredential ? "configuration" : recoverableFailure ? "runtime_temporary" : "runtime",
+      message: String(error.message || error),
+      retryable: recoverableFailure && !waitingForCredential,
+      ownerAction: waitingForCredential ? "restore_credential_and_resume" : recoverableFailure ? "resume_same_mission" : "review_failure",
+      recordedAt: now(),
+    };
+    mission.status = waitingForCredential ? "waiting_config" : recoverableFailure ? "paused" : "failed";
+    transitionMissionLifecycle(mission, mission.status, {
+      source: "work-package-executor",
+      type: waitingForCredential ? "mission.waiting_config" : recoverableFailure ? "mission.paused" : "mission.failed",
+      code: mission.executionError.code,
+      message: mission.executionError.message,
+      metadata: { retryable: recoverableFailure && !waitingForCredential, continuedOriginalMission: false, checkpointPreserved: true },
+    });
+    mission.updatedAt = now();
+    data.missions[missionIndex] = mission;
+    const durableFailure = failMissionExecution(missionWorkspace, error, {
+      retryable: recoverableFailure,
+      retryPolicy: {
+        baseDelayMs: Number(process.env.WORK_PACKAGE_RETRY_BASE_DELAY_MS || 1000),
+        maxDelayMs: Number(process.env.WORK_PACKAGE_RETRY_MAX_DELAY_MS || 60000),
+      },
+    });
     await executionJournal.completeExecutionLease({
       ...executionIdentity,
       leaseToken: lease.leaseToken,
-      status: "failed",
-      state: { error: { code: error.code || "WORK_PACKAGE_EXECUTION_FAILED", message: error.message || String(error) } },
+      status: durableFailure.status === "retry_wait" ? "resuming" : "failed",
+      state: {
+        error: { code: error.code || "WORK_PACKAGE_EXECUTION_FAILED", message: error.message || String(error) },
+        durableStatus: durableFailure.status,
+        nextRetryAt: durableFailure.availableAt || null,
+      },
     }).catch(() => {});
+    persistTransition();
     throw error;
   } finally {
     if (heartbeatTimer) clearInterval(heartbeatTimer);
+    clearInterval(workspaceHeartbeatTimer);
+    releaseMissionWorkspaceLease(missionWorkspace, workspaceLease);
   }
 }
 
 async function resumeRecoverableWorkflowExecutions(rootData = {}, options = {}) {
   const executionJournal = options.executionJournal || workflowPostgresMirror;
-  if (executionJournal.enabled === false) return { enabled: false, resumed: [], skipped: [], failed: [] };
-  const recoverable = await executionJournal.listRecoverableExecutions({ accountId: options.accountId || "" });
-  const result = { enabled: recoverable.enabled !== false, resumed: [], skipped: [], failed: [] };
-  for (const row of recoverable.executions || []) {
+  const recoverable = executionJournal.enabled === false
+    ? { enabled: false, executions: [] }
+    : await executionJournal.listRecoverableExecutions({ accountId: options.accountId || "" });
+  const localRecoverable = listRecoverableMissionWorkspaces(options.outputRoot || CODEX_OUTPUT_ROOT);
+  const seen = new Set();
+  const rows = [...(recoverable.executions || []), ...localRecoverable].filter((row) => {
+    const nextRetryAt = row.state?.nextRetryAt || row.state?.next_retry_at || "";
+    if (nextRetryAt && Date.parse(nextRetryAt) > Date.now()) return false;
+    const key = `${row.accountId || row.account_id || "local_account"}:${row.executionId || row.execution_id || ""}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const result = {
+    enabled: recoverable.enabled !== false || localRecoverable.length > 0,
+    durableSources: {
+      postgres: recoverable.enabled !== false,
+      missionWorkspace: true,
+    },
+    resumed: [],
+    skipped: [],
+    failed: [],
+  };
+  for (const row of rows) {
     const accountId = String(row.accountId || row.account_id || "").trim();
     const missionId = String(row.missionId || row.mission_id || "").trim();
     const executionId = String(row.executionId || row.execution_id || "").trim();
@@ -32196,6 +38173,18 @@ async function resumeRecoverableWorkflowExecutions(rootData = {}, options = {}) 
       recoveryRequestedAt: now(),
     };
     try {
+      if (options.background === true) {
+        const queued = enqueueBackgroundMissionExecution(workspace, missionIndex, {
+          executionJournal,
+          executionOwnerId: options.executionOwnerId || WORKFLOW_EXECUTOR_INSTANCE_ID,
+          maxConcurrency: options.maxConcurrency,
+          packageExecutor: options.packageExecutor,
+          packageAcceptor: options.packageAcceptor,
+          reason: "application_restart_recovery",
+        });
+        result.resumed.push({ accountId, missionId, executionId, status: queued.job.status, source: row.source || "workflow_postgres", background: true });
+        continue;
+      }
       const resumed = await executeMissionWorkPackages(workspace, missionIndex, {
         executionJournal,
         executionOwnerId: options.executionOwnerId || WORKFLOW_EXECUTOR_INSTANCE_ID,
@@ -32204,12 +38193,156 @@ async function resumeRecoverableWorkflowExecutions(rootData = {}, options = {}) 
         packageExecutor: options.packageExecutor,
         packageAcceptor: options.packageAcceptor,
       });
-      result.resumed.push({ accountId, missionId, executionId, status: resumed.execution.status });
+      result.resumed.push({ accountId, missionId, executionId, status: resumed.execution.status, source: row.source || "workflow_postgres" });
     } catch (error) {
       result.failed.push({ accountId, missionId, executionId, code: error.code || "WORKFLOW_EXECUTION_RECOVERY_FAILED", message: error.message || String(error) });
     }
   }
   return result;
+}
+
+const BACKGROUND_MISSION_EXECUTIONS = new Map();
+
+function missionScopedToolRun(run = {}, missionId = "") {
+  return String(run.missionId || run.input?.missionId || run.input?.payload?.missionId || "") === String(missionId || "");
+}
+
+function mergeUniqueMissionRecords(current = [], incoming = [], keyFor = (item) => item?.id || "") {
+  const merged = [];
+  const seen = new Set();
+  for (const item of [...incoming, ...current]) {
+    const key = String(keyFor(item) || "").trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+  }
+  return merged;
+}
+
+function persistBackgroundMissionSnapshot(sourceData = {}, missionId = "") {
+  const accountId = workflowExecutionAccountId(sourceData);
+  const latestRoot = loadData();
+  const latestWorkspace = accountId === "local_account"
+    ? latestRoot
+    : latestRoot.accountWorkspaces?.[accountId];
+  if (!latestWorkspace) return false;
+  const sourceMission = (sourceData.missions || []).find((mission) => mission.id === missionId);
+  const latestMissionIndex = (latestWorkspace.missions || []).findIndex((mission) => mission.id === missionId);
+  if (!sourceMission || latestMissionIndex < 0) return false;
+  const latestMission = latestWorkspace.missions[latestMissionIndex];
+  sourceMission.followUps = mergeUniqueMissionRecords(
+    sourceMission.followUps || [],
+    latestMission.followUps || [],
+    (item) => item.id || `${item.createdAt || ""}:${item.prompt || ""}`,
+  ).slice(0, 50);
+  sourceMission.attachments = mergeUniqueMissionRecords(
+    sourceMission.attachments || [],
+    latestMission.attachments || [],
+    (item) => item.id || item.path || item.name,
+  );
+  latestWorkspace.missions[latestMissionIndex] = sourceMission;
+
+  for (const collectionName of ["organizationRuns", "agentRuns"]) {
+    const current = Array.isArray(latestWorkspace[collectionName]) ? latestWorkspace[collectionName] : [];
+    const incoming = (sourceData[collectionName] || []).filter((item) => item.missionId === missionId);
+    latestWorkspace[collectionName] = [
+      ...incoming,
+      ...current.filter((item) => item.missionId !== missionId),
+    ];
+  }
+  const latestToolRuns = Array.isArray(latestWorkspace.toolRuns) ? latestWorkspace.toolRuns : [];
+  const sourceToolRuns = (sourceData.toolRuns || []).filter((run) => missionScopedToolRun(run, missionId));
+  latestWorkspace.toolRuns = mergeUniqueMissionRecords(
+    latestToolRuns.filter((run) => !missionScopedToolRun(run, missionId)),
+    sourceToolRuns,
+    (run) => run.id,
+  );
+  const latestCosts = Array.isArray(latestWorkspace.taskCostLedger) ? latestWorkspace.taskCostLedger : [];
+  const sourceCosts = (sourceData.taskCostLedger || []).filter((entry) => String(entry.missionId || "") === missionId);
+  latestWorkspace.taskCostLedger = mergeUniqueMissionRecords(
+    latestCosts.filter((entry) => String(entry.missionId || "") !== missionId),
+    sourceCosts,
+    (entry) => entry.id,
+  );
+  saveData(latestRoot);
+  return true;
+}
+
+function enqueueBackgroundMissionExecution(data = {}, missionIndex = -1, options = {}) {
+  const mission = normalizeMission(data.missions?.[missionIndex]);
+  if (!mission?.id) throw new Error("Mission not found");
+  const executionId = workflowExecutionId(mission);
+  const key = `${workflowExecutionAccountId(data)}:${executionId}`;
+  if (BACKGROUND_MISSION_EXECUTIONS.has(key)) {
+    return {
+      accepted: true,
+      duplicate: true,
+      mission,
+      job: { executionId, status: "running", background: true },
+    };
+  }
+  const workspace = durableMissionWorkspace(data, mission, { executionId });
+  const queue = queueMissionExecution(workspace, {
+    status: "queued",
+    reason: options.reason || "background_execution_requested",
+  });
+  mission.workPackageExecution = {
+    ...(mission.workPackageExecution || {}),
+    version: "work-package-execution.v2",
+    executionId,
+    status: "queued",
+    background: true,
+    queuedAt: queue.updatedAt,
+  };
+  mission.status = "queued";
+  transitionMissionLifecycle(mission, mission.status, {
+    source: "durable-execution-kernel",
+    type: "mission.queued",
+    code: "MISSION_BACKGROUND_EXECUTION_QUEUED",
+    message: "The verified MissionPlan was persisted and queued for background execution.",
+    metadata: { executionId, background: true },
+  });
+  data.missions[missionIndex] = mission;
+  saveData(data);
+
+  const jobPromise = new Promise((resolve) => setImmediate(resolve))
+    .then(async () => {
+      try {
+        const result = await executeMissionWorkPackages(data, missionIndex, {
+          ...options,
+          persistTransitions: false,
+          persistSnapshot: ({ mission: activeMission }) => {
+            data.missions[missionIndex] = activeMission;
+            persistBackgroundMissionSnapshot(data, mission.id);
+          },
+        });
+        persistBackgroundMissionSnapshot(data, mission.id);
+        return result;
+      } catch (error) {
+        persistBackgroundMissionSnapshot(data, mission.id);
+        console.warn("Background Mission execution paused or failed", {
+          missionId: mission.id,
+          executionId,
+          code: error.code || "WORK_PACKAGE_EXECUTION_FAILED",
+        });
+        return { error };
+      } finally {
+        BACKGROUND_MISSION_EXECUTIONS.delete(key);
+      }
+    });
+  BACKGROUND_MISSION_EXECUTIONS.set(key, jobPromise);
+  return {
+    accepted: true,
+    duplicate: false,
+    mission,
+    job: {
+      protocol: "lamboo.background-execution.v1",
+      executionId,
+      status: "queued",
+      background: true,
+      queuedAt: queue.updatedAt,
+    },
+  };
 }
 
 async function executeMissionStage(data, missionIndex, stageKey) {
@@ -32348,13 +38481,57 @@ async function executeMissionStage(data, missionIndex, stageKey) {
     }
     const allDone = getMissionStages(mission).every((item) => getMissionWorker(mission, item.role)?.status === "done");
     const acceptanceReady = !allowedStageKeys.includes("qa") || mission.acceptanceReport?.passed === true;
-    mission.status = allDone && acceptanceReady ? "auto_completed" : "running";
+    let completionEvidenceReady = false;
+    let stageDeliverableManifest = null;
+    if (allDone && acceptanceReady) {
+      const finalIntegrityReport = buildMissionFinalArtifactIntegrityReport(mission);
+      stageDeliverableManifest = materializeMissionDeliverableManifest(mission, data, {
+        finalIntegrityReport,
+        source: "stage-executor",
+      });
+      completionEvidenceReady = finalIntegrityReport.passed === true
+        && stageDeliverableManifest.verification.passed === true;
+    }
+    mission.status = allDone && acceptanceReady && completionEvidenceReady ? "auto_completed" : allDone && acceptanceReady ? "qa_pending" : "running";
+    transitionMissionLifecycle(mission, mission.status, {
+      source: "stage-executor",
+      type: completionEvidenceReady ? "mission.completed" : allDone && acceptanceReady ? "mission.verifying" : "mission.executing",
+      code: completionEvidenceReady
+        ? "MISSION_COMPLETION_EVIDENCE_VERIFIED"
+        : allDone && acceptanceReady
+          ? "MISSION_DELIVERABLE_EVIDENCE_PENDING"
+          : "MISSION_STAGE_ADVANCED",
+      message: completionEvidenceReady
+        ? "All stages and Mission delivery evidence passed."
+        : allDone && acceptanceReady
+          ? "Worker stages finished; Mission delivery evidence is still being verified."
+          : `${stage.role} completed and the Mission is continuing.`,
+      evidenceRefs: [stageDeliverableManifest?.manifestPath].filter(Boolean),
+    });
     mission.updatedAt = now();
     data.missions[missionIndex] = mission;
     completeAgentRun(data, agentRun, mission, artifact);
     return { mission, artifact, agentRun: normalizeAgentRun(agentRun) };
   } catch (error) {
     failAgentRun(data, agentRun, error);
+    const retryableFailure = error.retryable === true || /TIMEOUT|TEMPORARY|UNAVAILABLE|CONNECTION/i.test(String(error.code || ""));
+    mission.status = retryableFailure ? "paused" : "failed";
+    transitionMissionLifecycle(mission, mission.status, {
+      source: "stage-executor",
+      type: retryableFailure ? "mission.paused" : "mission.failed",
+      code: error.code || "MISSION_STAGE_EXECUTION_FAILED",
+      message: error.message || `${stage.role} failed.`,
+      metadata: { stageKey, retryable: retryableFailure },
+    });
+    mission.executionError = {
+      version: "lamboo-error.v1",
+      code: String(error.code || "MISSION_STAGE_EXECUTION_FAILED"),
+      category: "worker",
+      message: String(error.message || error),
+      retryable: retryableFailure,
+      ownerAction: retryableFailure ? "resume_same_mission" : "review_failure",
+      recordedAt: now(),
+    };
     data.missions[missionIndex] = mission;
     throw error;
   }
@@ -32381,6 +38558,7 @@ function blockedCeoResultFromError(error = {}) {
   const missionPlan = error.missionPlan || error.dispatch?.missionPlan || null;
   const verification = error.verification || missionPlan?.verification || null;
   const hasCeoDecision = missionPlan || error.dispatch || verification;
+  if (missionPlanNeedsInternalRepair(verification)) return null;
   if (!hasCeoDecision || error.statusCode !== 409) return null;
   const ceoReply = missionPlanBlockedOwnerReply(missionPlan, verification, error.message);
   const visibleMissionPlan = missionPlan
@@ -32470,6 +38648,7 @@ async function dispatchCsRecommendationToMission(data, sourceMissionId, recommen
     ceoResult = await executeCeoCommand(data, {
       prompt,
       currentMissionId: sourceMission.id,
+      conversationMode: "new_session",
       autoRun: false,
       plannedOverride,
     });
@@ -32774,6 +38953,10 @@ function normalizeMission(mission = {}) {
     };
   }
   repairDocumentRecipientContext(normalized);
+  ensureMissionLifecycle(normalized, {
+    source: "runtime-normalization",
+    at: normalized.updatedAt || normalized.createdAt,
+  });
   return normalized;
 }
 
@@ -32804,6 +38987,13 @@ function normalizeRuntimeData(data) {
     integrationConnectionSessions: Array.isArray(data.integrationConnectionSessions)
       ? data.integrationConnectionSessions.slice(0, 50)
       : [],
+    marketplacePluginInstallations: Array.isArray(data.marketplacePluginInstallations)
+      ? data.marketplacePluginInstallations.map(normalizeMarketplacePluginInstallation).filter((item) => item.pluginId)
+      : [],
+    pluginReleaseInstallations: Array.isArray(data.pluginReleaseInstallations)
+      ? data.pluginReleaseInstallations.map(normalizeRegistryPluginInstallation).filter((item) => item.pluginId)
+      : [],
+    pluginRegistry: ensurePluginRegistryStore({ pluginRegistry: data.pluginRegistry || {} }),
     profile: normalizeProfile(data.profile || {}),
   };
   if (!normalized.customerService?.emptyWorkspace) {
@@ -34357,6 +40547,35 @@ async function runDueWatchMissions() {
 }
 
 let watchSchedulerTimer = null;
+let durableExecutionDispatcherTimer = null;
+let durableExecutionDispatcherBusy = false;
+
+async function dispatchDueDurableMissionExecutions() {
+  if (durableExecutionDispatcherBusy || workflowServerShuttingDown) return { resumed: [], skipped: [], failed: [] };
+  durableExecutionDispatcherBusy = true;
+  try {
+    return await resumeRecoverableWorkflowExecutions(loadData(), { background: true });
+  } finally {
+    durableExecutionDispatcherBusy = false;
+  }
+}
+
+function startDurableExecutionDispatcher() {
+  if (durableExecutionDispatcherTimer) return;
+  const intervalMs = Math.max(1000, Number(process.env.DURABLE_EXECUTION_POLL_MS || 5000));
+  durableExecutionDispatcherTimer = setInterval(() => {
+    dispatchDueDurableMissionExecutions().catch((error) => {
+      console.error("Durable execution dispatcher failed:", error.message || error);
+    });
+  }, intervalMs);
+  durableExecutionDispatcherTimer.unref?.();
+}
+
+function stopDurableExecutionDispatcher() {
+  if (!durableExecutionDispatcherTimer) return;
+  clearInterval(durableExecutionDispatcherTimer);
+  durableExecutionDispatcherTimer = null;
+}
 
 function startWatchScheduler() {
   if (watchSchedulerTimer) return;
@@ -34493,6 +40712,8 @@ function buildClientState(data) {
   const clientState = { ...redactedData, summary: summarize(normalizedData), evalCases: getEvaluationCases(normalizedData) };
   delete clientState.knowledgeDocumentVersions;
   delete clientState.knowledgeAuditEvents;
+  delete clientState.pluginRegistry;
+  delete clientState.pluginReleaseInstallations;
   clientState.knowledgeGovernance = {
     version: "knowledge-governance.v2",
     workspaceAccountId: knowledgeAccountId,
@@ -34515,7 +40736,7 @@ function buildClientState(data) {
   }
   clientState.integrationConnectionSessions = (normalizedData.integrationConnectionSessions || []).map((session) => {
     const capability = getSkillCapabilityById(normalizedData, session.skillId, { includeUnreadyInstalled: true }) || {};
-    const definition = integrationConnectionDefinition(session.skillId, capability);
+    const definition = integrationConnectionDefinition(session.skillId, capability, process.env, "", normalizedData);
     return publicIntegrationConnectionSession(session, definition);
   });
   clientState.profile = sanitizeProfileForClient(normalizedData.profile || {});
@@ -34561,6 +40782,10 @@ function buildClientState(data) {
   clientState.agentCapabilities = capabilityRegistryForModel();
   clientState.organization = buildOrganizationRuntimeState(normalizedData);
   clientState.skillCapabilities = buildSkillCapabilitiesForClient(normalizedData);
+  clientState.pluginMarketplaceCatalog = buildMarketplacePluginCatalogForClient(normalizedData);
+  clientState.pluginRuntimeLayers = buildPluginRuntimeLayers(normalizedData);
+  clientState.pluginOrchestration = buildPluginOrchestrationState(normalizedData);
+  clientState.pluginPublishingRegistry = pluginRegistryStateForClient(normalizedData);
   clientState.skillInstallApprovals = listSkillInstallApprovals(normalizedData)
     .slice(0, 20)
     .map(sanitizeSkillInstallApprovalForClient);
@@ -34609,6 +40834,62 @@ function buildClientState(data) {
   return clientState;
 }
 
+function buildLiveClientStateSnapshot(data = {}) {
+  const compactMission = (mission = {}) => ({
+    id: mission.id || "",
+    status: mission.status || "",
+    lifecycle: mission.lifecycle ? {
+      status: mission.lifecycle.status || "",
+      lastEventId: mission.lifecycle.lastEventId || "",
+    } : null,
+    updatedAt: mission.updatedAt || mission.completedAt || mission.createdAt || "",
+    delivery: mission.delivery ? { status: mission.delivery.status || "" } : null,
+    capabilityAcquisition: mission.capabilityAcquisition ? {
+      status: mission.capabilityAcquisition.status || "",
+      toolRunId: mission.capabilityAcquisition.toolRunId || "",
+      missingCapabilities: mission.capabilityAcquisition.missingCapabilities || [],
+      postGap: mission.capabilityAcquisition.postGap ? {
+        status: mission.capabilityAcquisition.postGap.status || "",
+      } : null,
+      resolutionReport: mission.capabilityAcquisition.resolutionReport ? {
+        id: mission.capabilityAcquisition.resolutionReport.id || "",
+        path: mission.capabilityAcquisition.resolutionReport.path || "",
+      } : null,
+      resolutionReportPath: mission.capabilityAcquisition.resolutionReportPath || "",
+      updatedAt: mission.capabilityAcquisition.updatedAt || "",
+    } : null,
+    workers: (mission.workers || []).map((worker) => ({
+      role: worker.role || "",
+      status: worker.status || "",
+      updatedAt: worker.updatedAt || worker.endedAt || worker.startedAt || "",
+    })),
+    ...Object.fromEntries(agentRunStages.map((stage) => [stage.artifactKey, Boolean(mission[stage.artifactKey])])),
+  });
+  const compactRun = (run = {}) => ({
+    id: run.id || "",
+    missionId: run.missionId || run.input?.missionId || "",
+    tool: run.tool || "",
+    worker: run.worker || "",
+    status: run.status || "",
+    updatedAt: run.updatedAt || run.finishedAt || run.endedAt || run.startedAt || run.createdAt || "",
+    error: run.error || run.output?.error || "",
+  });
+  return {
+    liveSnapshot: true,
+    missions: (data.missions || []).slice(0, 12).map(compactMission),
+    agentRuns: (data.agentRuns || []).slice(0, 20).map(compactRun),
+    toolRuns: (data.toolRuns || []).slice(0, 20).map(compactRun),
+    deployments: (data.deployments || []).slice(0, 8).map((item) => ({
+      id: item.id || "",
+      missionId: item.missionId || "",
+      status: item.status || "",
+      updatedAt: item.updatedAt || item.createdAt || "",
+    })),
+    organizationRevision: String(data.organizationDirectory?.revision || data.organizationRevision || ""),
+    generatedAt: now(),
+  };
+}
+
 function cloudControlPlaneRuntimeStatus(baseRuntime = {}, overrides = {}, env = process.env) {
   return {
     ...baseRuntime,
@@ -34633,7 +40914,12 @@ function cloudGuestAccountControl(env = process.env) {
 
 async function buildClientStateWithControlPlane(data, req = {}, options = {}) {
   const env = options.env || process.env;
-  const clientState = buildClientState(data);
+  const canUseLocalSnapshot = !cloudControlPlaneBaseUrl(env) && data && typeof data === "object";
+  let clientState = canUseLocalSnapshot ? clientStateSnapshotCache.get(data) : null;
+  if (!clientState) {
+    clientState = buildClientState(data);
+    if (canUseLocalSnapshot) clientStateSnapshotCache.set(data, clientState);
+  }
   const baseRuntime = clientState.cloudControlPlaneRuntime || {};
   if (!cloudControlPlaneBaseUrl(env)) return clientState;
 
@@ -35365,6 +41651,18 @@ async function executeAgentTeamsMissionSkill(data = {}, args = {}) {
       };
       if (toolRun.invocation) toolRun.invocation.outputSchemaValidated = false;
     } else {
+      const acceptedUpstreamIds = new Set((toolRun.output?.checks || [])
+        .filter((check) => check.passed === true)
+        .map((check) => String(check.upstreamWorkPackageId || ""))
+        .filter(Boolean));
+      for (const workProduct of access.mission.workPackageArtifacts || []) {
+        if (!acceptedUpstreamIds.has(String(workProduct.workPackageId || ""))) continue;
+        workProduct.accepted = true;
+        workProduct.status = "accepted";
+        workProduct.acceptedByWorkPackageId = access.task.id;
+        workProduct.acceptanceToolRunId = toolRun.id || "";
+        workProduct.updatedAt = now();
+      }
       const qaWorkProduct = (access.mission.workPackageArtifacts || [])
         .find((entry) => entry.workPackageId === access.task.id);
       if (qaWorkProduct) {
@@ -35481,16 +41779,6 @@ async function handleApi(req, res, url) {
     }));
   }
   if (await handleFastWecomCallback(req, res, url)) return;
-  const rootData = loadData();
-  let data = rootData;
-
-  const agentTeamsMcpPaths = new Set([
-    "/api/mcp/agentteams",
-    "/mcp-servers/mcp-lamboo-skill-runtime/mcp",
-  ]);
-  if (agentTeamsMcpPaths.has(pathname)) {
-    return handleAgentTeamsMcpRequest(req, res, rootData);
-  }
 
   if (method === "GET" && pathname === "/api/health/live") {
     return sendJson(res, 200, {
@@ -35537,6 +41825,19 @@ async function handleApi(req, res, url) {
     }
   }
 
+  const rootData = method === "GET" && ["/api/state", "/api/state/live"].includes(pathname)
+    ? loadRuntimeDataSnapshot()
+    : loadData();
+  let data = rootData;
+
+  const agentTeamsMcpPaths = new Set([
+    "/api/mcp/agentteams",
+    "/mcp-servers/mcp-lamboo-skill-runtime/mcp",
+  ]);
+  if (agentTeamsMcpPaths.has(pathname)) {
+    return handleAgentTeamsMcpRequest(req, res, rootData);
+  }
+
   if (method === "POST" && pathname === "/api/auth/local-presentation") {
     try {
       const body = await parseJson(req);
@@ -35572,8 +41873,13 @@ async function handleApi(req, res, url) {
 
   if (!isRootScopedApiPath(pathname)) {
     try {
-      data = await resolveRequestWorkspaceData(rootData, req, {
-        allowGuest: method === "GET" && ["/api/state", "/api/organization", "/api/organization/events", "/api/organization/runs"].includes(pathname),
+      const resolveWorkspace = method === "GET" && pathname === "/api/state/live"
+        ? resolveLiveRequestWorkspaceData
+        : method === "GET" && pathname === "/api/state"
+          ? resolveStateSnapshotRequestWorkspaceData
+          : resolveRequestWorkspaceData;
+      data = await resolveWorkspace(rootData, req, {
+        allowGuest: method === "GET" && ["/api/state", "/api/state/live", "/api/organization", "/api/organization/events", "/api/organization/runs"].includes(pathname),
       });
     } catch (error) {
       return sendError(res, error.statusCode || 401, error.message || "Account login is required", {
@@ -35584,6 +41890,10 @@ async function handleApi(req, res, url) {
 
   if (method === "GET" && pathname === "/api/state") {
     return sendJson(res, 200, await buildClientStateWithControlPlane(data, req));
+  }
+
+  if (method === "GET" && pathname === "/api/state/live") {
+    return sendJson(res, 200, buildLiveClientStateSnapshot(data));
   }
 
   if (method === "GET" && pathname === "/api/organization") {
@@ -35609,6 +41919,43 @@ async function handleApi(req, res, url) {
       industryPacks: getIndustryPacks(),
       resolved,
     });
+  }
+
+  if (method === "POST" && pathname === "/api/industry-packs/production-loop/plan") {
+    try {
+      const body = await parseJson(req);
+      const boundPackId = String(data.profile?.industryPackId || "commerce").trim();
+      const requestedPackId = String(body?.packId || boundPackId).trim();
+      if (requestedPackId !== boundPackId) {
+        return sendError(res, 409, "This workspace is bound to a different Industry Pack.", {
+          code: "INDUSTRY_PACK_NOT_BOUND",
+          boundPackId,
+          requestedPackId,
+        });
+      }
+      const pack = getIndustryPack(boundPackId);
+      if (!pack) {
+        return sendError(res, 404, "Industry pack not found", {
+          code: "INDUSTRY_PACK_NOT_FOUND",
+        });
+      }
+      const plan = buildIndustryProductionLoopMissionPlan({
+        pack,
+        scenarioId: body?.scenarioId,
+        ownerRequest: body?.ownerRequest || body?.request || "",
+        sourceRefs: normalizeList(body?.sourceRefs),
+        writeSkillId: body?.writeSkillId || "",
+      });
+      return sendJson(res, 200, {
+        plan,
+        productionLoop: plan.industryContext.productionLoop,
+        completionRule: "The Mission may complete only after source evidence, external provider receipt, and independent QA all pass.",
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 400, error.message || "Industry production loop planning failed", {
+        code: error.code || "INDUSTRY_PRODUCTION_LOOP_PLAN_FAILED",
+      });
+    }
   }
 
   const industryPackMatch = pathname.match(/^\/api\/industry-packs\/([^/]+)$/);
@@ -36216,6 +42563,7 @@ async function handleApi(req, res, url) {
       if (rawOrder.provider === "alipay" && rawOrder.status === "pending") {
         try {
         const result = await queryAlipayOrder(data, billingOrderMatch[1], { env: process.env });
+          activatePluginEntitlementFromPaidOrder(data, result.order || {});
           applyPaidSubscriptionUpgrade(scopedData, result, "alipay", { env: process.env, rootData: data });
           saveData(scopedData);
           console.info("[billing.order.verify]", JSON.stringify({
@@ -36273,6 +42621,7 @@ async function handleApi(req, res, url) {
         });
         }
       } else if (rawOrder.status === "paid") {
+        activatePluginEntitlementFromPaidOrder(data, rawOrder);
         applyPaidSubscriptionUpgrade(scopedData, { order: rawOrder, activated: false, idempotent: true }, rawOrder.provider, {
           env: process.env,
           rootData: data,
@@ -36299,6 +42648,7 @@ async function handleApi(req, res, url) {
       const rawBody = await parseRawBody(req);
       const params = parseUrlEncodedBody(rawBody);
       const result = applyPaymentNotification(data, "alipay", params, { env: process.env });
+      const pluginEntitlement = activatePluginEntitlementFromPaidOrder(data, result.order || {});
       const scopedData = resolveBillingOrderWorkspaceData(data, result.order);
       if (!scopedData) {
         const error = new Error("支付订单未绑定有效账号");
@@ -36315,6 +42665,7 @@ async function handleApi(req, res, url) {
         status: result.order?.status || "",
         activated: Boolean(result.activated),
         idempotent: Boolean(result.idempotent),
+        pluginEntitlementId: pluginEntitlement?.id || "",
       }));
       res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
       return res.end("success");
@@ -36339,6 +42690,7 @@ async function handleApi(req, res, url) {
         headers: req.headers,
         rawBody,
       });
+      const pluginEntitlement = activatePluginEntitlementFromPaidOrder(data, result.order || {});
       const scopedData = resolveBillingOrderWorkspaceData(data, result.order);
       if (!scopedData) {
         const error = new Error("支付订单未绑定有效账号");
@@ -36405,6 +42757,38 @@ async function handleApi(req, res, url) {
     });
   }
 
+  if (method === "GET" && pathname === "/api/production/operations") {
+    const report = buildWorkspaceProductionOperationsState(data, {
+      profile: url.searchParams.get("profile") || "",
+    });
+    return sendJson(res, 200, report, { "Cache-Control": "no-store" });
+  }
+
+  if (method === "GET" && pathname === "/api/production/pilot-gate") {
+    const report = buildWorkspaceProductionOperationsState(data, {
+      profile: url.searchParams.get("profile") || "",
+    });
+    return sendJson(res, 200, report.pilotGate, { "Cache-Control": "no-store" });
+  }
+
+  if (method === "POST" && pathname === "/api/production/reconcile") {
+    try {
+      const body = await parseJson(req);
+      const result = await reconcileProviderOperation(data, body?.toolRunId, {
+        resumeOriginalMission: body?.resumeOriginalMission !== false,
+      });
+      saveData(data);
+      return sendJson(res, result.status === "reconciled" ? 200 : 409, {
+        ...result,
+        state: buildClientState(data),
+      }, { "Cache-Control": "no-store" });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Provider operation reconciliation failed.", {
+        code: error.code || "PROVIDER_OPERATION_RECONCILIATION_FAILED",
+      });
+    }
+  }
+
   if (method === "POST" && pathname === "/api/skills/resolution-report") {
     try {
       const body = await parseJson(req);
@@ -36447,6 +42831,300 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { ...result, state: buildClientState(data) });
     } catch (error) {
       return sendError(res, error.statusCode || 500, error.message, { code: error.code });
+    }
+  }
+
+  if (method === "POST" && pathname === "/api/plugin-orchestrator/resolve") {
+    try {
+      const body = await parseJson(req);
+      const requirements = normalizeList(body?.requirements || body?.requiredCapabilities);
+      const resolution = resolveEffectiveCapabilities(data, requirements, body || {});
+      const recommendations = buildPluginOrchestrationState(data, requirements).recommendations;
+      const run = pluginResolutionToolRun(data, { id: body?.missionId || "" }, resolution, resolution.status === "ready" ? "completed" : "blocked");
+      saveData(data);
+      return sendJson(res, 200, { resolution, recommendations, toolRun: run, state: buildClientState(data) });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message, { code: error.code, details: error.details || {} });
+    }
+  }
+
+  if (method === "GET" && pathname === "/api/plugin-orchestrator/recommendations") {
+    const requirements = url.searchParams.getAll("capability");
+    return sendJson(res, 200, {
+      orchestration: buildPluginOrchestrationState(data, requirements),
+    });
+  }
+
+  const pluginQuoteMatch = pathname.match(/^\/api\/plugin-marketplace\/([^/]+)\/quote$/);
+  if (method === "POST" && pluginQuoteMatch) {
+    try {
+      const body = await parseJson(req);
+      const pluginId = decodeURIComponent(pluginQuoteMatch[1]);
+      const plugin = buildMarketplacePluginCatalogForClient(data).find((entry) => entry.id === normalizeSkillId(pluginId));
+      if (!plugin) return sendError(res, 404, "Plugin was not found.", { code: "MARKETPLACE_PLUGIN_NOT_FOUND" });
+      const quote = createPluginQuote({
+        plugin,
+        workspaceId: currentPluginTenantContext(data).workspaceId,
+        quantity: body?.quantity || 1,
+      });
+      ensurePluginCommerceStore(data).pluginQuotes.unshift(quote);
+      saveData(data);
+      return sendJson(res, 201, { quote, commerce: buildPluginOrchestrationState(data).commerce, state: buildClientState(data) });
+    } catch (error) {
+      return sendError(res, error.statusCode || 400, error.message, { code: error.code, details: error.issues || error.details || {} });
+    }
+  }
+
+  if (method === "POST" && pathname === "/api/plugin-marketplace/entitlements/activate") {
+    try {
+      const body = await parseJson(req);
+      const quote = ensurePluginCommerceStore(data).pluginQuotes.find((item) => item.id === body?.quoteId);
+      if (!quote) return sendError(res, 404, "Plugin quote was not found.", { code: "PLUGIN_QUOTE_NOT_FOUND" });
+      const pricing = normalizePluginPricing(quote.pricing || {});
+      const paymentEvidence = pricing.requiresCheckout
+        ? verifiedPluginPaymentEvidence(data, quote, body?.billingOrderId)
+        : { status: "not_required" };
+      const entitlement = activatePluginEntitlement({
+        quote,
+        paymentEvidence,
+        activatedBy: currentPluginPolicyIdentity(data).userId,
+      });
+      const existing = data.pluginEntitlements.findIndex((item) => item.pluginId === entitlement.pluginId && item.workspaceId === entitlement.workspaceId);
+      if (existing >= 0) data.pluginEntitlements.splice(existing, 1, entitlement);
+      else data.pluginEntitlements.unshift(entitlement);
+      quote.status = "converted";
+      quote.entitlementId = entitlement.id;
+      saveData(data);
+      return sendJson(res, 200, { entitlement, commerce: buildPluginOrchestrationState(data).commerce, state: buildClientState(data) });
+    } catch (error) {
+      return sendError(res, error.statusCode || 409, error.message, { code: error.code, details: error.details || {} });
+    }
+  }
+
+  const pluginCheckoutMatch = pathname.match(/^\/api\/plugin-marketplace\/([^/]+)\/checkout$/);
+  if (method === "POST" && pluginCheckoutMatch) {
+    try {
+      const body = await parseJson(req);
+      const quote = ensurePluginCommerceStore(data).pluginQuotes.find((item) => item.id === body?.quoteId);
+      const pluginId = normalizeSkillId(decodeURIComponent(pluginCheckoutMatch[1]));
+      if (!quote || quote.pluginId !== pluginId) {
+        return sendError(res, 404, "Plugin quote was not found.", { code: "PLUGIN_QUOTE_NOT_FOUND" });
+      }
+      if (!normalizePluginPricing(quote.pricing).requiresCheckout) {
+        return sendError(res, 409, "This plugin does not require checkout.", { code: "PLUGIN_CHECKOUT_NOT_REQUIRED" });
+      }
+      if (Date.parse(quote.expiresAt || "") <= Date.now()) {
+        return sendError(res, 409, "Plugin quote has expired.", { code: "PLUGIN_QUOTE_EXPIRED" });
+      }
+      const account = normalizeAccountControl(data).account || {};
+      const checkout = await createCheckoutOrder(data, {
+        accountId: account.accountId,
+        email: account.email,
+        provider: body?.provider,
+        pluginQuote: quote,
+      }, { env: process.env });
+      quote.status = "checkout_pending";
+      quote.billingOrderId = checkout.order.id;
+      saveData(data);
+      return sendJson(res, 201, {
+        checkout: checkout.publicOrder,
+        quote,
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 409, error.message, { code: error.code, details: error.details || {} });
+    }
+  }
+
+  if (method === "POST" && pathname === "/api/plugin-registry/publishers") {
+    try {
+      const body = await parseJson(req);
+      const result = registerPluginPublisherForWorkspace(data, body || {});
+      saveData(data);
+      return sendJson(res, 200, { ...result, state: buildClientState(data) });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message, { code: error.code, details: error.details || {} });
+    }
+  }
+
+  if (method === "POST" && pathname === "/api/plugin-registry/submissions") {
+    try {
+      const body = await parseJson(req);
+      const result = submitPluginPackageForWorkspace(data, body || {});
+      saveData(data);
+      return sendJson(res, 200, { ...result, state: buildClientState(data) });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message, { code: error.code, details: error.details || {} });
+    }
+  }
+
+  const pluginSubmissionReviewMatch = pathname.match(/^\/api\/plugin-registry\/submissions\/([^/]+)\/review$/);
+  if (method === "POST" && pluginSubmissionReviewMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = reviewPluginSubmissionForWorkspace(data, {
+        ...(body || {}),
+        submissionId: decodeURIComponent(pluginSubmissionReviewMatch[1]),
+      });
+      saveData(data);
+      return sendJson(res, 200, { ...result, state: buildClientState(data) });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message, { code: error.code, details: error.details || {} });
+    }
+  }
+
+  const pluginSubmissionPublishMatch = pathname.match(/^\/api\/plugin-registry\/submissions\/([^/]+)\/publish$/);
+  if (method === "POST" && pluginSubmissionPublishMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = publishPluginSubmissionForWorkspace(data, {
+        ...(body || {}),
+        submissionId: decodeURIComponent(pluginSubmissionPublishMatch[1]),
+      });
+      saveData(data);
+      return sendJson(res, 200, { ...result, state: buildClientState(data) });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message, { code: error.code, details: error.details || {} });
+    }
+  }
+
+  const publishedPluginInstallMatch = pathname.match(/^\/api\/plugin-registry\/plugins\/([^/]+)\/install$/);
+  if (method === "POST" && publishedPluginInstallMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = await installPublishedPluginForWorkspace(
+        data,
+        decodeURIComponent(publishedPluginInstallMatch[1]),
+        body || {},
+      );
+      saveData(data);
+      return sendJson(res, 200, { ...result, registry: pluginRegistryStateForClient(data), state: buildClientState(data) });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message, { code: error.code, details: error.details || {} });
+    }
+  }
+
+  const publishedPluginUpdatePlanMatch = pathname.match(/^\/api\/plugin-registry\/plugins\/([^/]+)\/update-plan$/);
+  if (method === "POST" && publishedPluginUpdatePlanMatch) {
+    try {
+      const body = await parseJson(req);
+      const plan = planPublishedPluginUpdateForWorkspace(
+        data,
+        decodeURIComponent(publishedPluginUpdatePlanMatch[1]),
+        body || {},
+      );
+      return sendJson(res, 200, { plan, registry: pluginRegistryStateForClient(data) });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message, { code: error.code, details: error.details || {} });
+    }
+  }
+
+  const publishedPluginUpdateMatch = pathname.match(/^\/api\/plugin-registry\/plugins\/([^/]+)\/update$/);
+  if (method === "POST" && publishedPluginUpdateMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = await activatePublishedPluginUpdateForWorkspace(
+        data,
+        decodeURIComponent(publishedPluginUpdateMatch[1]),
+        body || {},
+      );
+      saveData(data);
+      return sendJson(res, 200, { ...result, registry: pluginRegistryStateForClient(data), state: buildClientState(data) });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message, { code: error.code, details: error.details || {} });
+    }
+  }
+
+  const publishedPluginRollbackMatch = pathname.match(/^\/api\/plugin-registry\/plugins\/([^/]+)\/rollback$/);
+  if (method === "POST" && publishedPluginRollbackMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = rollbackPublishedPluginForWorkspace(
+        data,
+        decodeURIComponent(publishedPluginRollbackMatch[1]),
+        body || {},
+      );
+      saveData(data);
+      return sendJson(res, 200, { ...result, registry: pluginRegistryStateForClient(data), state: buildClientState(data) });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message, { code: error.code, details: error.details || {} });
+    }
+  }
+
+  const marketplacePluginInstallMatch = pathname.match(/^\/api\/plugin-marketplace\/([^/]+)\/install$/);
+  if (method === "POST" && marketplacePluginInstallMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = installMarketplacePluginForWorkspace(
+        data,
+        decodeURIComponent(marketplacePluginInstallMatch[1]),
+        body?.installedBy || "owner",
+      );
+      let mcpRegistrations = [];
+      if (result.plugin.installPackage && getBundledProviderPackage(result.plugin.id)?.manifest?.components?.mcpServers?.length) {
+        mcpRegistrations = await registerInstalledPluginMcpServers(data, result.plugin.id, body || {});
+      }
+      saveData(data);
+      return sendJson(res, 200, {
+        ...result,
+        mcpRegistrations: mcpRegistrations.map(publicPluginMcpRegistration),
+        catalog: buildMarketplacePluginCatalogForClient(data),
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message, { code: error.code });
+    }
+  }
+
+  const marketplacePluginPolicyMatch = pathname.match(/^\/api\/plugin-marketplace\/([^/]+)\/policy$/);
+  if (method === "PATCH" && marketplacePluginPolicyMatch) {
+    try {
+      const body = await parseJson(req);
+      const pluginId = decodeURIComponent(marketplacePluginPolicyMatch[1]);
+      const policy = updateWorkspacePluginPolicy(data, pluginId, body || {});
+      saveData(data);
+      return sendJson(res, 200, {
+        pluginId: normalizeSkillId(pluginId),
+        policy,
+        catalog: buildMarketplacePluginCatalogForClient(data),
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message, { code: error.code, details: error.details || {} });
+    }
+  }
+
+  const marketplacePluginMcpRegisterMatch = pathname.match(/^\/api\/plugin-marketplace\/([^/]+)\/mcp\/register$/);
+  if (method === "POST" && marketplacePluginMcpRegisterMatch) {
+    try {
+      const body = await parseJson(req);
+      const pluginId = decodeURIComponent(marketplacePluginMcpRegisterMatch[1]);
+      const registrations = await registerInstalledPluginMcpServers(data, pluginId, body || {});
+      saveData(data);
+      return sendJson(res, 200, {
+        pluginId: normalizeSkillId(pluginId),
+        registrations: registrations.map(publicPluginMcpRegistration),
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message, { code: error.code, details: error.details || {} });
+    }
+  }
+
+  const pluginMcpToolCallMatch = pathname.match(/^\/api\/plugin-runtime\/mcp\/tools\/(.+)\/call$/);
+  if (method === "POST" && pluginMcpToolCallMatch) {
+    try {
+      const body = await parseJson(req);
+      const toolId = decodeURIComponent(pluginMcpToolCallMatch[1]);
+      const result = await executeRegisteredPluginMcpTool(data, toolId, body?.arguments || body?.input || {}, {
+        ...body,
+        approved: body?.approved === true,
+        approval: body?.approval || {},
+      });
+      saveData(data);
+      return sendJson(res, 200, { ...result, state: buildClientState(data) });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message, { code: error.code, details: error.details || {} });
     }
   }
 
@@ -36502,6 +43180,24 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { ...result, state: buildClientState(data) });
     } catch (error) {
       return sendError(res, error.statusCode || 500, error.message, { code: error.code });
+    }
+  }
+
+  const missionIntegrationCredentialMatch = pathname.match(/^\/api\/missions\/([^/]+)\/integration-credential$/);
+  if (method === "POST" && missionIntegrationCredentialMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = await configureMissionIntegrationCredential(
+        data,
+        decodeURIComponent(missionIntegrationCredentialMatch[1]),
+        body || {},
+      );
+      saveData(data);
+      return sendJson(res, 200, { ...result, state: buildClientState(data) });
+    } catch (error) {
+      return sendError(res, error.statusCode || 500, error.message || "Integration credential could not be applied", {
+        code: error.code || "MISSION_INTEGRATION_CREDENTIAL_FAILED",
+      });
     }
   }
 
@@ -36596,8 +43292,22 @@ async function handleApi(req, res, url) {
       return;
     } catch (error) {
       saveData(data);
+      const sessionId = String(error.integrationConnectionSessionId || "").trim();
+      if (sessionId) {
+        const params = new URLSearchParams({
+          integrationConnection: sessionId,
+          integrationConnectionError: String(error.code || "INTEGRATION_OAUTH_CALLBACK_FAILED"),
+        });
+        res.writeHead(302, {
+          Location: `/?${params.toString()}`,
+          "Cache-Control": "no-store",
+        });
+        res.end();
+        return;
+      }
       return sendError(res, error.statusCode || 500, error.message || "Official integration authorization failed", {
         code: error.code || "INTEGRATION_OAUTH_CALLBACK_FAILED",
+        retryable: error.retryable === true,
       });
     }
   }
@@ -36615,6 +43325,7 @@ async function handleApi(req, res, url) {
         capability,
         process.env,
         customerServiceRequestOrigin(req),
+        data,
       );
       return sendJson(res, 200, {
         session: publicIntegrationConnectionSession(session, definition),
@@ -37957,6 +44668,10 @@ async function handleApi(req, res, url) {
       if (sendBlockedCeoResultIfPresent(res, data, error)) return;
       return sendError(res, error.statusCode || 500, error.message, {
         code: error.code,
+        retryable: error.retryable === true,
+        stage: error.stage || "",
+        timeoutMs: Number(error.timeoutMs || 0),
+        details: error.details,
         missingDataSource: error.missingDataSource,
         action: error.action,
         missionPlan: error.missionPlan,
@@ -38029,15 +44744,30 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { result, state: buildClientState(data) });
   }
 
+  const ceoCommandProgressMatch = pathname.match(/^\/api\/ceo\/command-progress\/([^/]+)$/);
+  if (method === "GET" && ceoCommandProgressMatch) {
+    const progress = getCeoCommandProgress(decodeURIComponent(ceoCommandProgressMatch[1]));
+    if (!progress) return sendError(res, 404, "CEO planning progress not found");
+    return sendJson(res, 200, { progress });
+  }
+
   if (method === "POST" && pathname === "/api/ceo/command") {
     const body = await parseJson(req);
     const prompt = String(body.prompt || "").trim();
+    const progressId = normalizeCeoCommandProgressId(body.progressId || "");
     if (prompt.length < 2) {
       return sendError(res, 400, "璇疯緭鍏ヨ浜ょ粰 CEO 澶勭悊鐨勯渶姹傘€?");
     }
     if (isCorruptedPromptText(prompt)) {
       return sendError(res, 400, "闇€姹傛枃鏈紪鐮佸紓甯革紝璇峰湪 CEO 宸ヤ綔鍙伴噸鏂拌緭鍏ヤ腑鏂囬渶姹傘€?");
     }
+    reportCeoCommandProgress(progressId, {
+      stage: "received",
+      label: "服务端已接收需求",
+      detail: Array.isArray(body.attachments) && body.attachments.length
+        ? `已接收指令和 ${body.attachments.length} 个附件引用，开始进入 CEO Brain。`
+        : "已接收指令，开始进入 CEO Brain。",
+    });
     try {
       const result = await executeCeoCommand(data, {
         prompt,
@@ -38046,16 +44776,45 @@ async function handleApi(req, res, url) {
         attachments: body.attachments || [],
         industryPackId: body.industryPackId || "",
         deploymentTarget: body.deploymentTarget || "",
+        conversationMode: body.conversationMode || "",
+        ownerInputContext: body.ownerInputContext || null,
+        progressId,
       });
+      const planningProgress = getCeoCommandProgress(progressId);
+      const plannedMissionId = String(result?.mission?.id || result?.missionId || "").trim();
+      const plannedMission = plannedMissionId
+        ? (data.missions || []).find((mission) => String(mission.id || "") === plannedMissionId)
+        : null;
+      if (plannedMission && Array.isArray(planningProgress?.events)) {
+        plannedMission.ceoActivityEvents = [
+          ...(Array.isArray(plannedMission.ceoActivityEvents) ? plannedMission.ceoActivityEvents : []),
+          ...planningProgress.events,
+        ];
+        plannedMission.updatedAt = now();
+      }
       saveData(data);
       return sendJson(res, result.commandMode === "new_mission" ? 201 : 200, {
         ...ceoResultResponsePayload(result),
         state: buildClientState(data),
       });
     } catch (error) {
+      const blocked = error.statusCode === 409 && Boolean(error.missionPlan || error.verification || error.dispatch);
+      reportCeoCommandProgress(progressId, {
+        stage: blocked ? "blocked" : "failed",
+        label: blocked ? "规划已暂停在明确阻塞项" : "CEO 规划未完成",
+        detail: blocked
+          ? "当前会话已经保留，可直接补充事实、授权或审批后继续。"
+          : (error.retryable === true
+            ? "当前请求和附件仍保留在输入区，可以直接重新派发。"
+            : "系统没有创建半截 Mission，请按页面提示处理后重试。"),
+        status: blocked ? "blocked" : "failed",
+      });
       if (sendBlockedCeoResultIfPresent(res, data, error)) return;
       return sendError(res, error.statusCode || 500, error.message, {
         code: error.code,
+        retryable: error.retryable === true,
+        stage: error.stage || "",
+        timeoutMs: Number(error.timeoutMs || 0),
         missingDataSource: error.missingDataSource,
         action: error.action,
         missionPlan: error.missionPlan,
@@ -38236,6 +44995,21 @@ async function handleApi(req, res, url) {
     if (index === -1) return sendError(res, 404, "Mission not found");
     try {
       const body = await parseJson(req);
+      if (body.background !== false) {
+        const queued = enqueueBackgroundMissionExecution(data, index, {
+          maxConcurrency: body.maxConcurrency,
+          executionEngine: body.executionEngine,
+          reason: "owner_started_verified_mission",
+        });
+        return sendJson(res, 202, {
+          accepted: true,
+          duplicate: queued.duplicate,
+          mission: queued.mission,
+          backgroundExecution: queued.job,
+          workPackageExecution: queued.mission.workPackageExecution,
+          state: buildClientState(data),
+        });
+      }
       const executionResult = await executeMissionWorkPackages(data, index, {
         maxConcurrency: body.maxConcurrency,
         persistTransitions: true,
@@ -38655,7 +45429,7 @@ function buildPublicPricingState(data = {}) {
         interval: plan.interval || "month",
         featured: plan.id === "pro",
         ctaLabel: amountCny > 0 ? "下载桌面端" : (plan.id === "enterprise" ? "联系开通" : "开始体验"),
-        ctaHref: amountCny > 0 ? "/downloads/lamboo-windows-x64.exe" : "/app",
+        ctaHref: amountCny > 0 ? "/downloads/lamboo-desktop" : "/app",
         features: publicPricingFeatures(plan),
       };
     });
@@ -38667,7 +45441,28 @@ function buildPublicPricingState(data = {}) {
 }
 
 function serveDesktopDownload(req, res, url) {
-  if (url.pathname !== "/downloads/lamboo-windows-x64.exe") {
+  const explicitTargets = {
+    "/downloads/lamboo-windows-x64.exe": {
+      platform: "win32",
+      arch: "x64",
+      pattern: /^lamboo-Setup-.+-x64\.exe$/i,
+      contentType: "application/vnd.microsoft.portable-executable",
+    },
+    "/downloads/lamboo-macos-arm64.dmg": {
+      platform: "darwin",
+      arch: "arm64",
+      pattern: /^lamboo-.+-arm64\.dmg$/i,
+      contentType: "application/x-apple-diskimage",
+    },
+    "/downloads/lamboo-macos-x64.dmg": {
+      platform: "darwin",
+      arch: "x64",
+      pattern: /^lamboo-.+-x64\.dmg$/i,
+      contentType: "application/x-apple-diskimage",
+    },
+  };
+  const genericDownload = url.pathname === "/downloads/lamboo-desktop";
+  if (!genericDownload && !explicitTargets[url.pathname]) {
     res.writeHead(404);
     return res.end("Not found");
   }
@@ -38687,12 +45482,24 @@ function serveDesktopDownload(req, res, url) {
       return res.end("Desktop release manifest is invalid.");
     }
   }
+  const manifestPlatform = String(releaseManifest?.platform || "win32").trim();
+  const manifestArch = String(releaseManifest?.arch || "x64").trim();
+  const manifestTarget = Object.values(explicitTargets).find((target) => (
+    target.platform === manifestPlatform && target.arch === manifestArch
+  ));
+  const target = genericDownload ? manifestTarget : explicitTargets[url.pathname];
+  if (!target) {
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    return res.end("A verified desktop build is not available for this platform.");
+  }
   const manifestInstaller = String(releaseManifest?.installer || "").trim();
   if (
     releaseManifest
     && (
       releaseManifest.schemaVersion !== "lamboo.desktop-release.v1"
-      || !/^lamboo-Setup-.+-x64\.exe$/i.test(manifestInstaller)
+      || manifestPlatform !== target.platform
+      || manifestArch !== target.arch
+      || !target.pattern.test(manifestInstaller)
       || path.basename(manifestInstaller) !== manifestInstaller
       || !/^[0-9a-f]{40}$/i.test(String(releaseManifest.sourceCommit || ""))
       || !/^[0-9a-f]{64}$/i.test(String(releaseManifest.installerSha256 || ""))
@@ -38704,7 +45511,7 @@ function serveDesktopDownload(req, res, url) {
   const installerName = manifestInstaller || (
     fs.existsSync(installerDir)
       ? fs.readdirSync(installerDir)
-        .filter((name) => /^lamboo-Setup-.+-x64\.exe$/i.test(name))
+        .filter((name) => target.pattern.test(name))
         .map((name) => {
           const candidatePath = path.join(installerDir, name);
           const stat = fs.statSync(candidatePath);
@@ -38725,7 +45532,7 @@ function serveDesktopDownload(req, res, url) {
     return res.end("Desktop installer does not match the verified release manifest.");
   }
   const headers = {
-    "Content-Type": "application/vnd.microsoft.portable-executable",
+    "Content-Type": target.contentType,
     "Content-Length": stat.size,
     "Content-Disposition": `attachment; filename="${installerName}"`,
     "Cache-Control": "no-store",
@@ -39051,6 +45858,21 @@ async function handleCustomerServiceWebSocket(req, socket) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || "127.0.0.1"}`);
+  const requestStartedAt = Date.now();
+  res.once("finish", () => {
+    const durationMs = Date.now() - requestStartedAt;
+    const slowRequestThresholdMs = Math.max(250, Number(process.env.LAMBOO_SLOW_REQUEST_THRESHOLD_MS || 750));
+    if (durationMs >= slowRequestThresholdMs) {
+      console.warn(JSON.stringify({
+        event: "slow_http_request",
+        method: req.method,
+        pathname: url.pathname,
+        statusCode: res.statusCode,
+        durationMs,
+        observedAt: now(),
+      }));
+    }
+  });
   try {
     if (url.pathname.startsWith("/api/")) {
       return await handleApi(req, res, url);
@@ -39187,17 +46009,17 @@ async function runSelfTest() {
       missionTitle: "Selftest CS follow-up mission",
       missionType: "agent_workflow",
       understanding: "Craft found repeatable handoff patterns and CEO should create a small improvement mission.",
-      relationToPrevious: "follow up the current mission from Craft feedback signal",
-      shouldCreateNewMission: false,
+      relationToPrevious: "new mission created from a Craft feedback signal",
+      shouldCreateNewMission: true,
       ceoReply: "Selftest CEO accepted the Craft signal and will create a focused improvement mission.",
       tasks: [
-        { stageKey: "design", worker: "Design Agent", goal: "Define the operator review flow for repeated handoff reasons." },
-        { stageKey: "code", worker: "Code Agent", goal: "Prepare the reusable handoff reason data structure and report output." },
-        { stageKey: "qa", worker: "QA Agent", goal: "Validate that the new report does not duplicate existing handoffs." },
-        { stageKey: "cs", worker: "CS Agent", goal: "Feed the improvement result back into customer-success follow-up." },
+        { id: "task_design", stageKey: "design", worker: "Design Agent", goal: "Define the operator review flow for repeated handoff reasons." },
+        { id: "task_code", stageKey: "code", worker: "Code Agent", goal: "Prepare the reusable handoff reason data structure and report output." },
+        { id: "task_qa", stageKey: "qa", worker: "QA Agent", goal: "Validate that the new report does not duplicate existing handoffs." },
+        { id: "task_cs", stageKey: "cs", worker: "CS Agent", goal: "Feed the improvement result back into customer-success follow-up." },
       ],
       deliverables: [
-        { type: "web_app", ownerVisibleResult: "A reusable handoff-reason improvement workflow." },
+        { id: "deliverable_workflow", type: "web_app", producerWorkPackageId: "task_code", ownerVisibleResult: "A reusable handoff-reason improvement workflow." },
       ],
     }, prompt, contextMemory);
     const deterministic = verifyMissionPlan(missionPlan, contextMemory, data);
@@ -39346,6 +46168,7 @@ if (require.main === module) {
         console.log(`billing customer email reconciliation: ${repairedBillingEmails} repaired`);
       }
       startWatchScheduler();
+      startDurableExecutionDispatcher();
       await new Promise((resolve, reject) => {
         server.once("error", reject);
         server.listen(PORT, HOST, () => {
@@ -39354,9 +46177,9 @@ if (require.main === module) {
           resolve();
         });
       });
-      if (startupData && workflowPostgresMirror.enabled) {
+      if (startupData) {
         setImmediate(() => {
-          resumeRecoverableWorkflowExecutions(startupData)
+          resumeRecoverableWorkflowExecutions(startupData, { background: true })
             .then((recovery) => {
               if (recovery.resumed.length || recovery.failed.length) {
                 console.log(`workflow recovery: ${recovery.resumed.length} resumed, ${recovery.failed.length} failed`);
@@ -39369,6 +46192,7 @@ if (require.main === module) {
     startMainServer().catch(async (error) => {
       console.error("lamboo startup failed", error);
       stopWatchScheduler();
+      stopDurableExecutionDispatcher();
       await stopWorkflowRuntimeHeartbeat({ draining: false }).catch(() => {});
       await closeWorkflowWorkspaceEventBridge().catch(() => {});
       await workflowWorkspaceOutboxDispatcher.close({ timeoutMs: 2000 }).catch(() => {});
@@ -39384,6 +46208,7 @@ if (require.main === module) {
       forceExit.unref?.();
       try {
         stopWatchScheduler();
+        stopDurableExecutionDispatcher();
         closeOrganizationEventStreams();
         closeCustomerServiceSockets();
         await stopWorkflowRuntimeHeartbeat({ draining: true });
@@ -39463,8 +46288,46 @@ module.exports = {
   buildWebResearchRequirement,
   selectWebResearchAdapter,
   buildSkillProductionReadinessReport,
+  buildWorkspaceProductionOperationsState,
+  reconcileProviderOperation,
+  buildIndustryProductionLoopMissionPlan,
+  evaluateIndustryProductionLoop,
   buildSkillCapabilitiesForModel,
   buildSkillCapabilitiesForClient,
+  buildMarketplacePluginCatalogForClient,
+  buildPluginPackageRegistry,
+  buildWorkspacePluginInstallations,
+  buildEffectiveCapabilityRegistry,
+  buildPluginRuntimeLayers,
+  buildPluginOrchestrationState,
+  activePluginEntitlement,
+  verifiedPluginPaymentEvidence,
+  activatePluginEntitlementFromPaidOrder,
+  installMarketplacePluginForWorkspace,
+  currentPluginTenantContext,
+  pluginRegistryStateForClient,
+  registerPluginPublisherForWorkspace,
+  submitPluginPackageForWorkspace,
+  reviewPluginSubmissionForWorkspace,
+  publishPluginSubmissionForWorkspace,
+  installPublishedPluginForWorkspace,
+  planPublishedPluginUpdateForWorkspace,
+  activatePublishedPluginUpdateForWorkspace,
+  rollbackPublishedPluginForWorkspace,
+  effectiveWorkspacePluginPolicy,
+  updateWorkspacePluginPolicy,
+  registerInstalledPluginMcpServers,
+  executeRegisteredPluginMcpTool,
+  createIntegrationConnectionSession,
+  integrationOAuthProvider,
+  completeIntegrationOAuthCallback,
+  selectIntegrationConnectionResources,
+  verifyIntegrationConnectionSession,
+  resolveEffectiveCapabilities,
+  resolveMissionPlanCapabilities,
+  resolveMissionPluginCapabilities,
+  prepareMissionPluginCapabilities,
+  resumeMissionsWaitingForPlugin,
   testSkillCapability,
   executeSkillCapability,
   buildRemotionEntrySource,
@@ -39473,6 +46336,7 @@ module.exports = {
   updateSkillIntegrationConfig,
   skillIdsFromMissionPlan,
   missionPlanExecutionBlocker,
+  missionPlanNeedsInternalRepair,
   missionPlanHasRecurringContract,
   missionPlanIssueChineseMessage,
   missionPlanBlockedOwnerReply,
@@ -39483,6 +46347,11 @@ module.exports = {
   planCeoMission,
   executeCeoCommand,
   executePlannedCeoCommand,
+  missionPlanHasExecutableWork,
+  bindPlannedCommandToOwnerInputContext,
+  bindPlannedCommandToConversation,
+  persistBlockedMissionPlan,
+  extractOwnerClarificationItems,
   explicitRequestedOutputLimit,
   applyMissionFollowUp,
   createMissionFromPlannedCommand,
@@ -39503,6 +46372,8 @@ module.exports = {
   dispatchMissionWorkPackagesToAgentTeams,
   executeAgentTeamsMissionSkill,
   executeMissionWorkPackages,
+  enqueueBackgroundMissionExecution,
+  persistBackgroundMissionSnapshot,
   handleAgentTeamsMcpRequest,
   listAgentTeamsMissionSkills,
   resolveWorkPackageExecutionEngine,
@@ -39554,5 +46425,7 @@ module.exports = {
   buildWorkerModelPayload,
   resolveMissionOutputDir,
   collectMissionAcceptanceEvidence,
+  buildMissionTrustAssessment,
+  materializeMissionDeliverableManifest,
   normalizePlaywrightSteps,
 };

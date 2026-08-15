@@ -41,7 +41,7 @@
   "riskLevel": "local_artifact_write",
   "requiresConfig": false,
   "builtIn": true,
-  "runtime": { "permissions": ["filesystem_write", "customer_record_write"], "dependencies": ["governed_business_action", "local-pdf-runtime"] },
+  "runtime": { "permissions": ["mission_artifact_write", "customer_record_write"], "dependencies": ["governed_business_action", "local-pdf-runtime"] },
   "invocation": { "when": "A governed case has an action record and needs owner-visible files plus reusable organizational memory." },
   "failureHandling": { "onMissingActionEvidence": "blocked: CASE_DELIVERY_INPUT_REQUIRED", "onFileCollision": "Preserve accepted files and rerun only the same owning work package." },
   "safetyBoundary": "Does not send the reply or perform financial actions; it packages exact state and explicitly labels unexecuted actions.",

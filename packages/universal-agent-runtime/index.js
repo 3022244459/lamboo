@@ -1,6 +1,11 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const {
+  createToolInvocationEnvelope,
+  toolEffect,
+} = require("../durable-execution-kernel");
+const { evaluatePermissionRequest } = require("../trust-kernel");
 
 const HIGH_RISK_PERMISSIONS = new Set([
   "account_automation",
@@ -147,6 +152,8 @@ async function executeToolWithPolicy({
   maxAttempts = 2,
   retryPolicy = {},
   mode = "real",
+  receiptStore = null,
+  tenant = {},
 } = {}) {
   if (typeof execute !== "function") throw new TypeError("executeToolWithPolicy requires an execute function.");
   const inputIssues = validateJsonContract(input, descriptor.inputSchema || {});
@@ -156,12 +163,35 @@ async function executeToolWithPolicy({
     action: input.action || "execute",
     payload: input.payload ?? input,
   }));
+  const envelope = createToolInvocationEnvelope({
+    descriptor,
+    input,
+    idempotencyKey,
+    timeoutMs,
+    tenant,
+  });
+  const effect = toolEffect(descriptor, input);
+  const sideEffecting = effect !== "read";
+  const providerIdempotencyGuaranteed = descriptor.idempotent === true || input.idempotent === true;
+  const requestedMaxAttempts = Math.max(1, Math.min(4, Number(maxAttempts || 2)));
+  const effectiveMaxAttempts = sideEffecting && !providerIdempotencyGuaranteed ? 1 : requestedMaxAttempts;
   const contract = {
+    protocol: envelope.protocol,
+    invocationId: envelope.invocationId,
+    missionId: envelope.missionId,
+    executionId: envelope.executionId,
+    workPackageId: envelope.workPackageId,
+    tenant: envelope.tenant,
     toolId: descriptor.id || descriptor.skillId || descriptor.name || "tool",
+    family: envelope.family,
+    action: envelope.action,
+    effect,
     mode,
     idempotencyKey,
     timeoutMs: Math.max(100, Number(timeoutMs || 60000)),
-    maxAttempts: Math.max(1, Math.min(4, Number(maxAttempts || 2))),
+    maxAttempts: effectiveMaxAttempts,
+    requestedMaxAttempts,
+    providerIdempotencyGuaranteed,
     permissions: normalizePermissions(descriptor),
     inputSchemaValidated: inputIssues.length === 0,
     outputSchemaValidated: false,
@@ -180,12 +210,42 @@ async function executeToolWithPolicy({
   if (inputIssues.length) {
     return { status: "blocked", code: "TOOL_INPUT_CONTRACT_INVALID", contract, issues: inputIssues, attempts: [] };
   }
-  if (invocationNeedsApproval(descriptor, input) && approval.status !== "approved" && input.approved !== true) {
+  const permissionDecision = evaluatePermissionRequest({
+    permissions: contract.permissions,
+    riskLevel: descriptor.riskLevel,
+    requiresApproval: descriptor.requiresExecutionApproval === true || input.requiresApproval === true,
+    approval: input.approved === true ? { ...approval, status: "approved" } : approval,
+    approvalMode: accessPolicy.approvalMode || accessPolicy.approval_mode || "request",
+    policy: {
+      mode: accessPolicy.approvalMode || accessPolicy.approval_mode || "request",
+      deniedPermissions: accessPolicy.deniedPermissions || accessPolicy.denied_permissions || [],
+    },
+    resourceScopes: {
+      paths: input.resourcePaths || input.resource_paths || [],
+      allowedRoots: accessPolicy.allowedRoots || accessPolicy.allowed_roots || [],
+    },
+    pluginAudit: descriptor.securityReview || descriptor.pluginAudit || null,
+  });
+  contract.permissionDecision = permissionDecision;
+  if (permissionDecision.status === "blocked") {
+    return {
+      status: "blocked",
+      code: permissionDecision.code,
+      contract,
+      issues: permissionDecision.issues,
+      attempts: [],
+    };
+  }
+  if (permissionDecision.status === "approval_required") {
     return {
       status: "approval_required",
       code: "TOOL_EXECUTION_APPROVAL_REQUIRED",
       contract,
-      issues: [{ code: "TOOL_EXECUTION_APPROVAL_REQUIRED", permissions: contract.permissions }],
+      issues: [{
+        code: "TOOL_EXECUTION_APPROVAL_REQUIRED",
+        permissions: contract.permissions,
+        riskLevel: permissionDecision.riskLevel,
+      }],
       attempts: [],
     };
   }
@@ -204,6 +264,50 @@ async function executeToolWithPolicy({
       attempts: [],
     };
   }
+  let durableReceipt = null;
+  if (sideEffecting && receiptStore && typeof receiptStore.read === "function") {
+    durableReceipt = receiptStore.read(idempotencyKey);
+    if (durableReceipt?.status === "completed" && durableReceipt.outputSchemaValidated !== false) {
+      return {
+        status: "completed",
+        code: "TOOL_RESULT_REUSED_FROM_DURABLE_RECEIPT",
+        output: durableReceipt.output,
+        reusedReceiptId: durableReceipt.receiptId || "",
+        contract: {
+          ...contract,
+          outputSchemaValidated: true,
+          reused: true,
+          durableReceipt: true,
+          receiptId: durableReceipt.receiptId || "",
+          receiptPath: durableReceipt.receiptPath || "",
+        },
+        attempts: [],
+      };
+    }
+    if (durableReceipt?.status === "completed" && durableReceipt.outputSchemaValidated === false) {
+      return {
+        status: "blocked",
+        code: "TOOL_SIDE_EFFECT_RECEIPT_REQUIRES_REVIEW",
+        contract: { ...contract, receiptId: durableReceipt.receiptId || "", durableReceipt: true },
+        issues: [{ code: "TOOL_SIDE_EFFECT_RECEIPT_REQUIRES_REVIEW", receiptId: durableReceipt.receiptId || "" }],
+        attempts: [],
+      };
+    }
+    if (["pending", "unknown"].includes(durableReceipt?.status)) {
+      return {
+        status: "blocked",
+        code: "TOOL_SIDE_EFFECT_RECONCILIATION_REQUIRED",
+        contract: { ...contract, receiptId: durableReceipt.receiptId || "", durableReceipt: true },
+        issues: [{
+          code: "TOOL_SIDE_EFFECT_RECONCILIATION_REQUIRED",
+          receiptId: durableReceipt.receiptId || "",
+          receiptStatus: durableReceipt.status,
+          remediation: "Check the provider receipt before retrying the external action.",
+        }],
+        attempts: [],
+      };
+    }
+  }
   const attempts = [];
   let lastError = null;
   const baseDelayMs = boundedRetryNumber(retryPolicy.baseDelayMs, 100, 0, 30000);
@@ -214,6 +318,12 @@ async function executeToolWithPolicy({
     ? retryPolicy.sleep
     : (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs));
   contract.retryPolicy = { baseDelayMs, maxDelayMs, jitterRatio, strategy: "exponential_backoff" };
+  if (sideEffecting && receiptStore && typeof receiptStore.begin === "function") {
+    durableReceipt = receiptStore.begin(envelope);
+    contract.receiptId = durableReceipt?.receiptId || "";
+    contract.receiptPath = durableReceipt?.receiptPath || "";
+    contract.durableReceipt = true;
+  }
   for (let attempt = 1; attempt <= contract.maxAttempts; attempt += 1) {
     const startedAt = new Date().toISOString();
     try {
@@ -221,7 +331,21 @@ async function executeToolWithPolicy({
       const outputIssues = validateJsonContract(output, descriptor.outputSchema || {});
       attempts.push({ attempt, status: outputIssues.length ? "invalid_output" : "completed", startedAt, endedAt: new Date().toISOString(), issues: outputIssues });
       if (outputIssues.length) {
+        if (sideEffecting && receiptStore && typeof receiptStore.complete === "function") {
+          durableReceipt = receiptStore.complete(envelope, output, {
+            outputSchemaValidated: false,
+            providerReceiptId: output?.providerReceiptId,
+          });
+        }
         return { status: "blocked", code: "TOOL_OUTPUT_CONTRACT_INVALID", output, contract, issues: outputIssues, attempts };
+      }
+      if (sideEffecting && receiptStore && typeof receiptStore.complete === "function") {
+        durableReceipt = receiptStore.complete(envelope, output, {
+          outputSchemaValidated: true,
+          providerReceiptId: output?.providerReceiptId,
+        });
+        contract.receiptId = durableReceipt?.receiptId || contract.receiptId || "";
+        contract.receiptPath = durableReceipt?.receiptPath || contract.receiptPath || "";
       }
       return { status: "completed", output, contract: { ...contract, outputSchemaValidated: true }, attempts };
     } catch (error) {
@@ -245,6 +369,16 @@ async function executeToolWithPolicy({
       attempts[attempts.length - 1].retryScheduledAt = retryAt;
       if (retryDelayMs > 0) await sleep(retryDelayMs);
     }
+  }
+  if (sideEffecting && receiptStore && typeof receiptStore.fail === "function") {
+    const ambiguous = isTransientToolError(lastError)
+      || String(lastError?.code || "").toUpperCase() === "TOOL_TIMEOUT"
+      || lastError?.sideEffectMayHaveOccurred === true
+      || lastError?.reconciliationRequired === true;
+    durableReceipt = receiptStore.fail(envelope, lastError, { ambiguous });
+    contract.receiptId = durableReceipt?.receiptId || contract.receiptId || "";
+    contract.receiptPath = durableReceipt?.receiptPath || contract.receiptPath || "";
+    contract.reconciliationRequired = durableReceipt?.status === "unknown";
   }
   return {
     status: "blocked",
@@ -368,6 +502,17 @@ const CONCRETE_FILE_FORMAT_ALIASES = new Map([
   ["text/javascript", "js"],
   ["css", "css"],
   ["text/css", "css"],
+  ["py", "py"],
+  ["python", "py"],
+  ["text/x-python", "py"],
+  ["db", "db"],
+  ["sqlite", "db"],
+  ["sqlite3", "db"],
+  ["application/vnd.sqlite3", "db"],
+  ["sql", "sql"],
+  ["application/sql", "sql"],
+  ["toml", "toml"],
+  ["application/toml", "toml"],
   ["svg", "svg"],
   ["image/svg+xml", "svg"],
   ["png", "png"],
@@ -435,6 +580,58 @@ function generatedFileHasValidSignature(file = {}, format = generatedFileFormat(
   if (!content) return false;
   const buffer = Buffer.from(content, String(file.encoding || "").toLowerCase() === "base64" ? "base64" : "utf8");
   return buffer.subarray(0, 5).toString("ascii") === "%PDF-";
+}
+
+function workPackageRequiresRunnableProject(workPackage = {}) {
+  const text = [
+    workPackage.outputContract?.type,
+    workPackage.outputContract?.description,
+    workPackage.goal,
+    workPackage.expectedOutput,
+    ...normalizeList(workPackage.acceptanceContract?.criteria),
+    ...normalizeList(workPackage.acceptanceCriteria),
+  ].filter(Boolean).join(" ").toLowerCase();
+  return /web[_\s-]?app|app[_\s-]?bundle|code[_\s-]?project|runnable[_\s-]?(?:app|application|project)|本地可运行|可运行(?:应用|项目|小程序)|小程序|网站应用/.test(text);
+}
+
+function generatedTextContent(file = {}) {
+  if (typeof file.content === "string" && file.content) return file.content;
+  const filePath = String(file.path || file.filePath || "").trim();
+  if (!filePath || !fs.existsSync(filePath)) return "";
+  try {
+    return fs.readFileSync(filePath, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+function runnableProjectReferenceAudit(files = []) {
+  const paths = new Set(files.map((file) => generatedFilePath(file).replace(/^\/+/, "")).filter(Boolean));
+  const refs = [];
+  for (const file of files) {
+    const sourcePath = generatedFilePath(file).replace(/^\/+/, "");
+    const content = generatedTextContent(file);
+    if (!sourcePath || !content) continue;
+    const candidates = [];
+    if (/\.html?$/i.test(sourcePath)) {
+      for (const match of content.matchAll(/(?:src|href)\s*=\s*["']([^"'#?]+)["']/gi)) candidates.push(match[1]);
+    }
+    if (/\.(?:m?js|cjs|ts|tsx)$/i.test(sourcePath)) {
+      for (const match of content.matchAll(/(?:from\s*|import\s*\(|require\s*\()\s*["'](\.{1,2}\/[^"']+)["']/g)) candidates.push(match[1]);
+    }
+    for (const rawRef of candidates) {
+      if (/^(?:https?:|data:|mailto:|javascript:|#)/i.test(rawRef)) continue;
+      const withoutQuery = rawRef.split(/[?#]/)[0];
+      const rootResolved = withoutQuery.replace(/^\/+/, "");
+      const relativeResolved = path.posix.normalize(path.posix.join(path.posix.dirname(sourcePath), rootResolved));
+      const resolvedCandidates = withoutQuery.startsWith("/")
+        ? [rootResolved, relativeResolved]
+        : [relativeResolved];
+      const resolved = resolvedCandidates.find((candidate) => paths.has(candidate)) || resolvedCandidates[0];
+      refs.push({ sourcePath, reference: rawRef, resolved, exists: resolvedCandidates.some((candidate) => paths.has(candidate)) });
+    }
+  }
+  return { refs, missing: refs.filter((ref) => !ref.exists) };
 }
 
 function buildWorkPackageAcceptanceReport({
@@ -526,6 +723,46 @@ function buildWorkPackageAcceptanceReport({
           remediation: "Render a real PDF whose bytes begin with a valid %PDF- signature; renamed plain text is not a PDF.",
         });
       }
+    }
+    if (workPackageRequiresRunnableProject(workPackage)) {
+      const projectPaths = concreteFiles.map((file) => generatedFilePath(file).replace(/^\/+/, ""));
+      const hasReadme = projectPaths.some((filePath) => /(?:^|\/)readme\.md$/i.test(filePath));
+      const entrypoint = projectPaths.find((filePath) => /(?:^|\/)(?:index\.html|server\.(?:m?js|cjs)|app\.(?:m?js|cjs|py)|main\.(?:m?js|cjs|py))$/i.test(filePath));
+      const backendEntrypoint = entrypoint && /(?:server\.(?:m?js|cjs)|app\.(?:m?js|cjs|py)|main\.(?:m?js|cjs|py))$/i.test(entrypoint);
+      const runtimeDescriptor = projectPaths.find((filePath) => /(?:^|\/)(?:package\.json|requirements\.txt|pyproject\.toml)$/i.test(filePath));
+      const referenceAudit = runnableProjectReferenceAudit(concreteFiles);
+      addCheck({
+        code: "WORK_PACKAGE_RUNNABLE_PROJECT_ENTRYPOINT",
+        target: workPackage.id,
+        passed: Boolean(entrypoint),
+        evidence: entrypoint || "No runnable HTML, Node.js, or Python entrypoint was materialized.",
+        remediation: "Return the real runnable entrypoint, not only UI fragments or an implementation summary.",
+      });
+      addCheck({
+        code: "WORK_PACKAGE_RUNTIME_INSTRUCTIONS_PRESENT",
+        target: workPackage.id,
+        passed: hasReadme,
+        evidence: hasReadme ? projectPaths.find((filePath) => /(?:^|\/)readme\.md$/i.test(filePath)) : "README.md is missing.",
+        remediation: "Include README.md with exact local start, access, test, and administrator-login instructions.",
+      });
+      if (backendEntrypoint) {
+        addCheck({
+          code: "WORK_PACKAGE_RUNTIME_DESCRIPTOR_PRESENT",
+          target: workPackage.id,
+          passed: Boolean(runtimeDescriptor),
+          evidence: runtimeDescriptor || `Backend entrypoint ${entrypoint} has no dependency/runtime descriptor.`,
+          remediation: "Include package.json, requirements.txt, or pyproject.toml matching the backend entrypoint.",
+        });
+      }
+      addCheck({
+        code: "WORK_PACKAGE_LOCAL_REFERENCES_RESOLVE",
+        target: workPackage.id,
+        passed: referenceAudit.missing.length === 0,
+        evidence: referenceAudit.missing.length
+          ? referenceAudit.missing.map((item) => `${item.sourcePath} -> ${item.reference}`).join(", ")
+          : `${referenceAudit.refs.length} local asset/module reference(s) resolve to materialized files.`,
+        remediation: "Generate every local script, stylesheet, image, or imported module referenced by the delivered project files.",
+      });
     }
   }
   if (workPackageIsIndependentReviewer(workPackage)) {

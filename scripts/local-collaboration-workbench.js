@@ -438,14 +438,26 @@ async function retireCompletedMissionTeams() {
   }
   const retired = [];
   for (const teamName of teamNames) {
-    const response = await fetch(
-      `${controllerBaseUrl}/api/v1/teams/${encodeURIComponent(teamName)}`,
-      {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(5000),
-      },
-    );
+    let response;
+    try {
+      response = await fetch(
+        `${controllerBaseUrl}/api/v1/teams/${encodeURIComponent(teamName)}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+    } catch (cause) {
+      throw Object.assign(
+        new Error(`Could not reach the AgentTeams Controller while retiring completed Team ${teamName}: ${cause.message || cause}`),
+        {
+          code: "LOCAL_COLLABORATION_COMPLETED_TEAM_RETIRE_UNREACHABLE",
+          stage: currentStage,
+          cause,
+        },
+      );
+    }
     if (![200, 202, 204, 404].includes(response.status)) {
       throw Object.assign(new Error(`Could not retire completed AgentTeams Team ${teamName}: HTTP ${response.status}`), {
         code: "LOCAL_COLLABORATION_COMPLETED_TEAM_RETIRE_FAILED",
@@ -640,6 +652,17 @@ async function start(options = {}) {
   writeStatus("starting", { statePreparation });
   await ensureDockerReady();
   ensureCoreContainers();
+  const controllerAuthToken = controllerToken();
+  if (!controllerAuthToken) {
+    throw Object.assign(new Error("Controller token is unavailable before local collaboration preflight."), {
+      code: "LOCAL_COLLABORATION_CONTROLLER_TOKEN_UNAVAILABLE",
+    });
+  }
+  await waitForProbe(controllerStatusUrl, {
+    attempts: 120,
+    intervalMs: 1000,
+    headers: { Authorization: `Bearer ${controllerAuthToken}` },
+  });
   const retiredCompletedTeams = await retireCompletedMissionTeams();
   const stoppedCompletedWorkers = stopCompletedMissionWorkers();
   const controllerProcessCleanup = restartControllerIfSchedulersLeaked();

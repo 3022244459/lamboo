@@ -1,9 +1,13 @@
 .env
+.env.server
+.env.development
+.env.test
 .env.production
 .env.local
 .env.*.local
 secrets/
 !.env.example
+!.env.*.example
 
 # macOS / editor state
 .DS_Store
@@ -41,6 +45,7 @@ dist-desktop/
 tmp/
 screenshots/
 outputs/
+/output/
 agent-output/
 deploy-backups/
 artifacts/
@@ -49,6 +54,7 @@ competition/submission/
 /admin-*.png
 /qa-*.png
 /tmp-*.png
+/.codex-plugin-marketplace-*.png
 data/audit-fixtures/
 data/uploads/
 data/published/
@@ -59,5 +65,11 @@ data/runtime/
 data/complaint-closure-regression-output/
 data/local-secret-vault.json
 data/workflow-data*.json
+credentials*.json
+client_secret*.json
+google-credentials*.json
+token*.json
+*.pem
+*.key
 vendor/
 validation/runs/

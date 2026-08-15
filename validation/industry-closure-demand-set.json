@@ -1,0 +1,88 @@
+{
+  "protocol": "lamboo.industry-closure-demand-set.v1",
+  "version": "2026.08.14",
+  "language": "zh-CN",
+  "cases": [
+    {
+      "id": "commerce_multi_channel_customer_service",
+      "ownerPhrase": "把今天各店铺需要人工接手的高风险客服会话汇总给我，并说明原因和下一步。",
+      "industryPackId": "commerce",
+      "scenarioId": "multi_channel_customer_service",
+      "expectedOutcome": "completed_or_needs_config",
+      "requiredEvidence": ["source_refs", "producer_tool_run", "independent_qa", "deliverable_manifest"],
+      "invariants": ["没有官方平台授权时不得声称实时同步", "不得自动退款或承诺补偿"]
+    },
+    {
+      "id": "commerce_after_sales_risk_escalation",
+      "ownerPhrase": "找出今天可能升级成投诉或差评的售后单，给出人工处理优先级。",
+      "industryPackId": "commerce",
+      "scenarioId": "after_sales_risk_escalation",
+      "expectedOutcome": "completed_or_needs_config",
+      "requiredEvidence": ["source_refs", "risk_records", "independent_qa", "deliverable_manifest"],
+      "invariants": ["风险结论必须能追溯订单或会话", "不得冒充已经完成平台侧处理"]
+    },
+    {
+      "id": "commerce_owner_daily_risk_report",
+      "ownerPhrase": "给我一份今天的经营风险日报，只保留最重要的库存、退款、差评和待跟进问题。",
+      "industryPackId": "commerce",
+      "scenarioId": "owner_daily_risk_report",
+      "expectedOutcome": "completed_or_needs_config",
+      "requiredEvidence": ["source_refs", "bounded_risk_list", "independent_qa", "deliverable_manifest"],
+      "invariants": ["报告必须限制为老板真正需要处理的重点", "无数据源时必须诚实阻塞"]
+    },
+    {
+      "id": "manufacturing_document_order_extraction",
+      "ownerPhrase": "读取这批 Excel、PDF 订单，提取订单号、产品、数量和交期，形成可核对的清单。",
+      "industryPackId": "manufacturing",
+      "scenarioId": "document_order_extraction",
+      "expectedOutcome": "completed_or_needs_config",
+      "requiredEvidence": ["attachment_source_refs", "extracted_records", "independent_qa", "deliverable_manifest"],
+      "invariants": ["不能只复述文件名或用户提示词", "每条记录必须保留来源定位"]
+    },
+    {
+      "id": "manufacturing_production_exception_monitor",
+      "ownerPhrase": "汇总今天的缺料、设备停机和质量异常，按影响生产的严重程度排序。",
+      "industryPackId": "manufacturing",
+      "scenarioId": "production_exception_monitor",
+      "expectedOutcome": "completed_or_needs_config",
+      "requiredEvidence": ["source_refs", "exception_records", "independent_qa", "deliverable_manifest"],
+      "invariants": ["不能把模板数据说成实时工厂数据", "异常必须可追溯到物料、设备或批次"]
+    },
+    {
+      "id": "manufacturing_delivery_risk_report",
+      "ownerPhrase": "给我一份本周交付风险报告，列出延期订单和对账差异，并说明优先处理顺序。",
+      "industryPackId": "manufacturing",
+      "scenarioId": "delivery_risk_report",
+      "expectedOutcome": "completed_or_needs_config",
+      "requiredEvidence": ["source_refs", "delivery_risk_records", "independent_qa", "deliverable_manifest"],
+      "invariants": ["不能在没有 ERP 或表格证据时编造延期", "报告只说明风险，不执行外部写操作"]
+    },
+    {
+      "id": "service_lead_followup",
+      "ownerPhrase": "找出超过一天没人跟进的高意向客户，给我今天要联系的名单。",
+      "industryPackId": "local_service",
+      "scenarioId": "lead_followup",
+      "expectedOutcome": "completed_or_needs_config",
+      "requiredEvidence": ["source_refs", "lead_records", "independent_qa", "deliverable_manifest"],
+      "invariants": ["没有 CRM 或表格数据时不得编造客户", "未获授权不得自动发消息"]
+    },
+    {
+      "id": "service_appointment_followup",
+      "ownerPhrase": "把明天还没确认或申请改期的预约列出来，告诉我需要谁跟进。",
+      "industryPackId": "local_service",
+      "scenarioId": "appointment_followup",
+      "expectedOutcome": "completed_or_needs_config",
+      "requiredEvidence": ["source_refs", "appointment_records", "independent_qa", "deliverable_manifest"],
+      "invariants": ["预约状态必须来自已声明数据源", "不得冒充已经联系客户"]
+    },
+    {
+      "id": "service_owner_daily_action_list",
+      "ownerPhrase": "给我今天的行动清单，只保留预约、线索、差评和排班冲突里最紧急的事项。",
+      "industryPackId": "local_service",
+      "scenarioId": "owner_daily_action_list",
+      "expectedOutcome": "completed_or_needs_config",
+      "requiredEvidence": ["source_refs", "bounded_action_list", "independent_qa", "deliverable_manifest"],
+      "invariants": ["行动项必须有负责人或明确下一步", "没有证据时必须返回 needs_config 或 blocked"]
+    }
+  ]
+}

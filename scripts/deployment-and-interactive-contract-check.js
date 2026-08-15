@@ -126,6 +126,17 @@ function runGroupedClarificationCheck() {
   assert("Clarification asks for deadline", /截止时间/.test(intent.ownerReply), intent.ownerReply);
   assert("Clarification asks for exact WeCom group", /具体目标企业微信群/.test(intent.ownerReply), intent.ownerReply);
   assert("Clarification defers hosting to an explicit later choice", /公司服务器、Vercel、Netlify 或 Cloudflare/.test(intent.ownerReply), intent.ownerReply);
+
+  const dinnerPoll = applyFounderIntentRequiredInputContract({
+    outcomeMode: "execute",
+    executionMode: "one_time",
+    userLanguage: "zh-CN",
+    requestedOutcome: "做一个公司晚餐投票",
+    requiresExternalAction: true,
+    confidence: 0.9,
+  }, "做一个晚餐投票程序，想知道公司员工想吃中餐、西餐还是藏餐");
+  assert("Explicit dinner poll starts without needless clarification", dinnerPoll.outcomeMode === "execute", dinnerPoll.ownerReply);
+  assert("Explicit dinner poll stays one-time", dinnerPoll.executionMode === "one_time");
 }
 
 function runDeploymentChoiceCheck() {

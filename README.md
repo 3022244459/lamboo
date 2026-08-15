@@ -163,6 +163,62 @@ lamboo 采用桌面运行时与云控制平面结合的架构：
 | `packages/hybrid-runtime` | 桌面本地运行时与云控制平面协同 |
 | `public/organization-office.js` | AI 原生团队的桌面工作台界面 |
 
+## 可执行 AgentTeams 代码包
+
+仓库本身就是可执行代码包。验收所需的入口、依赖、配置模板、合成样例和脱敏运行
+证据均保存在版本库中，不依赖提交者本机的 Google 账号或私有配置。
+
+### 运行入口
+
+| 场景 | 命令 | 说明 |
+| --- | --- | --- |
+| Web 产品入口 | `npm run dev` | 启动 `server.js`，访问 `http://127.0.0.1:4179` |
+| 桌面开发入口 | `npm run desktop:dev` | 启动 Electron 桌面工作台 |
+| AgentTeams 离线验收 | `npm run check:agentteams-adapter` | 不需要真实账号，验证 Mission、动态组队、MCP、证据与返工协议 |
+| 本地完整协作 | `npm run local:collaboration:start` | 启动 lamboo、AgentTeams/HiClaw 与 Element，要求 Docker Desktop |
+| 完整协作健康检查 | `npm run local:collaboration:check` | 检查工作台、Controller、Matrix、MCP、存储与观察器 |
+
+核心适配入口是 [`packages/agentteams-adapter/index.js`](packages/agentteams-adapter/index.js)，
+Skill MCP 桥接入口是
+[`packages/agentteams-adapter/mcp-bridge.js`](packages/agentteams-adapter/mcp-bridge.js)。完整运行
+契约见 [`docs/agentteams-adapter.md`](docs/agentteams-adapter.md)，Mac 本地协作流程见
+[`docs/local-collaboration-workbench.md`](docs/local-collaboration-workbench.md)。
+
+### 依赖与配置
+
+- Node.js 20+ 与 npm；
+- 仅启动 Web 产品时不要求 Docker；
+- 运行完整 AgentTeams/HiClaw 协作时要求 Docker Desktop；
+- 可选的真实模型、邮件、Google Workspace、云服务和企业连接器使用各自账号授权；
+- 配置从 [`.env.example`](.env.example) 或 [`.env.server.example`](.env.server.example)
+  复制到本地 `.env` / `.env.server`，示例文件只保留空值或占位值。
+
+本地 `.env*`、`data/runtime/`、OAuth Token、Google Client Secret、账号邮箱、客户上传、
+运行缓存及原始 Provider 响应均由 `.gitignore` 排除。仓库不会内置任何人的 Google
+授权；使用者需要在自己的环境中完成授权，凭证只进入本地 Secret Store。
+
+### 样例输入、输出与运行证据
+
+| 内容 | 路径 |
+| --- | --- |
+| 合成 MissionPlan 输入 | [`examples/agentteams/sample-input.json`](examples/agentteams/sample-input.json) |
+| 脱敏 AgentTeams 投影输出 | [`examples/agentteams/sample-output.json`](examples/agentteams/sample-output.json) |
+| 样例执行入口 | [`examples/agentteams/run-sample.js`](examples/agentteams/run-sample.js) |
+| AgentTeams 脱敏运行证据 | [`validation/evidence/agentteams-live.json`](validation/evidence/agentteams-live.json) |
+| QA、返工、审批回放说明 | [`validation/README.md`](validation/README.md) |
+| 发布验证说明 | [`docs/product-validation-and-release.md`](docs/product-validation-and-release.md) |
+
+复现样例和安全扫描：
+
+```bash
+npm run example:agentteams
+npm run check:agentteams-adapter
+npm run validation:secret-scan
+```
+
+样例与回归数据均为合成数据。真实外部服务未配置时必须返回 `needs_config` 或
+`blocked`；任何 `completed` 都必须由 ToolRun、交付物和 QA 证据共同证明。
+
 ## 快速启动
 
 环境要求：
@@ -175,7 +231,7 @@ lamboo 采用桌面运行时与云控制平面结合的架构：
 ```bash
 git clone https://github.com/3022244459/lamboo.git
 cd lamboo
-npm install
+npm ci
 cp .env.example .env
 npm run dev
 ```

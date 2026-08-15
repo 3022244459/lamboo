@@ -31,7 +31,7 @@
       "blocking": true,
       "details": {
         "passed": true,
-        "command": "/Users/danzengluobu/projects/职业规划/ai-service-workflow-starter/.venv/bin/python",
+        "command": ".venv/bin/python",
         "pillow": true
       }
     },

@@ -1,0 +1,78 @@
+{
+  "id": "industry_scenario_delivery",
+  "version": "1.0.0",
+  "name": "Industry Scenario Delivery",
+  "provider": "lamboo/industry-closure-runtime",
+  "category": "industry_operations",
+  "owner": "CEO Brain",
+  "ownedBy": ["Code Agent", "QA Agent", "CS Agent"],
+  "capabilities": [
+    "industry operations",
+    "commerce operations",
+    "manufacturing operations",
+    "local service operations",
+    "evidence-based business analysis",
+    "owner action report"
+  ],
+  "configSchema": [
+    "Bound Industry Pack",
+    "Registered sellable scenario",
+    "Authorized connector records or owner-provided file/table",
+    "Traceable source references"
+  ],
+  "actions": {
+    "execute": "Execute one registered Industry Pack scenario contract against real, traceable input records and materialize the owner-visible work product.",
+    "validate": "Require an exact pack/scenario binding, real source records, source references, bounded output, QA checks, and no unapproved external writes."
+  },
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "missionId": { "type": "string" },
+      "workPackageId": { "type": "string" },
+      "industryPackId": { "type": "string", "enum": ["commerce", "manufacturing", "local_service"] },
+      "scenarioId": { "type": "string" },
+      "scenarioInput": { "type": "object" },
+      "sourceRefs": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["missionId", "workPackageId", "industryPackId", "scenarioId", "scenarioInput"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "result": { "type": "string", "enum": ["industry_scenario_delivered"] },
+      "packId": { "type": "string" },
+      "scenarioId": { "type": "string" },
+      "manifestPath": { "type": "string" },
+      "files": { "type": "array", "items": { "type": "object" } },
+      "sourceRefs": { "type": "array", "items": { "type": "string" } },
+      "qa": { "type": "object" },
+      "status": { "type": "string", "enum": ["completed"] }
+    },
+    "required": ["result", "packId", "scenarioId", "manifestPath", "files", "sourceRefs", "qa", "status"]
+  },
+  "deliverableTypes": ["markdown_report", "industry_report", "owner_action_list", "risk_report", "structured_records"],
+  "adapterModes": ["mock", "real"],
+  "riskLevel": "mission_scoped_artifact_write",
+  "requiresConfig": false,
+  "builtIn": true,
+  "runtime": {
+    "permissions": ["mission_artifact_write"],
+    "dependencies": ["lamboo-industry-packs", "lamboo-mission-kernel", "lamboo-deliverable-manifest"]
+  },
+  "invocation": {
+    "when": "A MissionPlan explicitly binds the current customer Industry Pack and one registered sellable scenario."
+  },
+  "failureHandling": {
+    "onMissingInput": "needs_config: INDUSTRY_SCENARIO_INPUT_REQUIRED",
+    "onMissingEvidence": "blocked: INDUSTRY_SCENARIO_EVIDENCE_REQUIRED",
+    "onUnknownScenario": "blocked: INDUSTRY_SCENARIO_NOT_REGISTERED"
+  },
+  "safetyBoundary": "Reads only the exact provided/authorized records and writes only inside the bound Mission artifact directory. It never sends messages, modifies ERP/CRM/store data, refunds, compensates, or claims a connector is live.",
+  "smokeTest": {
+    "mode": "mock",
+    "industryPackId": "commerce",
+    "scenarioId": "owner_daily_risk_report",
+    "scenarioInput": { "inventoryRows": [{ "sku": "SMOKE", "available": 0, "reserved": 1 }] },
+    "sourceRefs": ["fixture://industry-scenario-smoke"]
+  }
+}

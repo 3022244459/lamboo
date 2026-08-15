@@ -1,0 +1,30 @@
+{
+  "protocolVersion": "lamboo.plugin.v1",
+  "id": "google_drive",
+  "name": "Google Drive",
+  "version": "1.0.0",
+  "description": "Read and organize authorized Google Drive files without claiming access before OAuth verification.",
+  "category": "productivity",
+  "publisher": { "name": "lamboo", "url": "https://developers.google.com/drive" },
+  "capabilities": ["drive_files", "drive_metadata"],
+  "components": {
+    "skills": ["google_drive_file_operations"],
+    "tools": ["google_drive.list_files", "google_drive.get_file"]
+  },
+  "runtime": { "type": "oauth_api", "entry": "server://provider-adapters/google_drive" },
+  "auth": {
+    "type": "oauth2",
+    "required": true,
+    "scopes": ["openid", "email", "profile", "https://www.googleapis.com/auth/drive.readonly"],
+    "configSchema": { "type": "object", "required": ["accessToken"] }
+  },
+  "permissions": [
+    { "id": "network_read", "actions": ["list_files", "get_file"], "scopes": ["drive.readonly"], "risk": "low" },
+    { "id": "secret_read", "actions": ["oauth_token"], "scopes": ["workspace_vault"], "risk": "approval_required" }
+  ],
+  "source": { "type": "first_party" },
+  "smokeTest": { "mode": "real_preflight", "action": "get_about", "expectedStatus": 200 },
+  "healthCheck": { "action": "get_about" },
+  "deliverableTypes": ["provider_result", "file_record"],
+  "docsUrl": "https://developers.google.com/identity/protocols/oauth2/web-server"
+}

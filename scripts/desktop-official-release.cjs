@@ -31,10 +31,21 @@ function main() {
     LAMBOO_RELEASE_COMMIT: sourceCommit,
   };
   const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
+  const targetArgs = process.platform === "darwin"
+    ? ["scripts/desktop-builder.cjs", "--mac", "dmg", process.arch === "arm64" ? "--arm64" : "--x64"]
+    : process.platform === "win32"
+      ? ["scripts/desktop-builder.cjs", "--win", "nsis", "--x64"]
+      : null;
+  if (!targetArgs) throw new Error(`Official desktop release is not configured for ${process.platform}.`);
   run(npmCommand, ["run", "build"], releaseEnv);
-  run(process.execPath, ["scripts/desktop-builder.cjs", "--win", "nsis", "--x64"], releaseEnv);
+  run(process.execPath, targetArgs, releaseEnv);
   run(process.execPath, ["scripts/desktop-pack-smoke-check.js"], releaseEnv);
-  run(process.execPath, ["scripts/desktop-release-gate.cjs", `--expected-commit=${sourceCommit}`], releaseEnv);
+  run(process.execPath, [
+    "scripts/desktop-release-gate.cjs",
+    `--expected-commit=${sourceCommit}`,
+    `--platform=${process.platform}`,
+    `--arch=${process.platform === "win32" ? "x64" : process.arch}`,
+  ], releaseEnv);
 }
 
 try {

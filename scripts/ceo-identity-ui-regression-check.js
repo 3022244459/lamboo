@@ -179,6 +179,36 @@ function assertBlockedPlanMessagesStayLocalized() {
   );
 }
 
+function assertNewConversationAndAttachmentComposerIsolation() {
+  const app = read("public/app.js");
+  const styles = read("public/styles.css");
+  assert.match(
+    app,
+    /function syncCeoAssistantFromMission\(mission = null\) \{[\s\S]*if \(ceoDraftIsNew && !mission\) return false;/,
+    "live-state polling must not restore an old Mission message into a new CEO conversation",
+  );
+  assert.match(
+    app,
+    /function resetCeoConversationUi[\s\S]*pendingAttachments = \[\];[\s\S]*uploadingAttachments = \[\];[\s\S]*pendingCeoCommand = null;/,
+    "new CEO conversations must clear attachment and pending-command state",
+  );
+  const composer = app.slice(app.indexOf("function renderPixelCeoCommandPanel("), app.indexOf("function renderCeoAttachmentCard("));
+  assert(
+    composer.indexOf("${attachmentList}") < composer.indexOf('<div class="pixel-command-actions">'),
+    "uploaded attachments must render before the composer action row",
+  );
+  assert.match(
+    styles,
+    /pixel-ceo-form\.has-attachments \.attachment-preview-list \{[\s\S]*position: static !important;/,
+    "uploaded attachment cards must occupy a normal layout row",
+  );
+  assert.match(
+    styles,
+    /pixel-ceo-form\.has-attachments \.pixel-command-actions \{[\s\S]*position: static !important;/,
+    "composer actions must sit below uploaded files instead of overlapping them",
+  );
+}
+
 function main() {
   assertCeoIdentityReply();
   assertCeoCurrentDateReplyUsesAuthoritativeClock();
@@ -187,6 +217,7 @@ function main() {
   assertDrawerOpenUsesSingleFlipMotion();
   assertExecutionFeedbackFlow();
   assertBlockedPlanMessagesStayLocalized();
+  assertNewConversationAndAttachmentComposerIsolation();
   console.log("CEO identity and UI regression check passed.");
 }
 

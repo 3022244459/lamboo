@@ -122,7 +122,7 @@ function buildComplaintClosureSampleWorkspace(options = {}) {
   const orderNo = String(options.orderNo || "SO-20260721-018");
   const includeOrder = options.includeOrder !== false;
   return {
-    profile: { integrations: {}, approvalPolicy: { skillRuntimeApprovalMode: "request" } },
+    profile: { integrations: {}, approvalPolicy: { skillRuntimeApprovalMode: "delegate" } },
     accountControl: { subscription: { plan: "pro" } },
     missions: [],
     toolRuns: [],

@@ -182,6 +182,17 @@ function modelGatewayEnforcement() {
   return process.env.MODEL_GATEWAY_ENFORCEMENT || loaded.config.modelGatewayEnforcement || "strict";
 }
 
+function desktopRuntimePaths() {
+  const userDataDir = app.getPath("userData");
+  return {
+    cwd: app.isPackaged ? userDataDir : PROJECT_ROOT,
+    dataDir: path.join(userDataDir, "runtime-data"),
+    runtimeStateDir: path.join(userDataDir, "runtime-state"),
+    outputRoot: path.join(userDataDir, "agent-output"),
+    tmpDir: path.join(userDataDir, "tmp"),
+  };
+}
+
 function shouldStartLocalCloudStack() {
   if (process.env.LAMBOO_DESKTOP_LOCAL_CLOUD === "0") return false;
   if (app.isPackaged) return false;
@@ -201,8 +212,12 @@ function spawnManagedRuntime(label, entry, extraEnv = {}) {
   if (serverProcess) return;
   const desktopDeviceId = process.env.APP_DEVICE_ID || ensureDesktopDeviceId();
   const cloudUrl = assertDesktopControlPlaneConfig();
+  const runtimePaths = desktopRuntimePaths();
+  for (const directory of [runtimePaths.cwd, runtimePaths.dataDir, runtimePaths.runtimeStateDir, runtimePaths.outputRoot, runtimePaths.tmpDir]) {
+    fs.mkdirSync(directory, { recursive: true });
+  }
   serverProcess = spawn(process.execPath, [entry], {
-    cwd: PROJECT_ROOT,
+    cwd: runtimePaths.cwd,
     env: {
       ...process.env,
       ELECTRON_RUN_AS_NODE: "1",
@@ -210,6 +225,10 @@ function spawnManagedRuntime(label, entry, extraEnv = {}) {
       APP_DEVICE_ID: desktopDeviceId,
       APP_DEVICE_NAME: process.env.APP_DEVICE_NAME || "lamboo Desktop",
       LAMBOO_DESKTOP_USER_DATA: app.getPath("userData"),
+      LAMBOO_DATA_DIR: process.env.LAMBOO_DATA_DIR || runtimePaths.dataDir,
+      LAMBOO_RUNTIME_STATE_DIR: process.env.LAMBOO_RUNTIME_STATE_DIR || runtimePaths.runtimeStateDir,
+      CODEX_OUTPUT_ROOT: process.env.CODEX_OUTPUT_ROOT || runtimePaths.outputRoot,
+      LAMBOO_TMP_DIR: process.env.LAMBOO_TMP_DIR || runtimePaths.tmpDir,
       PORT: String(runtimePort),
       CLOUD_CONTROL_PLANE_PORT: String(DEFAULT_CONTROL_PLANE_PORT),
       CLOUD_CONTROL_PLANE_URL: cloudUrl,

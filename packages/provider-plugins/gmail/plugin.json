@@ -1,0 +1,31 @@
+{
+  "protocolVersion": "lamboo.plugin.v1",
+  "id": "gmail",
+  "name": "Gmail",
+  "version": "1.0.0",
+  "description": "Read Gmail messages and send mail only when an approved task explicitly requests it.",
+  "category": "productivity",
+  "publisher": { "name": "lamboo", "url": "https://developers.google.com/workspace/gmail" },
+  "capabilities": ["gmail_read", "gmail_send"],
+  "components": {
+    "skills": ["gmail_message_operations"],
+    "tools": ["gmail.list_messages", "gmail.send_message"]
+  },
+  "runtime": { "type": "oauth_api", "entry": "server://provider-adapters/gmail" },
+  "auth": {
+    "type": "oauth2",
+    "required": true,
+    "scopes": ["openid", "email", "profile", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.send"],
+    "configSchema": { "type": "object", "required": ["accessToken"] }
+  },
+  "permissions": [
+    { "id": "network_read", "actions": ["list_messages"], "scopes": ["gmail.readonly"], "risk": "low" },
+    { "id": "network_write", "actions": ["send_message"], "scopes": ["gmail.send"], "risk": "approval_required" },
+    { "id": "secret_read", "actions": ["oauth_token"], "scopes": ["workspace_vault"], "risk": "approval_required" }
+  ],
+  "source": { "type": "first_party" },
+  "smokeTest": { "mode": "real_preflight", "action": "get_profile", "expectedStatus": 200 },
+  "healthCheck": { "action": "get_profile" },
+  "deliverableTypes": ["provider_result", "email_record"],
+  "docsUrl": "https://developers.google.com/workspace/gmail/api/auth/web-server"
+}

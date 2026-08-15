@@ -6,7 +6,7 @@ directories:
   output: dist-desktop
   buildResources: public/assets/brand
 
-asar: false
+asar: true
 
 files:
   - server.js
@@ -15,6 +15,7 @@ files:
   - public/**
   - packages/**
   - cloud-control-plane/**
+  - skills/**
   - "!data/**"
   - "!uploads/**"
   - "!outputs/**"
@@ -22,6 +23,7 @@ files:
   - "!.cache/**"
   - "!agent-output/**"
   - "!scripts/**"
+  - scripts/render-pdf.js
   - "!**/*.log"
   - "!**/.env"
   - "!**/.env.*"
@@ -36,6 +38,15 @@ extraResources:
 
 extraMetadata:
   main: desktop/electron/main.cjs
+
+mac:
+  target:
+    - target: dmg
+  category: public.app-category.business
+  icon: public/assets/brand/lamboo-app-icon-1024.png
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  artifactName: lamboo-${version}-${arch}.${ext}
 
 win:
   target:

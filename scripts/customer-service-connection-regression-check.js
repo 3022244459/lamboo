@@ -205,6 +205,7 @@ async function main() {
     LAMBOO_DATA_DIR: tempRoot,
     LAMBOO_RUNTIME_STATE_DIR: tempRoot,
     LAMBOO_RUNTIME_DATA_FILE: path.join(tempRoot, "workflow-data.json"),
+    LAMBOO_PUBLIC_APP_URL: "https://app.lamboo.work",
     WORKFLOW_POSTGRES_URL: "",
     CLOUD_CONTROL_PLANE_URL: "",
     LAMBOO_CS_TAOBAO_OAUTH_CLIENT_ID: "taobao-regression-client",

@@ -198,6 +198,8 @@ function buildAgentTeamsExecutionBundle(missionPlan = {}, options = {}) {
       acceptanceContract: clone(workPackage.acceptanceContract),
       accessPolicy: clone(workPackage.accessPolicy),
       budget: clone(workPackage.budget),
+      modelRequirements: clone(workPackage.modelRequirements),
+      executionProfile: clone(sourceTask.executionProfile || null),
       approval,
       reworkPolicy: {
         onAcceptanceFailure: "return_to_assigned_agent",

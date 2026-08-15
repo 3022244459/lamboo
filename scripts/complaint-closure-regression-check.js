@@ -102,7 +102,7 @@ async function runCompleteScenario(scenario, { approve = false, financialAuthori
     externalMessageId: `${scenario.mission.id}:complaint`,
     customer: { name: "华东重点客户", tier: "A", complaintCountLast12Months: 0 },
   });
-  assert.equal(intake.status, "completed");
+  assert.equal(intake.status, "completed", JSON.stringify(intake, null, 2));
   assertConcreteEvidence(scenario, "complaint_intake", intake.toolRunId);
 
   const context = await runSkill(scenario, "enterprise_context", "enterprise_context_retrieval");
@@ -199,7 +199,7 @@ async function checkResolvedInputReferenceHydration() {
     complaintText: "request://customer-complaint",
     inputRefs: ["request://customer-complaint"],
   });
-  assert.equal(intake.status, "completed");
+  assert.equal(intake.status, "completed", JSON.stringify(intake, null, 2));
   assert.equal(intake.output.orderNo, "SO-20260721-018");
   assert.equal(intake.output.risk.level, "high");
   assert.equal(intake.output.risk.refundRequested, true);

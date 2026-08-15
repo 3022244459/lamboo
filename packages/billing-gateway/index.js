@@ -280,6 +280,9 @@ function publicOrder(order = {}) {
     amount: order.amount,
     currency: order.currency,
     interval: order.interval,
+    productType: order.productType || "subscription",
+    pluginId: order.pluginId || "",
+    pluginQuoteId: order.pluginQuoteId || "",
     checkoutMode: order.checkoutMode,
     checkoutUrl: order.checkoutUrl ? "<created>" : "",
     qrCode: order.qrCode ? "<created>" : "",
@@ -335,6 +338,31 @@ function createBaseOrder(data, payload, provider, plan, price) {
     checkoutMode: provider.provider === "wechat_pay" ? "native_qr" : "qr_code",
     createdAt: timestamp,
     updatedAt: timestamp,
+  };
+}
+
+function pluginQuoteCheckoutSpec(payload = {}) {
+  const quote = payload.pluginQuote;
+  if (!quote || typeof quote !== "object") return null;
+  const pluginId = safeString(quote.pluginId, "");
+  const quoteId = safeString(quote.id, "");
+  const workspaceId = safeString(quote.workspaceId, "");
+  const currency = safeString(quote.currency, "CNY").toUpperCase();
+  const amount = Math.max(0, Math.round(Number(quote.subtotalMinor || 0)));
+  if (!pluginId || !quoteId || !workspaceId || quote.status !== "approval_required" || !/^[A-Z]{3}$/.test(currency) || amount <= 0) {
+    blockedOrder("Plugin quote is incomplete or cannot be checked out.", {
+      code: "PLUGIN_QUOTE_CHECKOUT_INVALID",
+      statusCode: 409,
+    });
+  }
+  return {
+    quote,
+    pluginId,
+    quoteId,
+    workspaceId,
+    amount,
+    currency,
+    pluginName: safeString(quote.pluginName, pluginId),
   };
 }
 
@@ -464,7 +492,7 @@ async function createAlipayCheckoutOrder({ order, plan, env, fetchImpl }) {
     bizContent: {
       out_trade_no: order.id,
       total_amount: formatYuan(order.amount),
-      subject: `lamboo ${plan.label} 月度套餐升级`,
+      subject: order.description || `lamboo ${plan.label} 月度套餐升级`,
       timeout_express: config.timeoutExpress,
     },
     config,
@@ -614,7 +642,7 @@ async function createWechatNativeCheckoutOrder({ order, plan, env, fetchImpl = f
   const body = JSON.stringify({
     mchid: env.WECHAT_PAY_MCH_ID,
     appid: env.WECHAT_PAY_APP_ID,
-    description: `lamboo ${plan.label} 月度套餐升级`,
+    description: order.description || `lamboo ${plan.label} 月度套餐升级`,
     out_trade_no: order.id,
     notify_url: env.WECHAT_PAY_NOTIFY_URL,
     amount: {
@@ -648,16 +676,17 @@ async function createWechatNativeCheckoutOrder({ order, plan, env, fetchImpl = f
   };
 }
 
-async function createStripeCheckoutSession({ plan, price, customerEmail, successUrl, cancelUrl, env, fetchImpl = fetch }) {
+async function createStripeCheckoutSession({ order, plan, price, customerEmail, successUrl, cancelUrl, env, fetchImpl = fetch }) {
   const form = new URLSearchParams();
-  form.set("mode", "subscription");
+  const recurring = price.interval !== "one_time";
+  form.set("mode", recurring ? "subscription" : "payment");
   form.set("success_url", successUrl);
   form.set("cancel_url", cancelUrl);
   if (customerEmail) form.set("customer_email", customerEmail);
   form.set("line_items[0][quantity]", "1");
   form.set("line_items[0][price_data][currency]", price.currency);
-  form.set("line_items[0][price_data][recurring][interval]", price.interval);
-  form.set("line_items[0][price_data][product_data][name]", `lamboo ${plan.label}`);
+  if (recurring) form.set("line_items[0][price_data][recurring][interval]", price.interval);
+  form.set("line_items[0][price_data][product_data][name]", order?.description || `lamboo ${plan.label}`);
   form.set("line_items[0][price_data][unit_amount]", String(price.amount));
   form.set("metadata[plan]", plan.id);
   form.set("metadata[product]", "lamboo");
@@ -687,8 +716,18 @@ async function createStripeCheckoutSession({ plan, price, customerEmail, success
 
 async function createCheckoutOrder(data = {}, payload = {}, options = {}) {
   const env = options.env || process.env;
-  const plan = configuredPlanFor(data, payload.plan || payload.planId);
-  const price = priceForData(data, plan.id);
+  const pluginCheckout = pluginQuoteCheckoutSpec(payload);
+  const pluginQuote = pluginCheckout?.quote || null;
+  const plan = pluginCheckout
+    ? { id: `plugin_${pluginCheckout.pluginId}`, label: pluginCheckout.pluginName }
+    : configuredPlanFor(data, payload.plan || payload.planId);
+  const price = pluginCheckout
+    ? {
+        amount: pluginCheckout.amount,
+        currency: pluginCheckout.currency.toLowerCase(),
+        interval: "one_time",
+      }
+    : priceForData(data, plan.id);
   if (!price || price.amount <= 0) {
     blockedOrder("This plan does not require checkout", {
       code: "CHECKOUT_NOT_REQUIRED",
@@ -696,7 +735,7 @@ async function createCheckoutOrder(data = {}, payload = {}, options = {}) {
       plan: plan.id,
     });
   }
-  if (plan.id === "enterprise") {
+  if (!pluginCheckout && plan.id === "enterprise") {
     blockedOrder("Enterprise plan requires sales confirmation", {
       code: "CONTACT_SALES_REQUIRED",
       statusCode: 400,
@@ -715,6 +754,18 @@ async function createCheckoutOrder(data = {}, payload = {}, options = {}) {
   }
 
   const order = createBaseOrder(data, payload, provider, plan, price);
+  if (pluginCheckout) {
+    order.productType = "plugin";
+    order.pluginId = pluginCheckout.pluginId;
+    order.pluginQuoteId = pluginCheckout.quoteId;
+    order.workspaceId = pluginCheckout.workspaceId;
+    order.description = `lamboo 插件权益：${pluginCheckout.pluginName}`;
+    order.metadata = {
+      pluginQuoteId: order.pluginQuoteId,
+      pluginId: order.pluginId,
+      workspaceId: order.workspaceId,
+    };
+  }
   let checkout;
   if (provider.provider === "alipay") {
     checkout = await createAlipayCheckoutOrder({ order, plan, env, fetchImpl: options.fetchImpl });
@@ -722,6 +773,7 @@ async function createCheckoutOrder(data = {}, payload = {}, options = {}) {
     checkout = await createWechatNativeCheckoutOrder({ order, plan, env, fetchImpl: options.fetchImpl });
   } else if (provider.provider === "stripe") {
     checkout = await createStripeCheckoutSession({
+      order,
       plan,
       price,
       customerEmail: order.customerEmail,

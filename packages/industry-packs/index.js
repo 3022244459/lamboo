@@ -54,6 +54,45 @@ const INDUSTRY_PACKS = [
       "daily owner exception report",
       "store connector configuration",
     ],
+    sellableScenarios: [
+      {
+        id: "multi_channel_customer_service",
+        title: "多渠道客服风险队列",
+        ownerOutcome: "把已授权店铺的客服会话压缩成需要转人工的风险和当日待办。",
+        processor: "commerce_operations",
+        requiredInputGroups: [["conversationRows"]],
+        sourceOptions: ["connected_store", "authorized_webhook", "email", "uploaded_table"],
+        outputSections: ["risks", "todos"],
+        riskTypes: ["customer_service_risk"],
+        todoTypes: ["human_handoff"],
+        kpis: ["first_response_time", "auto_resolution_rate", "bad_review_risk"],
+        acceptanceCriteria: ["每条风险可回溯到真实会话", "高风险会话不得自动承诺赔付", "未授权渠道必须阻断"],
+      },
+      {
+        id: "after_sales_risk_escalation",
+        title: "售后风险升级",
+        ownerOutcome: "识别赔付、投诉、差评和平台介入风险，生成可审核的售后工单队列。",
+        processor: "commerce_operations",
+        requiredInputGroups: [["afterSalesRows"]],
+        sourceOptions: ["connected_store", "authorized_webhook", "uploaded_table"],
+        outputSections: ["risks", "todos"],
+        riskTypes: ["after_sales_escalation"],
+        todoTypes: ["after_sales_ticket"],
+        kpis: ["refund_risk", "bad_review_risk"],
+        acceptanceCriteria: ["投诉和赔付威胁必须转人工", "不得在未审批时执行退款或赔付", "每张工单保留订单与会话证据"],
+      },
+      {
+        id: "owner_daily_risk_report",
+        title: "老板每日风险报告",
+        ownerOutcome: "每天只呈现最重要的库存、退款、差评、线索和商品机会。",
+        processor: "commerce_operations",
+        requiredInputGroups: [["inventoryRows", "orderRows", "reviewRows", "leadRows", "productRows"]],
+        sourceOptions: ["connected_store", "authorized_webhook", "uploaded_table"],
+        outputSections: ["risks", "opportunities", "todos"],
+        kpis: ["refund_risk", "bad_review_risk", "unfollowed_leads", "inventory_exceptions"],
+        acceptanceCriteria: ["风险、机会和待办各不超过 5 条", "数字必须来自当日证据", "报告不得声称未连接店铺的实时状态"],
+      },
+    ],
     goToMarketProof: [
       "智能客服需求成熟度高，适合先做标准行业模板。",
       "ROI 容易量化：客服人力、响应速度、差评率、退款率、漏单率。",
@@ -207,6 +246,43 @@ const INDUSTRY_PACKS = [
       "material shortage alerts",
       "quality issue ticket queue",
     ],
+    sellableScenarios: [
+      {
+        id: "document_order_extraction",
+        title: "Excel/PDF/订单解析",
+        ownerOutcome: "把真实订单、采购单或表格内容转为可回溯的结构化记录。",
+        processor: "document_records",
+        requiredInputGroups: [["documentRows"]],
+        sourceOptions: ["uploaded_document", "authorized_email", "connected_erp"],
+        outputSections: ["records", "todos"],
+        kpis: ["document_extraction_accuracy", "purchase_order_change_count"],
+        acceptanceCriteria: ["每条记录保留文件引用", "不得编造缺失字段", "无法解析的文件必须阻断而不是标记完成"],
+      },
+      {
+        id: "production_exception_monitor",
+        title: "生产异常监控",
+        ownerOutcome: "把缺料、设备停机和质检异常整理成责任明确的处理队列。",
+        processor: "manufacturing_operations",
+        requiredInputGroups: [["materials", "equipment", "quality"]],
+        sourceOptions: ["uploaded_table", "connected_erp", "connected_mes", "connected_wms", "equipment_gateway"],
+        outputSections: ["risks", "todos"],
+        riskTypes: ["material_shortage", "equipment_exception", "quality_issue"],
+        kpis: ["material_shortage_count", "equipment_downtime_minutes", "quality_issue_count"],
+        acceptanceCriteria: ["异常必须指向原始记录", "采购和生产承诺不得自动执行", "重复信号不得重复报警"],
+      },
+      {
+        id: "delivery_risk_report",
+        title: "交付风险报告",
+        ownerOutcome: "结合订单进度与对账数据，给老板一份可执行的交付风险清单。",
+        processor: "manufacturing_operations",
+        requiredInputGroups: [["orders", "reconciliation"]],
+        sourceOptions: ["uploaded_table", "connected_erp", "connected_mes", "authorized_email"],
+        outputSections: ["risks", "todos"],
+        riskTypes: ["late_delivery", "reconciliation_mismatch"],
+        kpis: ["late_delivery_risk", "purchase_order_change_count"],
+        acceptanceCriteria: ["每条延期风险包含订单和进度证据", "客户交期承诺需要人工确认", "不超过 5 条最重要风险"],
+      },
+    ],
     goToMarketProof: [
       "制造业需求以文档、表格、交付风险和跨部门协同为主，适合本地/混合部署。",
       "ROI 可用延期订单、返工成本、停机时间和人工统计时间衡量。",
@@ -283,6 +359,45 @@ const INDUSTRY_PACKS = [
       "appointment and reactivation workflow",
       "review risk report",
       "approval document automation",
+    ],
+    sellableScenarios: [
+      {
+        id: "lead_followup",
+        title: "线索自动跟进",
+        ownerOutcome: "找出超过 SLA 未跟进的线索，生成负责人和建议话术。",
+        processor: "service_operations",
+        requiredInputGroups: [["customers"]],
+        sourceOptions: ["connected_crm", "authorized_wechat", "uploaded_table", "forms"],
+        outputSections: ["risks", "opportunities", "todos"],
+        riskTypes: ["missed_lead"],
+        todoTypes: ["lead_followup"],
+        kpis: ["missed_leads", "followup_sla"],
+        acceptanceCriteria: ["线索必须去重并保留来源", "发送前必须经过授权和合规检查", "未连接 CRM 时只能使用用户上传的记录"],
+      },
+      {
+        id: "appointment_followup",
+        title: "预约自动跟进",
+        ownerOutcome: "整理未确认、改期和爽约风险，生成可审核的提醒清单。",
+        processor: "service_operations",
+        requiredInputGroups: [["appointments"]],
+        sourceOptions: ["connected_calendar", "authorized_wechat", "uploaded_table"],
+        outputSections: ["risks", "todos"],
+        riskTypes: ["appointment_risk"],
+        todoTypes: ["appointment_followup"],
+        kpis: ["appointment_conversion", "followup_sla"],
+        acceptanceCriteria: ["预约状态必须来自日历或上传记录", "提醒不得重复发送", "涉及改期和退费承诺时转人工"],
+      },
+      {
+        id: "owner_daily_action_list",
+        title: "老板每日行动清单",
+        ownerOutcome: "把漏客、预约、沉睡会员、差评和排班冲突压缩成当日待办。",
+        processor: "service_operations",
+        requiredInputGroups: [["appointments", "customers", "reviews", "staffShifts"]],
+        sourceOptions: ["connected_crm", "connected_calendar", "authorized_wechat", "uploaded_table"],
+        outputSections: ["risks", "opportunities", "todos"],
+        kpis: ["missed_leads", "appointment_conversion", "repeat_purchase_rate", "negative_review_count"],
+        acceptanceCriteria: ["风险、机会和待办各不超过 5 条", "每条行动保留客户或记录引用", "不得声称未连接渠道的实时状态"],
+      },
     ],
     goToMarketProof: [
       "本地服务适合轻量定制，客户更关注成交、复购和省人工。",
@@ -420,6 +535,7 @@ function buildIndustryCeoContext(packOrId) {
     workerFocus: pack.workerFocus,
     ceoGuidelines: pack.ceoContext,
     deliverables: pack.deliverables,
+    productionLoop: productionLoop.productionLoopBlueprint(pack),
   };
 }
 
@@ -438,6 +554,15 @@ function validateIndustryPack(pack) {
   if (!Array.isArray(pack.defaultModules) || pack.defaultModules.length < 4) errors.push("defaultModules must contain at least 4 modules");
   if (!Array.isArray(pack.connectors) || pack.connectors.length < 5) errors.push("connectors must contain at least 5 connector boundaries");
   if (!Array.isArray(pack.kpis) || pack.kpis.length < 4) errors.push("kpis must contain at least 4 measurable outcomes");
+  if (!Array.isArray(pack.sellableScenarios) || pack.sellableScenarios.length !== 3) {
+    errors.push("sellableScenarios must contain exactly 3 production scenarios");
+  }
+  for (const scenario of pack.sellableScenarios || []) {
+    if (!scenario.id || !scenario.title || !scenario.ownerOutcome) errors.push("every sellable scenario needs id, title, and ownerOutcome");
+    if (!scenario.processor) errors.push(`sellableScenarios.${scenario.id || "unknown"}.processor is required`);
+    if (!Array.isArray(scenario.requiredInputGroups) || !scenario.requiredInputGroups.length) errors.push(`sellableScenarios.${scenario.id || "unknown"}.requiredInputGroups is required`);
+    if (!Array.isArray(scenario.acceptanceCriteria) || scenario.acceptanceCriteria.length < 3) errors.push(`sellableScenarios.${scenario.id || "unknown"}.acceptanceCriteria must contain at least 3 checks`);
+  }
   for (const worker of ["design", "code", "qa", "craft"]) {
     if (!pack.workerFocus || !pack.workerFocus[worker]) errors.push(`workerFocus.${worker} is required`);
   }
@@ -446,6 +571,8 @@ function validateIndustryPack(pack) {
 
 const demandRuntime = require("./demand-runtime");
 const complaintClosure = require("./complaint-closure");
+const closureRuntime = require("./closure-runtime");
+const productionLoop = require("./production-loop");
 
 module.exports = {
   REQUIRED_INDUSTRY_PACK_IDS,
@@ -457,4 +584,6 @@ module.exports = {
   validateIndustryPack,
   ...demandRuntime,
   ...complaintClosure,
+  ...closureRuntime,
+  ...productionLoop,
 };

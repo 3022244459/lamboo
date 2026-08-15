@@ -41,7 +41,14 @@ function pythonRuntimeCheck() {
   ].filter(Boolean);
   for (const candidate of candidates) {
     const result = run(candidate, ["-c", "import sys; import PIL; print(sys.version_info[0], sys.version_info[1])"]);
-    if (result.status === 0) return { passed: true, command: candidate, pillow: true };
+    if (result.status === 0) {
+      const command = path.isAbsolute(candidate)
+        ? candidate.startsWith(`${repoRoot}${path.sep}`)
+          ? portableRelative(candidate)
+          : path.basename(candidate)
+        : candidate;
+      return { passed: true, command, pillow: true };
+    }
   }
   return { passed: false, command: "", pillow: false };
 }

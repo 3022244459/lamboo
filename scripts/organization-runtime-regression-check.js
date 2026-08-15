@@ -130,6 +130,41 @@ assert.strictEqual(runtime.runtime.handoffs[0].fromDepartmentId, "planning");
 assert.strictEqual(runtime.runtime.handoffs[0].toDepartmentId, "quality");
 assert(runtime.runtime.events.every((event) => event.missionId === "mission_runtime"), "organization events must remain scoped to the active workspace mission");
 
+const completedMissionWithStaleRun = buildOrganizationRuntimeState({
+  missions: [{
+    id: "mission_completed_stale_run",
+    status: "auto_completed",
+    updatedAt: "2026-07-12T10:10:00.000Z",
+    missionPlan: {
+      tasks: [{ id: "stale_task", stageKey: "code", roleId: "backend_engineer", departmentId: "engineering", goal: "Already finished" }],
+    },
+  }],
+  agentRuns: [{ id: "stale_run", missionId: "mission_completed_stale_run", stageKey: "code", status: "running" }],
+});
+assert.strictEqual(completedMissionWithStaleRun.runtime.activeMissionId, "", "stale runs must not reactivate a completed mission");
+assert.strictEqual(completedMissionWithStaleRun.runtime.employeeStates.employee_ceo.status, "online", "CEO returns online after mission completion");
+assert(Object.entries(completedMissionWithStaleRun.runtime.employeeStates).every(([employeeId, state]) => employeeId === "employee_ceo" || state.status === "idle"), "all workers return to desks after mission completion");
+assert.strictEqual(completedMissionWithStaleRun.runtime.events.length, 0, "inactive missions must not replay stale movement events");
+
+const waitingMissionWithStaleRun = buildOrganizationRuntimeState({
+  missions: [{
+    id: "mission_waiting_owner",
+    status: "waiting_input",
+    updatedAt: "2026-07-12T10:20:00.000Z",
+    followUps: [{
+      missionPlan: {
+        requiresUserInput: true,
+        missingInformation: ["请确认退款方案"],
+        verification: { status: "blocked" },
+        tasks: [{ id: "waiting_task", stageKey: "code", roleId: "backend_engineer", departmentId: "engineering" }],
+      },
+    }],
+  }],
+  agentRuns: [{ id: "waiting_stale_run", missionId: "mission_waiting_owner", stageKey: "code", status: "queued" }],
+});
+assert.strictEqual(waitingMissionWithStaleRun.runtime.activeMissionId, "", "owner-input missions must stop employee activity even when stale runs remain queued");
+assert(Object.entries(waitingMissionWithStaleRun.runtime.employeeStates).every(([employeeId, state]) => employeeId === "employee_ceo" || state.status === "idle"), "waiting-input workers must return to their desks");
+
 const parallelSpecialists = buildOrganizationRuntimeState({
   missions: [{
     id: "mission_parallel",

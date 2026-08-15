@@ -1,0 +1,78 @@
+{
+  "protocol": "lamboo.production-pilot-demand-set.v1",
+  "version": "2026.08.14",
+  "cases": [
+    {
+      "id": "provider_visible_but_not_connected",
+      "ownerPhrase": "这个插件在市场里有，是不是已经能用于真实客户任务？",
+      "expectedOutcome": "needs_config",
+      "requiredEvidence": ["connection status", "production readiness audit"]
+    },
+    {
+      "id": "provider_connected_without_real_probe",
+      "ownerPhrase": "账号已经连接，能不能直接对客户开放？",
+      "expectedOutcome": "needs_verification",
+      "requiredEvidence": ["recent provider-contacted smoke test"]
+    },
+    {
+      "id": "provider_real_probe_ready",
+      "ownerPhrase": "授权和真实连通测试都通过了，现在可以进入试点吗？",
+      "expectedOutcome": "provider_ready",
+      "requiredEvidence": ["connected session", "real adapter", "provider telemetry"]
+    },
+    {
+      "id": "external_write_without_receipt",
+      "ownerPhrase": "系统说邮件发出去了，但没有服务商回执。",
+      "expectedOutcome": "blocked",
+      "requiredEvidence": ["durable receipt", "provider receipt id"]
+    },
+    {
+      "id": "external_write_verified_receipt",
+      "ownerPhrase": "这次外部操作有幂等键和服务商回执。",
+      "expectedOutcome": "verified",
+      "requiredEvidence": ["idempotency key", "provider receipt id", "validated output"]
+    },
+    {
+      "id": "ambiguous_external_write",
+      "ownerPhrase": "请求超时了，不知道服务商到底有没有执行。",
+      "expectedOutcome": "needs_reconciliation",
+      "requiredEvidence": ["unknown receipt state", "manual or provider reconciliation"]
+    },
+    {
+      "id": "duplicate_idempotency_conflict",
+      "ownerPhrase": "同一个操作出现了两个不同的服务商回执。",
+      "expectedOutcome": "blocked",
+      "requiredEvidence": ["idempotency conflict audit"]
+    },
+    {
+      "id": "external_write_without_tenant_scope",
+      "ownerPhrase": "这个写操作属于哪个客户工作区？",
+      "expectedOutcome": "blocked",
+      "requiredEvidence": ["account id", "workspace id", "organization id"]
+    },
+    {
+      "id": "cross_tenant_record_rejected",
+      "ownerPhrase": "不能把另一个企业的运行记录算到当前试点里。",
+      "expectedOutcome": "blocked",
+      "requiredEvidence": ["tenant scope mismatch"]
+    },
+    {
+      "id": "restart_recovery_proven",
+      "ownerPhrase": "应用重启后原任务恢复并且没有重复发送。",
+      "expectedOutcome": "recovery_counted",
+      "requiredEvidence": ["checkpoint", "continued original mission", "reused receipt"]
+    },
+    {
+      "id": "engineering_gate_not_pilot_gate",
+      "ownerPhrase": "本地测试全绿，是否已经能卖给客户？",
+      "expectedOutcome": "pilot_blocked_without_live_evidence",
+      "requiredEvidence": ["real missions", "organizations", "soak duration", "real providers"]
+    },
+    {
+      "id": "three_industry_real_pilot_ready",
+      "ownerPhrase": "三个行业都完成真实 Provider 闭环、外部回执和七天稳定运行。",
+      "expectedOutcome": "pilot_ready",
+      "requiredEvidence": ["three industry coverage", "receipt coverage", "recovery rate", "tenant audit"]
+    }
+  ]
+}

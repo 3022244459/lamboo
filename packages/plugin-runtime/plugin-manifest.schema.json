@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lamboo.ai/schemas/plugin-manifest.v1.json",
+  "title": "Lamboo Plugin Manifest",
+  "type": "object",
+  "required": ["protocolVersion", "id", "name", "version", "publisher", "capabilities", "runtime", "auth", "permissions"],
+  "properties": {
+    "protocolVersion": { "const": "lamboo.plugin.v1" },
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?$" },
+    "channel": { "enum": ["stable", "beta", "dev", "local"] },
+    "availability": { "enum": ["discoverable", "installable", "installed"] },
+    "publisher": {
+      "type": "object",
+      "required": ["name", "verified"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "verified": { "type": "boolean" },
+        "url": { "type": "string" }
+      }
+    },
+    "capabilities": { "type": "array", "minItems": 1, "items": { "type": "string" }, "uniqueItems": true },
+    "components": {
+      "type": "object",
+      "properties": {
+        "skills": { "type": "array", "items": { "type": "string" } },
+        "apps": { "type": "array", "items": { "type": "string" } },
+        "mcpServers": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "string" },
+              {
+                "type": "object",
+                "required": ["id", "transport"],
+                "properties": {
+                  "id": { "type": "string", "minLength": 1 },
+                  "name": { "type": "string" },
+                  "transport": { "enum": ["streamable_http", "stdio", "package"] },
+                  "endpoint": { "type": "string" },
+                  "entry": { "type": "string" },
+                  "args": { "type": "array", "items": { "type": "string" } },
+                  "protocolVersion": { "type": "string" },
+                  "auth": {
+                    "type": "object",
+                    "properties": {
+                      "type": { "type": "string" },
+                      "headerName": { "type": "string" },
+                      "secretRef": { "type": "string" }
+                    }
+                  },
+                  "allowedTools": { "type": "array", "items": { "type": "string" } },
+                  "deniedTools": { "type": "array", "items": { "type": "string" } },
+                  "autoRegister": { "type": "boolean" }
+                }
+              }
+            ]
+          }
+        },
+        "tools": { "type": "array", "items": { "type": "string" } },
+        "templates": { "type": "array", "items": { "type": "string" } },
+        "prompts": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["native", "rest_api", "graphql", "oauth_api", "mcp", "local_command", "webhook", "browser_automation", "database"] },
+        "entry": { "type": "string" },
+        "minLambooVersion": { "type": "string" }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "required": ["type", "required"],
+      "properties": {
+        "type": { "type": "string" },
+        "required": { "type": "boolean" },
+        "scopes": { "type": "array", "items": { "type": "string" } },
+        "configSchema": { "type": "object" }
+      }
+    },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "actions", "risk"],
+        "properties": {
+          "id": { "type": "string" },
+          "actions": { "type": "array", "items": { "type": "string" } },
+          "scopes": { "type": "array", "items": { "type": "string" } },
+          "risk": { "type": "string" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "dependencies": { "type": "array", "items": { "type": "string" } },
+    "source": { "type": "object" },
+    "install": { "type": "object" },
+    "smokeTest": { "type": "object" },
+    "healthCheck": { "type": "object" },
+    "deliverableTypes": { "type": "array", "items": { "type": "string" } }
+  }
+}

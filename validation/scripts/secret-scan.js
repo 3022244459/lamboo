@@ -20,6 +20,10 @@ const patterns = [
   { id: "aws_access_key", severity: "critical", regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
   { id: "alibaba_access_key", severity: "critical", regex: /\bLTAI[A-Za-z0-9]{12,}\b/g },
   { id: "google_api_key", severity: "critical", regex: /\bAIza[A-Za-z0-9_-]{30,}\b/g },
+  { id: "google_oauth_access_token", severity: "critical", regex: /\bya29\.[A-Za-z0-9_-]{20,}\b/g },
+  { id: "google_oauth_refresh_token", severity: "critical", regex: /\b1\/\/[A-Za-z0-9_-]{20,}\b/g },
+  { id: "google_oauth_client_id", severity: "review", regex: /\b\d{6,}-[A-Za-z0-9_-]{12,}\.apps\.googleusercontent\.com\b/g },
+  { id: "vercel_token", severity: "critical", regex: /\bvcp_[A-Za-z0-9_-]{20,}\b/g },
   {
     id: "assigned_secret",
     severity: "review",

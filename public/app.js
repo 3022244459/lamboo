@@ -85,7 +85,7 @@ let busy = false;
 let missionBlockerActionInFlight = "";
 let missionExecution = null;
 let deliveryNoticeMissionId = null;
-let ceoDraftIsNew = false;
+let ceoDraftIsNew = sessionStorage.getItem("ceoDraftIsNew") === "true";
 let sidebarCollapsed = localStorage.getItem("sidebarCollapsed") === "true";
 let runtimeTick = Date.now();
 let runtimeTicker = null;
@@ -169,19 +169,34 @@ let pendingAttachments = [];
 let uploadingAttachments = [];
 let attachmentUploadError = "";
 let pendingCeoCommand = null;
+let queuedCeoCommand = null;
+let queuedIntegrationCredentialReply = null;
+let ceoDispatchRetry = null;
+let ceoPlanningProgress = null;
+let ceoPlanningProgressPollTimer = null;
 let integrationWorkbenchPlacements = null;
 let integrationWorkbenchNotice = null;
 let integrationLastPlaced = null;
 let integrationPendingResume = null;
+let integrationCredentialProgress = null;
 let integrationPlacementConflict = null;
 let integrationDockQuery = localStorage.getItem("integrationDockQuery") || "";
 let integrationDockCategory = localStorage.getItem("integrationDockCategory") || "recommended";
 let skillMarketplaceOpen = false;
 let skillMarketplaceFilter = localStorage.getItem("skillMarketplaceFilter") || "all";
 let skillMarketplaceSelectedId = localStorage.getItem("skillMarketplaceSelectedId") || "";
+let skillMarketplaceQuery = localStorage.getItem("skillMarketplaceQuery") || "";
 let skillMarketplaceNotice = null;
 let ceoAssistantMessage = localStorage.getItem("ceoAssistantMessage") || "";
 let ceoAssistantDirectReply = localStorage.getItem("ceoAssistantDirectReply") || "";
+let ceoPromptDraft = sessionStorage.getItem("ceoPromptDraft") || "";
+let ceoInputContext = (() => {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("ceoInputContext") || "null");
+    if (saved?.kind === "mission_clarification" && saved?.missionId) return saved;
+  } catch {}
+  return null;
+})();
 let ceoAssistantMobileExpanded = false;
 let controlPlaneLastSyncedAt = 0;
 let ceoAssistantPosition = (() => {
@@ -635,6 +650,156 @@ function cleanInputDraft(value) {
   return text;
 }
 
+function setCeoPromptDraft(value = "") {
+  const nextValue = String(value || "");
+  if (looksLikeSensitiveCredentialText(nextValue)) {
+    ceoPromptDraft = "";
+    sessionStorage.removeItem("ceoPromptDraft");
+    return;
+  }
+  ceoPromptDraft = nextValue;
+  if (ceoPromptDraft) sessionStorage.setItem("ceoPromptDraft", ceoPromptDraft);
+  else sessionStorage.removeItem("ceoPromptDraft");
+}
+
+function looksLikeSensitiveCredentialText(value = "") {
+  const text = String(value || "").trim();
+  if (!text) return false;
+  if (/(?:^|[\s`'"：:])(?:vcp_|gh[pousr]_|sk-(?:proj-)?|xox[baprs]-|AKIA|AIza)[A-Za-z0-9._-]{12,}/i.test(text)) return true;
+  const mission = typeof getCeoContextMission === "function" ? getCeoContextMission() : null;
+  return Boolean(mission && missionCredentialReplyTarget(mission));
+}
+
+function setCeoInputContext(context = null) {
+  ceoInputContext = context?.kind === "mission_clarification" && context?.missionId
+    ? {
+        kind: "mission_clarification",
+        missionId: String(context.missionId),
+        label: String(context.label || "补充信息"),
+        description: String(context.description || ""),
+        target: String(context.target || ""),
+        missionTitle: String(context.missionTitle || ""),
+        originalRequest: String(context.originalRequest || ""),
+        createdAt: context.createdAt || new Date().toISOString(),
+      }
+    : null;
+  if (ceoInputContext) sessionStorage.setItem("ceoInputContext", JSON.stringify(ceoInputContext));
+  else sessionStorage.removeItem("ceoInputContext");
+}
+
+function createCeoPlanningProgressId() {
+  if (globalThis.crypto?.randomUUID) return `ceo_${globalThis.crypto.randomUUID()}`;
+  return `ceo_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function stopCeoPlanningProgress({ clear = true } = {}) {
+  if (ceoPlanningProgressPollTimer) {
+    window.clearTimeout(ceoPlanningProgressPollTimer);
+    ceoPlanningProgressPollTimer = null;
+  }
+  if (clear) ceoPlanningProgress = null;
+}
+
+function startCeoPlanningProgress(progressId = "", { prompt = "", attachmentCount = 0 } = {}) {
+  stopCeoPlanningProgress();
+  const detail = attachmentCount
+    ? `已收到指令和 ${attachmentCount} 个附件，正在建立本次规划上下文。`
+    : "已收到指令，正在建立本次规划上下文。";
+  ceoPlanningProgress = {
+    id: progressId,
+    status: "running",
+    startedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    prompt: String(prompt || ""),
+    current: { stage: "received", label: "已接收需求", detail, status: "completed" },
+    events: [{ stage: "received", label: "已接收需求", detail, status: "completed", at: new Date().toISOString() }],
+  };
+}
+
+async function pollCeoPlanningProgress(progressId = "") {
+  if (!progressId || pendingCeoCommand?.progressId !== progressId) return;
+  try {
+    const response = await fetch(`/api/ceo/command-progress/${encodeURIComponent(progressId)}`, {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    });
+    if (response.ok) {
+      const payload = await response.json();
+      if (payload?.progress?.id === progressId) {
+        ceoPlanningProgress = payload.progress;
+        render({ preserveCeoScroll: true });
+      }
+    }
+  } catch {
+    // The command request remains authoritative. A missed progress poll must
+    // never cancel or duplicate CEO planning.
+  }
+  if (pendingCeoCommand?.progressId === progressId && ceoPlanningProgress?.status === "running") {
+    ceoPlanningProgressPollTimer = window.setTimeout(() => {
+      void pollCeoPlanningProgress(progressId);
+    }, 700);
+  }
+}
+
+function getCeoInputContextForMission(missionId = "") {
+  if (!ceoInputContext) return null;
+  if (missionId && String(ceoInputContext.missionId) !== String(missionId)) return null;
+  return ceoInputContext;
+}
+
+function getCeoConversationStorageKey() {
+  const accountId = String(
+    state?.accountControl?.account?.accountId
+      || state?.accountControl?.account?.email
+      || "guest",
+  ).trim();
+  return `ceoConversation:${accountId || "guest"}`;
+}
+
+function persistCeoConversationSelection() {
+  try {
+    localStorage.setItem(getCeoConversationStorageKey(), ceoDraftIsNew ? "__new__" : String(selectedMissionId || ""));
+    sessionStorage.setItem("ceoDraftIsNew", String(ceoDraftIsNew));
+  } catch {}
+}
+
+function setCeoDraftConversationMode(isNew, missionId = "") {
+  ceoDraftIsNew = Boolean(isNew);
+  selectedMissionId = ceoDraftIsNew ? null : (missionId || selectedMissionId || null);
+  persistCeoConversationSelection();
+}
+
+function resetCeoConversationUi({ keepAssistantMessage = false } = {}) {
+  stopCeoPlanningProgress();
+  if (!keepAssistantMessage) resetCeoAssistantConversationMessage();
+  setCeoInputContext(null);
+  setCeoPromptDraft("");
+  clearCeoAssistantDirectReply();
+  pendingAttachments = [];
+  uploadingAttachments = [];
+  attachmentUploadError = "";
+  pendingCeoCommand = null;
+  queuedCeoCommand = null;
+  ceoDispatchRetry = null;
+  ceoBlueprintPreview = null;
+  ceoBlueprintError = "";
+  ceoPlanPreviewMission = null;
+  ceoOpsDrawer = "";
+  ceoOpsDrawers = [];
+  missionHistoryDrawerOpen = false;
+  localStorage.setItem("ceoOpsDrawer", "");
+  localStorage.setItem("ceoOpsDrawers", "[]");
+  localStorage.setItem("missionHistoryDrawerOpen", "false");
+}
+
+function buildContextualCeoPrompt(ownerPrompt = "", context = ceoInputContext) {
+  const text = String(ownerPrompt || "").trim();
+  if (!text || !context || context.kind !== "mission_clarification") return text;
+  const subject = context.description || context.target || "当前任务等待老板补充的信息";
+  const originalRequest = String(context.originalRequest || "").trim();
+  return `【补充信息】\n${originalRequest ? `原 Mission 目标：${originalRequest}\n` : ""}针对当前 Mission 的待补充项：${subject}\n老板补充：${text}\n处理要求：把这些事实并入当前 Mission，重新检查剩余阻塞；信息齐全后继续原 Mission，不要创建新 Mission。`;
+}
+
 function repairRenderedHtml(html) {
   return repairMojibakeText(html);
 }
@@ -778,28 +943,40 @@ function normalizeLiveStatus(value = "") {
   return String(value || "").trim().toLowerCase();
 }
 
+function liveRecordWasUpdatedRecently(record = {}, maxAgeMs = 15 * 60 * 1000) {
+  const value = record.updatedAt || record.finishedAt || record.endedAt || record.startedAt || record.createdAt || "";
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) && Date.now() - timestamp <= maxAgeMs;
+}
+
 function hasActiveLiveState(nextState = state) {
   if (!nextState) return false;
-  const activeMissionStatuses = new Set(["queued", "running", "dispatched", "reviewing", "processing"]);
+  if (nextState === state && (busy || missionExecution)) return true;
+  const activeMissionStatuses = new Set(["planning", "ready", "executing", "verifying", "delivering", "queued", "running", "dispatched", "reviewing", "processing"]);
   const activeRunStatuses = new Set(["queued", "running", "processing", "pending"]);
   const recentMissions = (nextState.missions || []).slice(0, 8);
-  if (recentMissions.some((mission) => activeMissionStatuses.has(normalizeLiveStatus(mission.status)))) return true;
+  if (recentMissions.some((mission) => liveRecordWasUpdatedRecently(mission)
+    && activeMissionStatuses.has(normalizeLiveStatus(mission.lifecycle?.status || mission.status)))) return true;
   if (recentMissions.some((mission) => {
+    if (!liveRecordWasUpdatedRecently(mission.capabilityAcquisition || mission)) return false;
     const capStatus = normalizeLiveStatus(mission.capabilityAcquisition?.status);
     return capStatus && !["completed", "ready", "blocked", "failed"].includes(capStatus);
   })) return true;
-  if ((nextState.agentRuns || []).slice(0, 20).some((run) => activeRunStatuses.has(normalizeLiveStatus(run.status)))) return true;
-  if ((nextState.toolRuns || []).slice(0, 20).some((run) => activeRunStatuses.has(normalizeLiveStatus(run.status)))) return true;
+  if ((nextState.agentRuns || []).slice(0, 20).some((run) => liveRecordWasUpdatedRecently(run)
+    && activeRunStatuses.has(normalizeLiveStatus(run.status)))) return true;
+  if ((nextState.toolRuns || []).slice(0, 20).some((run) => liveRecordWasUpdatedRecently(run)
+    && activeRunStatuses.has(normalizeLiveStatus(run.status)))) return true;
   return false;
 }
 
 function buildLiveStateSignature(nextState = state) {
   if (!nextState) return "";
   const compactMission = (mission) => ({
-    id: mission.id,
-    status: mission.status,
-    updatedAt: mission.updatedAt || mission.completedAt || mission.createdAt,
-    deliveryStatus: mission.delivery?.status,
+    id: mission.id || "",
+    status: mission.status || "",
+    lifecycleStatus: mission.lifecycle?.status || "",
+    lifecycleEventId: mission.lifecycle?.lastEventId || "",
+    updatedAt: mission.updatedAt || mission.completedAt || mission.createdAt || "",
     capabilityAcquisition: mission.capabilityAcquisition ? {
       status: mission.capabilityAcquisition.status,
       toolRunId: mission.capabilityAcquisition.toolRunId,
@@ -810,19 +987,19 @@ function buildLiveStateSignature(nextState = state) {
       updatedAt: mission.capabilityAcquisition.updatedAt,
     } : null,
     workers: (mission.workers || []).map((worker) => ({
-      role: worker.role,
-      status: worker.status,
-      updatedAt: worker.updatedAt || worker.endedAt || worker.startedAt,
+      role: worker.role || "",
+      status: worker.status || "",
+      updatedAt: worker.updatedAt || worker.endedAt || worker.startedAt || "",
     })),
     artifacts: agentStages.map((stage) => Boolean(mission[`${stage.key}Artifact`])),
   });
   const compactRun = (run) => ({
-    id: run.id,
-    missionId: run.missionId || run.input?.missionId,
-    tool: run.tool,
-    worker: run.worker,
-    status: run.status,
-    updatedAt: run.updatedAt || run.finishedAt || run.endedAt || run.startedAt || run.createdAt,
+    id: run.id || "",
+    missionId: run.missionId || run.input?.missionId || "",
+    tool: run.tool || "",
+    worker: run.worker || "",
+    status: run.status || "",
+    updatedAt: run.updatedAt || run.finishedAt || run.endedAt || run.startedAt || run.createdAt || "",
     error: run.error || run.output?.error || "",
   });
   return JSON.stringify({
@@ -832,10 +1009,10 @@ function buildLiveStateSignature(nextState = state) {
     agentRuns: (nextState.agentRuns || []).slice(0, 20).map(compactRun),
     toolRuns: (nextState.toolRuns || []).slice(0, 20).map(compactRun),
     deliveries: (nextState.deployments || []).slice(0, 8).map((item) => ({
-      id: item.id,
-      missionId: item.missionId,
-      status: item.status,
-      updatedAt: item.updatedAt || item.createdAt,
+      id: item.id || "",
+      missionId: item.missionId || "",
+      status: item.status || "",
+      updatedAt: item.updatedAt || item.createdAt || "",
     })),
   });
 }
@@ -848,10 +1025,27 @@ function ensureStateSelections() {
   if (!activeConversationId && state?.conversations?.[0]) activeConversationId = state.conversations[0].id;
   if (!selectedRunId && state?.workflowRuns?.[0]) selectedRunId = state.workflowRuns[0].id;
   if (!selectedAgentRunId && state?.agentRuns?.[0]) selectedAgentRunId = state.agentRuns[0].id;
-  if (!selectedMissionId && state?.missions?.[0]) selectedMissionId = state.missions[0].id;
+  if (!ceoDraftIsNew && !selectedMissionId) {
+    let storedMissionId = "";
+    try {
+      storedMissionId = localStorage.getItem(getCeoConversationStorageKey()) || "";
+    } catch {}
+    if (storedMissionId === "__new__") {
+      ceoDraftIsNew = true;
+    } else {
+      selectedMissionId = (state?.missions || []).find((item) => item.id === storedMissionId)?.id
+        || state?.missions?.[0]?.id
+        || null;
+    }
+  }
+  persistCeoConversationSelection();
 }
 
 function syncCeoAssistantFromMission(mission = null) {
+  // A draft conversation is intentionally detached from every persisted
+  // Mission. Live-state polling must not rehydrate the floating assistant from
+  // the most recent old Mission while the owner is composing a new one.
+  if (ceoDraftIsNew && !mission) return false;
   const activeMission = mission || getMissionById(selectedMissionId) || state?.missions?.[0] || null;
   const message = getMissionVerifierCeoMessage(activeMission || {}) || getMissionFinalCeoMessage(activeMission || {});
   if (message && message !== ceoAssistantMessage) {
@@ -870,7 +1064,7 @@ function applyLiveStateSnapshot(nextState, { renderOnChange = true } = {}) {
     evalCases: nextState.evalCases || previousEvalCases,
   };
   ensureStateSelections();
-  syncCeoOpsAutoDrawer(getMissionById(selectedMissionId) || state?.missions?.[0] || null, { renderNow: false });
+  syncCeoOpsAutoDrawer(getCeoContextMission(), { renderNow: false });
   const assistantChanged = syncCeoAssistantFromMission();
   const nextSignature = buildLiveStateSignature(state);
   const changed = assistantChanged || nextSignature !== previousSignature;
@@ -905,9 +1099,16 @@ async function pollLiveState() {
   }
   liveStatePollInFlight = true;
   try {
-    const nextState = await api("/api/state");
+    const liveSnapshot = await api("/api/state/live");
+    const previousSignature = liveStateLastSignature || buildLiveStateSignature(state);
+    const liveSignature = buildLiveStateSignature(liveSnapshot);
     liveStateLastError = "";
-    applyLiveStateSnapshot(nextState);
+    if (liveSignature !== previousSignature) {
+      const nextState = await api("/api/state");
+      applyLiveStateSnapshot(nextState);
+    } else {
+      liveStateLastSignature = liveSignature;
+    }
   } catch (error) {
     liveStateLastError = error.message || "Live state refresh failed.";
   } finally {
@@ -1119,6 +1320,12 @@ function stageKeysFromMissionPlan(plan = {}) {
   )];
 }
 
+function missionPlanHasExecutableWork(plan = {}) {
+  const tasks = Array.isArray(plan?.tasks) ? plan.tasks : [];
+  const workPackages = Array.isArray(plan?.workPackageGraph?.nodes) ? plan.workPackageGraph.nodes : [];
+  return plan?.requiresUserInput !== true && (workPackages.length > 0 || tasks.length > 0);
+}
+
 function getLatestFollowUpStageKeys(mission = {}) {
   const followUp = getLatestFollowUp(mission);
   const planStages = stageKeysFromMissionPlan(followUp?.missionPlan);
@@ -1141,6 +1348,8 @@ function missionConfigBlockerDetail(config = "") {
     email_config: { target: "email", description: "需要连接本工作区的发件邮箱。" },
     wecom_group_delivery: { target: "notifications", description: "需要连接本工作区的企业微信群机器人。" },
     google_workspace: { target: "google_workspace", description: "需要授权当前工作区的 Google Workspace 账号。" },
+    vercel_runtime: { target: "vercel_runtime", description: "需要连接当前工作区的 Vercel 发布账号。" },
+    netlify_runtime: { target: "netlify_runtime", description: "需要连接当前工作区的 Netlify 发布账号。" },
     cloudflare_runtime: { target: "cloudflare_runtime", description: "需要授权当前工作区的 Cloudflare Runtime。" },
     courier_notifications: { target: "courier_notifications", description: "需要连接当前工作区的通知服务。" },
   };
@@ -1181,14 +1390,32 @@ function missionConfigBlockerDetail(config = "") {
       buttonLabel: "连接这个能力",
     };
   }
+  const marketplaceEntry = marketplaceEntryForTarget(key || config);
+  if (marketplaceEntry) {
+    const catalogOnly = marketplaceEntry.status === "discoverable" || marketplaceEntry.realStatus === "not_available";
+    const needsInstall = marketplaceEntry.installable === true && marketplaceEntry.installed === false;
+    return {
+      id: `plugin:${marketplaceEntry.id}`,
+      type: catalogOnly ? "needs_capability" : needsInstall ? "needs_plugin" : "needs_connector",
+      title: catalogOnly ? `${marketplaceEntry.name} 尚未接入` : needsInstall ? `需要安装 ${marketplaceEntry.name}` : `需要连接 ${marketplaceEntry.name}`,
+      description: catalogOnly
+        ? `${marketplaceEntry.name} 目前只是目录条目，没有已验证的安装包或 Runtime Adapter。系统应改用已验证替代能力，或进入能力获取流程。`
+        : needsInstall
+          ? `${marketplaceEntry.name} 已有真实安装源，安装并验证后即可继续配置。`
+          : `${marketplaceEntry.name} 已安装，但还没有完成企业账号连接。`,
+      actionKind: "open_marketplace",
+      actionTarget: marketplaceEntry.id,
+      buttonLabel: catalogOnly ? "查看可用方案" : needsInstall ? "打开插件市场" : "打开并连接",
+    };
+  }
   return {
     id: `config:${key || "unknown"}`,
     type: "needs_connector",
     title: "需要补充一项连接配置",
     description: String(config || "当前任务依赖的连接尚未配置。"),
-    actionKind: "open_integrations_fallback",
+    actionKind: "open_marketplace",
     actionTarget: key,
-    buttonLabel: "查看所需能力",
+    buttonLabel: "在插件市场查找",
   };
 }
 
@@ -1197,17 +1424,25 @@ function missionVerifierIssueBlockerDetail(issue = {}) {
   const raw = `${issue.target || ""} ${issue.message || ""}`.trim();
   const description = localizeMissionVerifierIssue(issue);
   if (/DEPLOYMENT_TARGET_SELECTION/.test(code)) return missionConfigBlockerDetail("deployment_target_selection");
+  if (/DEPLOYMENT_PROVIDER_CONFIG_REQUIRED/.test(code)) {
+    const provider = ["vercel_runtime", "netlify_runtime", "cloudflare_runtime", "company_server"]
+      .find((item) => raw.toLowerCase().includes(item));
+    return missionConfigBlockerDetail(provider || issue.target || "public_deployment");
+  }
   if (/DEPLOYMENT|PUBLIC|DOMAIN|HOST/.test(code)) return missionConfigBlockerDetail("public_deployment");
   if (/DOUYIN.*SOURCE|DOUYIN_SOURCE/.test(code)) return missionConfigBlockerDetail("douyin_data_source");
   if (/TABLE.*SOURCE|TABLE_SOURCE/.test(code)) return missionConfigBlockerDetail("table_data_source");
   if (/WEBHOOK.*SOURCE|WEBHOOK_SOURCE/.test(code)) return missionConfigBlockerDetail("webhook_data_source");
   if (/EMAIL_CONFIG|SMTP_CONFIG/.test(code)) return missionConfigBlockerDetail("email_config");
   if (/WECOM.*CONNECTOR|WECOM_GROUP/.test(code)) return missionConfigBlockerDetail("wecom_group_delivery");
+  if (/MARKETPLACE_PLUGIN_(?:INSTALL|CONNECTION)_REQUIRED|MARKETPLACE_PLUGIN_NOT_AVAILABLE/.test(code)) {
+    return missionConfigBlockerDetail(issue.target || raw);
+  }
   if (code === "SKILL_CAPABILITY_NOT_READY") {
     const skill = (state.skillCapabilities || []).find((item) => raw.toLowerCase().includes(String(item.id || "").toLowerCase()));
     return missionConfigBlockerDetail(skill?.id || issue.target || raw);
   }
-  if (/APPROVAL|PERMISSION|TWO_FACTOR|2FA|AUTHORIZATION/.test(code)) {
+  if (/^(?:BUSINESS_ACTION|TOOL_EXECUTION|AGENTTEAMS|LAMBOO_MCP|DANGEROUS_PERMISSION|SKILL_INSTALL|SKILL_REAL_INSTALL)_APPROVAL_REQUIRED$/.test(code)) {
     return {
       id: `issue:${code}:${issue.target || "approval"}`,
       type: "needs_approval",
@@ -1218,7 +1453,21 @@ function missionVerifierIssueBlockerDetail(issue = {}) {
       buttonLabel: "查看审批",
     };
   }
-  if (/MISSING_REQUIRED_INFORMATION|MISSING_RECIPIENT|INPUT|INFORMATION|CONTEXT/.test(code)) {
+  if (code === "PERMISSION_CAPABILITY_NOT_READY" || /AUTHORIZATION_REQUIRED|AUTHENTICATION_REQUIRED/.test(code)) {
+    return missionConfigBlockerDetail(issue.target || "better_auth_identity");
+  }
+  if (/PERMISSION_NOT_GRANTED|TWO_FACTOR_REQUIRED|TWO_FACTOR_ENROLLMENT_REQUIRED|2FA_REQUIRED/.test(code)) {
+    return {
+      id: `issue:${code}:${issue.target || "permissions"}`,
+      type: "needs_access",
+      title: code.includes("TWO_FACTOR") || code.includes("2FA") ? "需要完成安全验证" : "当前账号权限不足",
+      description,
+      actionKind: "open_settings",
+      actionTarget: "permissions",
+      buttonLabel: "查看权限设置",
+    };
+  }
+  if (/MISSING_REQUIRED_INFORMATION|MISSING_RECIPIENT|INPUT|INFORMATION/.test(code)) {
     return {
       id: `issue:${code}:${issue.target || "input"}`,
       type: "needs_input",
@@ -1277,15 +1526,17 @@ function getMissionPlanBlockerDetails(mission = {}) {
     }
   }
   (Array.isArray(plan?.blockingConfig) ? plan.blockingConfig : []).forEach((config) => details.push(missionConfigBlockerDetail(config)));
-  (Array.isArray(plan?.missingInformation) ? plan.missingInformation : []).forEach((item, index) => details.push({
-    id: `input:${index}:${String(item || "").slice(0, 24)}`,
-    type: "needs_input",
-    title: "需要老板补充信息",
-    description: String(item || "").trim(),
-    actionKind: "focus_input",
-    actionTarget: String(item || "").trim(),
-    buttonLabel: "补充信息",
-  }));
+  if (plan?.requiresUserInput === true) {
+    (Array.isArray(plan?.missingInformation) ? plan.missingInformation : []).forEach((item, index) => details.push({
+      id: `input:${index}:${String(item || "").slice(0, 24)}`,
+      type: "needs_input",
+      title: "需要老板补充信息",
+      description: String(item || "").trim(),
+      actionKind: "focus_input",
+      actionTarget: String(item || "").trim(),
+      buttonLabel: "补充信息",
+    }));
+  }
   getMissionPlanIssues(mission)
     .filter((issue) => ["blocking", "replan"].includes(String(issue.severity || "").toLowerCase()))
     .forEach((issue) => details.push(missionVerifierIssueBlockerDetail(issue)));
@@ -1300,7 +1551,9 @@ function getMissionPlanBlockerDetails(mission = {}) {
   }));
   const seen = new Set();
   return details.filter((detail) => {
-    const key = `${detail.type}|${detail.actionKind}|${detail.actionTarget}|${detail.description}`;
+    // The verifier may emit the same finding for several work packages. The
+    // owner sees one actionable problem, not an internal issue per task.
+    const key = `${detail.type}|${detail.actionKind}|${detail.description}`;
     if (!detail.description || seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -1319,6 +1572,7 @@ function getMissionVerifierStatusLabel(mission = {}) {
     needs_connector: "等待连接",
     needs_input: "等待补充信息",
     needs_approval: "等待审批",
+    needs_access: "权限不足",
     plan_invalid: "需要调整计划",
   };
   return labels[primary.type] || "需要处理";
@@ -1575,38 +1829,47 @@ function getSelectedIndustryPack() {
 }
 
 function getIndustryPackDisplayName(pack = {}) {
+  pack = pack && typeof pack === "object" ? pack : {};
   return pack.editionName || pack.name || pack.title || pack.id || "Industry Edition";
 }
 
 function getIndustryPackChineseName(pack = {}) {
+  pack = pack && typeof pack === "object" ? pack : {};
   return pack.chineseName || pack.localizedName || "";
 }
 
 function getIndustryPackPositioning(pack = {}) {
+  pack = pack && typeof pack === "object" ? pack : {};
   return pack.marketPositioning || pack.positioning || pack.summary || pack.valuePromise || "";
 }
 
 function getIndustryPackBuyer(pack = {}) {
+  pack = pack && typeof pack === "object" ? pack : {};
   return pack.primaryBuyer || pack.buyer || "";
 }
 
 function getIndustryPackValuePromise(pack = {}) {
+  pack = pack && typeof pack === "object" ? pack : {};
   return pack.valuePromise || pack.promise || "";
 }
 
 function getIndustryPackModules(pack = {}) {
+  pack = pack && typeof pack === "object" ? pack : {};
   return Array.isArray(pack.defaultModules) ? pack.defaultModules : Array.isArray(pack.modules) ? pack.modules : [];
 }
 
 function getIndustryPackConnectors(pack = {}) {
+  pack = pack && typeof pack === "object" ? pack : {};
   return Array.isArray(pack.connectors) ? pack.connectors : [];
 }
 
 function getIndustryPackKpis(pack = {}) {
+  pack = pack && typeof pack === "object" ? pack : {};
   return Array.isArray(pack.kpis) ? pack.kpis : [];
 }
 
 function getIndustryPackDeliverables(pack = {}) {
+  pack = pack && typeof pack === "object" ? pack : {};
   return Array.isArray(pack.deliverables) ? pack.deliverables : [];
 }
 
@@ -1732,6 +1995,56 @@ const skillConfigDefinitions = {
       { name: "refreshToken", label: "Refresh Token", type: "password", placeholder: "用于长期读取邮件和文件" },
       { name: "serviceAccountJson", label: "Service Account JSON", textarea: true, placeholder: "也可以粘贴服务账号 JSON" },
       { name: "delegatedUser", label: "默认用户邮箱", placeholder: "例如 boss@company.com" },
+    ],
+  },
+  gmail: {
+    title: "连接 Gmail",
+    summary: "通过 Google 官方 OAuth 读取 Gmail；发送邮件仍需具体任务明确要求并通过动作审批。",
+    docsUrl: "https://developers.google.com/workspace/gmail/api/auth/web-server",
+    setupUrl: "https://console.cloud.google.com/apis/credentials",
+    fields: [
+      { name: "accessToken", label: "临时 Access Token", type: "password", required: true, placeholder: "优先使用上方官方 OAuth；仅本地调试时手动填写" },
+      { name: "accountLabel", label: "账号备注", placeholder: "例如：公司 Gmail" },
+    ],
+  },
+  google_drive: {
+    title: "连接 Google Drive",
+    summary: "通过 Google 官方 OAuth 读取当前账号授权的 Drive 文件和元数据。",
+    docsUrl: "https://developers.google.com/identity/protocols/oauth2/web-server",
+    setupUrl: "https://console.cloud.google.com/apis/credentials",
+    fields: [
+      { name: "accessToken", label: "临时 Access Token", type: "password", required: true, placeholder: "优先使用上方官方 OAuth；仅本地调试时手动填写" },
+      { name: "accountLabel", label: "账号备注", placeholder: "例如：公司 Google Drive" },
+    ],
+  },
+  github: {
+    title: "连接 GitHub",
+    summary: "读取已授权仓库、Issue 与 Pull Request；创建 Issue 等写操作仍需具体任务审批。",
+    docsUrl: "https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps",
+    setupUrl: "https://github.com/settings/developers",
+    fields: [
+      { name: "accessToken", label: "GitHub Access Token", type: "password", required: true, placeholder: "优先使用上方官方 OAuth；也可填写当前工作区专属 Token" },
+      { name: "accountLabel", label: "账号备注", placeholder: "例如：公司 GitHub Organization" },
+    ],
+  },
+  figma: {
+    title: "连接 Figma",
+    summary: "读取 Figma 文件、元数据与评论，为设计评审和设计到代码流程提供真实上下文。",
+    docsUrl: "https://developers.figma.com/docs/rest-api/oauth-apps/",
+    setupUrl: "https://www.figma.com/developers/apps",
+    fields: [
+      { name: "accessToken", label: "Figma Access Token", type: "password", required: true, placeholder: "优先使用上方官方 OAuth；个人使用也可填写 PAT" },
+      { name: "accountLabel", label: "账号备注", placeholder: "例如：产品设计团队" },
+    ],
+  },
+  canva: {
+    title: "连接 Canva",
+    summary: "通过 Canva 官方 OAuth + PKCE 读取设计；创建设计只会在明确任务和审批后执行。",
+    docsUrl: "https://www.canva.dev/docs/connect/authentication/",
+    setupUrl: "https://www.canva.com/developers/integrations",
+    fields: [
+      { name: "accessToken", label: "Canva Access Token", type: "password", required: true, placeholder: "正式环境请使用上方官方 OAuth；仅本地调试时手动填写" },
+      { name: "accountLabel", label: "账号备注", placeholder: "例如：公司 Canva Team" },
     ],
   },
   document_office: {
@@ -2017,6 +2330,17 @@ function userFriendlyApiErrorMessage(payload = {}, status = 0) {
   const code = String(payload.code || details.code || "").trim();
   const raw = String(payload.error || payload.message || details.message || "").trim();
   if (
+    code === "MODEL_GATEWAY_TIMEOUT"
+    || code === "CEO_PLANNING_TIMEOUT"
+    || status === 504
+    || /aborted due to timeout|timed?\s*out/i.test(raw)
+  ) {
+    return "CEO 规划等待超时，当前会话、指令和附件已保留，可以直接重新派发。";
+  }
+  if (code === "MODEL_GATEWAY_INVALID_JSON" || /Provider did not return parseable JSON|JSON was truncated/i.test(raw)) {
+    return "CEO 返回的规划格式异常，系统未创建半截任务；当前会话、指令和附件已保留，可以直接重新派发。";
+  }
+  if (
     code === "MODEL_GATEWAY_TOKEN_QUOTA_EXHAUSTED" ||
     code === "TOKEN_QUOTA_EXHAUSTED" ||
     blockers.includes("TOKEN_QUOTA_EXHAUSTED") ||
@@ -2048,6 +2372,18 @@ function userFriendlyApiErrorMessage(payload = {}, status = 0) {
     return "CEO 模型尚未配置。请在集成中心配置 DeepSeek API Key，或联系管理员配置云端模型网关。";
   }
   return repairMojibakeText(raw || "请求失败");
+}
+
+function isRetryableCeoPlanningError(error = {}) {
+  const code = String(error.code || "").trim();
+  const message = String(error.message || "").trim();
+  return error.retryable === true
+    || error.status === 504
+    || error.status === 502
+    || code === "MODEL_GATEWAY_TIMEOUT"
+    || code === "MODEL_GATEWAY_INVALID_JSON"
+    || code === "CEO_PLANNING_TIMEOUT"
+    || /aborted due to timeout|timed?\s*out|规划等待超时|规划格式异常/i.test(message);
 }
 
 async function apiWithTimeout(path, options = {}, timeoutMs = 30000) {
@@ -2183,7 +2519,7 @@ async function loadState() {
   maybeShowStartupAuthPrompt();
   liveStateLastSignature = buildLiveStateSignature(state);
   if (hasActiveLiveState(state)) {
-    syncCeoOpsAutoDrawer(getMissionById(selectedMissionId) || state?.missions?.[0] || null, { renderNow: false });
+    syncCeoOpsAutoDrawer(getCeoContextMission(), { renderNow: false });
   }
   syncCustomerServiceRealtimeWithAccount();
   connectOrganizationEvents();
@@ -2288,7 +2624,7 @@ function updateFromPayload(payload) {
     selectedAgentRunId = payload.agentRun.id;
   }
   if (payload.mission?.id) {
-    selectedMissionId = payload.mission.id;
+    setCeoDraftConversationMode(false, payload.mission.id);
   }
   if (payload.watchMission?.id) {
     selectedWatchId = payload.watchMission.id;
@@ -2306,29 +2642,60 @@ function updateFromPayload(payload) {
   }
 }
 
-async function runMissionSequentially(missionId, stageKeys = agentStages.map((stage) => stage.key)) {
-  if (!stageKeys.length) return;
-  setMissionExecution({ missionId, runningKey: "work_packages", startedAt: Date.now() });
+async function runMissionSequentially(missionId, options = {}) {
+  const resumedFromClarification = Boolean(options?.resumedFromClarification);
+  setCeoAssistantMessage(resumedFromClarification
+    ? "补充信息已接收，Mission 已解除阻塞，团队正在继续执行。"
+    : "计划已通过校验，团队正在执行工作包。");
+  setMissionExecution({ missionId, runningKey: "work_packages", resumedFromClarification, startedAt: Date.now() });
   busy = true;
   render();
   try {
     const payload = await api(`/api/missions/${missionId}/work-packages/run`, {
       method: "POST",
-      body: JSON.stringify({ maxConcurrency: 2 }),
+      body: JSON.stringify({ maxConcurrency: 2, background: true }),
     });
     updateFromPayload(payload);
+    if (payload.backgroundExecution?.background) {
+      setCeoAssistantMessage("Mission 已进入后台执行。你可以继续输入，我会在每个 checkpoint 更新当前工作状态，完成后直接显示可验收产物。");
+    }
     if (payload.workPackageExecution?.passed === false) {
       const blockedCount = payload.workPackageExecution?.blocked?.length || payload.mission?.workPackageExecution?.blockedCount || 1;
       setCeoAssistantMessage(`有 ${blockedCount} 个工作包未通过验收，系统已停止下游交付并保留失败证据与返工记录。`);
     }
   } catch (error) {
-    setCeoAssistantMessage(`工作包执行没有完成：${error.message || "执行服务异常"}`);
+    const failureMessage = `工作包执行没有完成：${error.message || "执行服务异常"}`;
+    setCeoAssistantMessage(failureMessage);
+    setCeoAssistantDirectReply(failureMessage);
   } finally {
     setMissionExecution(null);
     busy = false;
     const mission = state?.missions?.find((item) => item.id === missionId);
     deliveryNoticeMissionId = mission?.delivery?.hasApp ? missionId : null;
     render({ preserveCeoScroll: true });
+    const queued = queuedCeoCommand && String(queuedCeoCommand.missionId || "") === String(missionId)
+      ? queuedCeoCommand
+      : null;
+    if (queued) {
+      queuedCeoCommand = null;
+      setCeoDraftConversationMode(false, missionId);
+      setCeoPromptDraft(queued.prompt || "");
+      window.setTimeout(() => {
+        const visibleForm = document.getElementById("missionForm");
+        if (visibleForm) {
+          const field = visibleForm.querySelector('[name="prompt"]');
+          if (field) field.value = queued.prompt || "";
+          void submitMissionForm(visibleForm);
+          return;
+        }
+        const detachedForm = document.createElement("form");
+        const field = document.createElement("textarea");
+        field.name = "prompt";
+        field.value = queued.prompt || "";
+        detachedForm.append(field);
+        void submitMissionForm(detachedForm);
+      }, 0);
+    }
   }
 }
 
@@ -2510,8 +2877,10 @@ function connectCustomerServiceSocket() {
         const payload = JSON.parse(event.data || "{}");
         customerServiceRealtimeStatus = "connected";
         if (String(payload.type || "").startsWith("customer_service")) {
-          scheduleCustomerServiceRealtimeStateRefresh();
-          if (activeTab === "customerService") render();
+          if (activeTab === "customerService") {
+            scheduleCustomerServiceRealtimeStateRefresh();
+            render();
+          }
         }
       } catch {
         // Ignore malformed runtime events; HTTP state remains authoritative.
@@ -2690,6 +3059,7 @@ function renderVideoModal() {
 function integrationConnectionStepIndex(session = null) {
   if (!session) return 1;
   const step = String(session.step || "");
+  if (step === "provider_setup" || session.strategy === "oauth_admin_setup") return 1;
   if (step === "select_resource") return 3;
   if (step === "verify" || session.status === "verifying" || session.status === "needs_config") return 4;
   if (step === "complete" || session.status === "connected") return 4;
@@ -2852,6 +3222,34 @@ function renderIntegrationGuidedConnection(skillId = "", definition = {}, config
   `;
 }
 
+function renderIntegrationOAuthAdminSetup(session = {}) {
+  return `
+    <section class="cs-connect-stage">
+      <div class="cs-connect-stage-head">
+        <span class="badge warn">平台尚未开通</span>
+        <h4>${escapeHtml(session.provider?.name || "该服务")}的一键登录暂不可用</h4>
+        <p>这不是你的账号问题，也不需要你提供 Token。lamboo 平台尚未完成该服务的官方 OAuth 应用配置。</p>
+      </div>
+      <div class="cs-connect-permission-card">
+        <div><small>你需要做什么</small><strong>无需操作</strong></div>
+        <div><small>由谁处理</small><strong>lamboo 平台管理员</strong></div>
+        <ul><li>平台完成一次配置后，所有客户都只需点击“连接”。</li><li>点击后将直接进入官方登录页，授权完成再自动回到原 Mission。</li></ul>
+      </div>
+      <details class="cs-connect-advanced" data-detail-id="integration-platform-setup:${escapeHtml(session.skillId || "provider")}">
+        <summary>平台管理员信息 <span>普通客户无需处理</span></summary>
+        <div class="integration-connect-help">
+          ${session.provider?.redirectUri ? `<div class="integration-platform-callback"><small>OAuth 回调地址</small><code>${escapeHtml(session.provider.redirectUri)}</code></div>` : ""}
+          ${session.provider?.setupUrl ? `<a class="btn" href="${escapeHtml(session.provider.setupUrl)}" target="_blank" rel="noreferrer">打开服务商开发者后台</a>` : ""}
+          ${session.provider?.docsUrl ? `<a class="btn" href="${escapeHtml(session.provider.docsUrl)}" target="_blank" rel="noreferrer">查看官方 OAuth 文档</a>` : ""}
+        </div>
+      </details>
+      <div class="modal-actions cs-connect-actions">
+        <button class="btn primary" type="button" data-close-skill-config>关闭</button>
+      </div>
+    </section>
+  `;
+}
+
 function renderIntegrationResourceSelection(session = {}) {
   const selected = new Set(session.selectedResourceIds || []);
   return `
@@ -2939,6 +3337,8 @@ function renderIntegrationConnectionModal() {
     content = renderIntegrationResourceSelection(session);
   } else if (session?.status === "connected" || session?.step === "complete") {
     content = renderIntegrationConnectionComplete(session, item);
+  } else if (session?.strategy === "oauth_admin_setup") {
+    content = renderIntegrationOAuthAdminSetup(session);
   } else if (session?.status === "verifying" || session?.status === "needs_config" || session?.step === "verify") {
     content = renderIntegrationConnectionVerification(session);
   } else if (session?.strategy === "official_oauth" && session.authorizationUrl) {
@@ -3304,6 +3704,38 @@ function getMarketplaceCatalogEntries() {
       configSkillId: "cloudflare_runtime",
     },
     {
+      id: "vercel_runtime",
+      name: "Vercel Deployment",
+      provider: "Vercel",
+      category: "deployment",
+      summary: "将网页和小应用发布为可分享的公网地址。需要 Vercel Account Token。",
+      capabilities: ["deployment", "web_app_hosting", "public_url"],
+      status: "needs_config",
+      realStatus: "needs_config",
+      sla: "official_api",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://vercel.com/docs/rest-api" },
+      permissions: ["network_write", "secret_read", "filesystem_write"],
+      requiresApproval: true,
+      configSkillId: "vercel_runtime",
+    },
+    {
+      id: "netlify_runtime",
+      name: "Netlify Deployment",
+      provider: "Netlify",
+      category: "deployment",
+      summary: "将静态站点和 Web 应用发布为可分享的公网地址。需要 Netlify Personal Access Token。",
+      capabilities: ["deployment", "static_site_hosting", "public_url"],
+      status: "needs_config",
+      realStatus: "needs_config",
+      sla: "official_api",
+      adapterModes: ["real", "mock"],
+      source: { type: "api_provider", docsUrl: "https://docs.netlify.com/api-and-cli-guides/api-guides/get-started-with-api/" },
+      permissions: ["network_write", "secret_read", "filesystem_write"],
+      requiresApproval: true,
+      configSkillId: "netlify_runtime",
+    },
+    {
       id: "courier_notifications",
       name: "Multi-channel Notification",
       provider: "Courier",
@@ -3393,24 +3825,34 @@ function marketplaceEntryFromSkill(skill) {
     requiresApproval: !definition.builtIn,
     configSkillId: id,
     installed: true,
+    installAction: configured ? "manage" : "connect",
+    connection: skill.connection || null,
   };
 }
 
 function mergeMarketplaceEntries(skillEntries, catalogEntries) {
   const map = new Map();
-  [...catalogEntries, ...skillEntries].forEach((entry) => {
+  [...skillEntries, ...catalogEntries].forEach((entry) => {
     const existing = map.get(entry.id) || {};
-    map.set(entry.id, { ...existing, ...entry, capabilities: entry.capabilities || existing.capabilities || [] });
+    map.set(entry.id, {
+      ...existing,
+      ...entry,
+      capabilities: entry.capabilities || existing.capabilities || [],
+      installed: entry.installed ?? existing.installed ?? !["needs_install", "installable", "discoverable"].includes(entry.status),
+    });
   });
   return Array.from(map.values()).sort((a, b) => {
-    const order = { ready: 0, needs_config: 1, needs_install: 2, mock_only: 3 };
-    return (order[a.status] ?? 9) - (order[b.status] ?? 9) || String(a.name).localeCompare(String(b.name));
+    return String(a.name).localeCompare(String(b.name));
   });
 }
 
 function getSkillMarketplaceEntries() {
   const skillEntries = (state.skillCapabilities || []).map(marketplaceEntryFromSkill);
-  return mergeMarketplaceEntries(skillEntries, getMarketplaceCatalogEntries());
+  const serverCatalog = Array.isArray(state.pluginMarketplaceCatalog) ? state.pluginMarketplaceCatalog : [];
+  const catalogEntries = serverCatalog.length
+    ? serverCatalog
+    : getMarketplaceCatalogEntries();
+  return mergeMarketplaceEntries(skillEntries, catalogEntries);
 }
 
 function getSkillMarketplaceEntry(id) {
@@ -3420,19 +3862,42 @@ function getSkillMarketplaceEntry(id) {
 function marketplaceFilteredEntries() {
   const entries = getSkillMarketplaceEntries();
   const filter = skillMarketplaceFilter || "all";
+  const query = String(skillMarketplaceQuery || "").trim().toLowerCase();
   return entries.filter((entry) => {
+    const matchesQuery = !query || [entry.id, entry.name, entry.provider, entry.summary, ...(entry.capabilities || [])]
+      .some((value) => String(value || "").toLowerCase().includes(query));
+    if (!matchesQuery) return false;
     if (filter === "all") return true;
     if (filter === "configured") return entry.status === "ready";
+    if (filter === "installed") return entry.installed !== false && !["needs_install", "installable", "discoverable"].includes(entry.status);
     if (filter === "needs_config") return entry.status === "needs_config" || entry.realStatus === "needs_oauth";
-    if (filter === "installable") return entry.status === "needs_install" || entry.installCandidate;
+    if (filter === "installable") return entry.installable === true || entry.status === "installable" || entry.installCandidate;
     if (filter === "mock_only") return entry.realStatus === "mock_only";
     return entry.category === filter;
   });
 }
 
+function marketplaceEntryForTarget(target = "") {
+  const key = String(target || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (!key) return null;
+  return getSkillMarketplaceEntries().find((entry) => {
+    const values = [entry.id, entry.name, entry.provider, ...(entry.capabilities || [])]
+      .map((value) => String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_"));
+    return values.includes(key) || values.some((value) => value && (key.includes(value) || value.includes(key)));
+  }) || null;
+}
+
 function marketplaceStatusLabel(entry) {
   if (entry.realStatus === "best_effort") return "Best Effort";
   if (entry.status === "ready" || entry.realStatus === "real_ready") return "已可用";
+  if (entry.status === "discoverable" || entry.realStatus === "not_available") return "尚未接入";
+  if (entry.status === "disabled_by_policy" || entry.realStatus === "policy_blocked") return "工作区已禁用";
+  if (entry.status === "installable") return "可安装";
+  if (entry.status === "installing") return "安装中";
+  if (entry.status === "verifying") return "验证中";
+  if (entry.status === "needs_verification" || entry.realStatus === "provider_preflight_required") return "已授权 · 待验证";
+  if (entry.realStatus === "runtime_registration_required") return "已安装 · 待注册";
+  if (entry.status === "error") return "运行异常";
   if (entry.realStatus === "needs_oauth") return "需官方授权";
   if (entry.status === "needs_config" || entry.realStatus === "needs_config") return "需配置";
   if (entry.status === "needs_install" || entry.realStatus === "install_required") return "需安装";
@@ -3443,18 +3908,22 @@ function marketplaceStatusLabel(entry) {
 function marketplaceStatusTone(entry) {
   if (entry.realStatus === "best_effort") return "warn";
   if (entry.status === "ready" || entry.realStatus === "real_ready") return "ok";
-  if (entry.status === "needs_install" || entry.status === "needs_config" || entry.realStatus === "needs_oauth") return "warn";
+  if (entry.status === "disabled_by_policy" || entry.realStatus === "policy_blocked") return "blocked";
+  if (["installable", "installing", "verifying", "needs_install", "needs_config", "needs_auth", "needs_verification"].includes(entry.status) || ["needs_oauth", "provider_preflight_required"].includes(entry.realStatus)) return "warn";
   return "blocked";
 }
 
 function marketplaceSourceText(entry) {
   const source = entry.source || {};
+  if (entry.status === "discoverable" || entry.realStatus === "not_available") return "生态目录（暂无已验证安装源）";
   if (source.type === "skill_package") return `Skill Package: ${source.publisher || entry.provider || "-"} / ${source.packageFormat || "bundle"}`;
   if (source.type === "npm_package") return `npm: ${source.packageName || entry.installCandidate?.packageName || "-"} @ ${source.version || entry.installCandidate?.version || "未锁定"}`;
   if (source.type === "github_repo") return `GitHub: ${source.repo || entry.installCandidate?.githubRepo || "-"} @ ${(source.commitSha || entry.installCandidate?.commitSha || "未锁定").slice(0, 12)}`;
   if (source.type === "api_provider") return "官方 API / 服务商授权";
   if (source.type === "local_scaffold") return "本地 Runtime / 自托管";
   if (source.type === "first_party") return "系统内置";
+  if (source.type === "community_registry") return `社区插件 · ${entry.provider || "已验证发布者"}`;
+  if (source.type === "private_plugin_registry") return `企业私有插件 · 仅当前组织/工作区可见`;
   return source.type || "未知来源";
 }
 
@@ -3470,6 +3939,9 @@ function marketplaceSlaText(entry) {
 function marketplacePinText(entry) {
   const source = entry.source || {};
   const candidate = entry.installCandidate || {};
+  if (["community_registry", "private_plugin_registry"].includes(source.type)) {
+    return entry.installPackage?.integrity ? `${entry.installPackage.version || entry.latestVersion || ""} · 已签名并锁定 SHA-256` : "缺少发布包完整性记录";
+  }
   if (source.type === "skill_package" || candidate.sourceType === "skill_package") {
     const sha = candidate.sha256 || source.sha256 || candidate.packageProtocol?.sha256 || source.packageProtocol?.sha256 || "";
     const integrity = candidate.integrity || source.integrity || candidate.packageProtocol?.integrity || source.packageProtocol?.integrity || "";
@@ -3545,6 +4017,7 @@ function marketplaceInstallStageText(entry) {
 }
 
 function marketplaceRollbackText(entry) {
+  if (entry.rollbackAvailable) return `可回滚到上一个已验证版本`;
   const rollbackSnapshotId = marketplaceRollbackSnapshotId(entry);
   const rollbackRun = marketplaceLatestToolRunForEntry(entry, "skill_runtime:rollback");
   if (rollbackRun) return `最近回滚：${marketplaceStatusText(rollbackRun.output?.status || rollbackRun.status || "")}`;
@@ -3691,6 +4164,45 @@ function marketplaceStatusToneFromValue(status = "") {
   return "neutral";
 }
 
+function marketplaceRecommendationForEntry(entry = {}) {
+  const recommendations = Array.isArray(state?.pluginOrchestration?.recommendations)
+    ? state.pluginOrchestration.recommendations
+    : [];
+  return recommendations.find((item) => item.pluginId === entry.id) || null;
+}
+
+function marketplacePricingText(entry = {}) {
+  const pricing = entry.pricing || {};
+  const model = String(pricing.model || "free");
+  if (model === "free") return "免费";
+  const amount = Number(pricing.unitPriceMinor || 0) / 100;
+  const currency = pricing.currency || "CNY";
+  const unit = pricing.unit || (model === "subscription" ? "工作区/月" : "次");
+  return `${currency} ${amount.toFixed(2)} / ${unit}`;
+}
+
+function marketplaceProviderHealthText(entry = {}) {
+  const recommendation = marketplaceRecommendationForEntry(entry);
+  const health = recommendation?.health || {};
+  if (!health.sampleSize) return "尚无真实调用样本";
+  if (health.status === "circuit_open") return "服务暂时熔断，自动选择替代 Provider";
+  return `近 ${health.sampleSize} 次成功率 ${Math.round(Number(health.successRate || 0) * 100)}%${health.averageLatencyMs ? ` · 平均 ${health.averageLatencyMs}ms` : ""}`;
+}
+
+function marketplaceFallbackProviderText(entry = {}) {
+  const effective = Array.isArray(state?.pluginRuntimeLayers?.effectiveCapabilities)
+    ? state.pluginRuntimeLayers.effectiveCapabilities
+    : [];
+  const declared = new Set((entry.capabilities || []).map((item) => String(item || "").trim().toLowerCase()));
+  const providers = effective.filter((candidate) => (
+    candidate.providerId !== entry.id
+    && declared.has(String(candidate.id || "").trim().toLowerCase())
+  ));
+  return providers.length
+    ? providers.slice(0, 3).map((item) => item.providerName || item.providerId).join(" / ")
+    : "当前没有通过验证的同能力备用 Provider";
+}
+
 function marketplaceRollbackSnapshotId(entry = {}) {
   const isolatedRun = marketplaceLatestToolRunForEntry(entry, "skill_runtime:isolated_install");
   const isolated = isolatedRun?.output || {};
@@ -3788,17 +4300,55 @@ function renderMarketplaceGovernance(entry) {
 }
 
 function renderSkillMarketplaceCard(entry, selected) {
-  const tone = marketplaceStatusTone(entry);
+  const catalogOnly = entry.status === "discoverable" || entry.realStatus === "not_available";
+  const policyBlocked = entry.status === "disabled_by_policy" || entry.realStatus === "policy_blocked" || entry.policy?.enabled === false;
+  const needsInstall = entry.installable === true && entry.installed === false;
+  const needsConnection = !catalogOnly && !needsInstall && (
+    entry.installAction === "connect"
+    || entry.status === "needs_config"
+    || entry.status === "needs_verification"
+    || entry.realStatus === "needs_oauth"
+    || entry.realStatus === "provider_preflight_required"
+  );
+  const recommendation = marketplaceRecommendationForEntry(entry);
+  const action = policyBlocked
+    ? `<button class="marketplace-install-button unavailable" type="button" data-skill-market-select="${escapeHtml(entry.id)}">策略已禁用</button>`
+    : catalogOnly
+    ? `<button class="marketplace-install-button unavailable" type="button" data-skill-market-select="${escapeHtml(entry.id)}">尚未接入</button>`
+    : needsInstall
+    ? (entry.installCandidate
+        ? `<button class="marketplace-install-button" type="button" data-skill-market-select="${escapeHtml(entry.id)}">安装</button>`
+        : `<button class="marketplace-install-button" type="button" ${entry.source?.type === "community_registry" || entry.source?.type === "private_plugin_registry" ? `data-published-plugin-install="${escapeHtml(entry.id)}"` : `data-marketplace-install="${escapeHtml(entry.id)}"`} ${busy ? "disabled" : ""}>安装</button>`)
+    : needsConnection
+      ? `<button class="marketplace-install-button secondary" type="button" data-marketplace-connect-plugin="${escapeHtml(entry.id)}">连接</button>`
+      : `<button class="marketplace-more-button" type="button" data-skill-market-select="${escapeHtml(entry.id)}" aria-label="管理 ${escapeHtml(entry.name)}">•••</button>`;
   return `
-    <button class="marketplace-card ${selected ? "selected" : ""}" type="button" data-skill-market-select="${escapeHtml(entry.id)}">
-      <span class="marketplace-card-icon">${renderSkillCapabilityIcon(entry.id || entry.category)}</span>
-      <span class="marketplace-card-main">
-        <strong>${escapeHtml(entry.name)}</strong>
-        <small>${escapeHtml(entry.provider || "")}</small>
-      </span>
-      <span class="marketplace-card-status ${tone}">${escapeHtml(marketplaceStatusLabel(entry))}</span>
-    </button>
+    <article class="marketplace-card ${selected ? "selected" : ""}" data-marketplace-entry-search="${escapeHtml(entry.id)}">
+      <button class="marketplace-card-open" type="button" data-skill-market-select="${escapeHtml(entry.id)}">
+        ${renderMarketplacePluginIcon(entry)}
+        <span class="marketplace-card-main">
+          <strong>${escapeHtml(entry.name)}${recommendation?.recommended ? `<em class="marketplace-recommended-badge">为当前任务推荐</em>` : ""}</strong>
+          <small>${escapeHtml(entry.summary || entry.provider || "")}</small>
+        </span>
+      </button>
+      ${action}
+    </article>
   `;
+}
+
+function marketplaceMcpSummary(entry = {}) {
+  const registrations = state.pluginRuntimeLayers?.mcp?.registrations || [];
+  const pluginRegistrations = registrations.filter((item) => item.pluginId === entry.id);
+  const ready = pluginRegistrations.filter((item) => item.status === "ready");
+  const toolCount = ready.reduce((total, item) => total + (item.tools || []).length, 0);
+  if (!pluginRegistrations.length) return { status: "未声明 MCP", detail: "当前插件使用原生或 API Runtime", tone: "neutral" };
+  if (ready.length) return { status: `${ready.length} 个服务已注册`, detail: `${toolCount} 个可调用工具`, tone: "ok" };
+  const needsConfig = pluginRegistrations.some((item) => item.status === "needs_config");
+  return {
+    status: needsConfig ? "MCP 待连接" : "MCP 注册受阻",
+    detail: pluginRegistrations.map((item) => item.message || item.code || item.status).filter(Boolean).join("；"),
+    tone: "blocked",
+  };
 }
 
 function renderSkillMarketplaceDetail(entry) {
@@ -3813,16 +4363,27 @@ function renderSkillMarketplaceDetail(entry) {
   const permissions = entry.permissions || [];
   const capabilities = entry.capabilities || [];
   const riskChecklist = marketplaceRiskChecklist(entry);
+  const catalogOnly = entry.status === "discoverable" || entry.realStatus === "not_available";
   const connectionRequirement = entry.status === "ready"
     ? "当前已可用，无需额外操作"
-    : entry.status === "needs_install"
+    : catalogOnly
+      ? "Lamboo 尚无已验证的安装包或 Runtime Adapter"
+      : entry.status === "needs_install" || entry.status === "installable"
       ? "需要管理员批准安装并完成安全检查"
-      : "需要企业管理员完成官方账号授权或服务配置";
+      : entry.status === "needs_verification" || entry.realStatus === "provider_preflight_required"
+        ? "官方账号已授权，需要选择资源并通过真实服务商预检"
+        : "需要企业管理员完成官方账号授权或服务配置";
   const dataAccessText = integrationPluginDataAccessText(entry);
+  const policyBlocked = entry.status === "disabled_by_policy" || entry.realStatus === "policy_blocked" || entry.policy?.enabled === false;
+  const mcp = marketplaceMcpSummary(entry);
+  const registryManaged = ["community_registry", "private_plugin_registry"].includes(entry.source?.type);
+  const versionUpdateAvailable = registryManaged && entry.installed && entry.latestVersion && entry.installedVersion && entry.latestVersion !== entry.installedVersion;
+  const recommendation = marketplaceRecommendationForEntry(entry);
+  const paid = entry.pricing?.requiresCheckout === true;
   return `
     <section class="marketplace-detail">
       <div class="marketplace-detail-head">
-        <span class="marketplace-detail-icon">${renderSkillCapabilityIcon(entry.id || entry.category)}</span>
+        ${renderMarketplacePluginIcon(entry, "marketplace-detail-icon")}
         <div>
           <h3>${escapeHtml(entry.name)}</h3>
           <p>${escapeHtml(entry.summary || "")}</p>
@@ -3835,10 +4396,26 @@ function renderSkillMarketplaceDetail(entry) {
         <div><small>连接前需要</small><strong>${escapeHtml(connectionRequirement)}</strong></div>
         <div><small>当前可用性</small><strong>${escapeHtml(marketplaceStatusLabel(entry))}</strong></div>
         <div><small>会读取或修改什么</small><strong>${escapeHtml(dataAccessText)}</strong></div>
+        <div><small>工作区策略</small><strong>${escapeHtml(policyBlocked ? "已禁用，CEO 不可安装或调用" : `已允许 · ${entry.policy?.approvalMode === "request" ? "每次请求批准" : "按权限委托"}`)}</strong></div>
+        <div><small>MCP Runtime</small><strong>${escapeHtml(`${mcp.status} · ${mcp.detail}`)}</strong></div>
+        <div><small>为什么推荐</small><strong>${escapeHtml(recommendation?.reason || "当前 Mission 没有声明对该能力的需求")}</strong></div>
+        <div><small>价格与权益</small><strong>${escapeHtml(marketplacePricingText(entry))}</strong></div>
+        <div><small>Provider 健康</small><strong>${escapeHtml(marketplaceProviderHealthText(entry))}</strong></div>
+        <div><small>失败时备用</small><strong>${escapeHtml(marketplaceFallbackProviderText(entry))}</strong></div>
       </div>
+      ${catalogOnly ? `
+        <div class="marketplace-capability-boundary">
+          <strong>这不是当前可用能力</strong>
+          <p>这里展示的是生态目录。只有出现真实安装源、完成安装与账号授权，并通过 Runtime Smoke Test 后，CEO 才能在任务中调用它。</p>
+        </div>
+      ` : ""}
       <div class="marketplace-actions primary-actions">
-        ${configSkillId ? `<button class="btn primary" type="button" data-marketplace-config="${escapeHtml(configSkillId)}">${entry.status === "ready" ? "管理连接" : "开始连接"}</button>` : ""}
+        ${paid ? `<button class="btn primary" type="button" data-marketplace-quote="${escapeHtml(entry.id)}">查看报价</button>` : ""}
+        ${policyBlocked ? "" : catalogOnly ? `<button class="btn" type="button" disabled>尚未接入，不能安装</button>` : configSkillId ? `<button class="btn primary" type="button" data-marketplace-config="${escapeHtml(configSkillId)}">${entry.status === "ready" ? "管理连接" : entry.status === "needs_verification" ? "完成验证" : "开始连接"}</button>` : ""}
+        <button class="btn ${policyBlocked ? "primary" : ""}" type="button" data-workspace-plugin-policy="${escapeHtml(entry.id)}" data-plugin-policy-effect="${policyBlocked ? "allow" : "deny"}">${policyBlocked ? "允许在工作区使用" : "在工作区禁用"}</button>
         ${showInstallControls ? `<button class="btn" type="button" data-marketplace-approval="${escapeHtml(entry.id)}" ${canApproval && !busy ? "" : "disabled"}>${pendingApproval ? "审批待确认" : approvedApproval ? "重新创建审批" : "创建安装审批"}</button>` : ""}
+        ${versionUpdateAvailable ? `<button class="btn primary" type="button" data-published-plugin-update="${escapeHtml(entry.id)}">升级到 ${escapeHtml(entry.latestVersion)}</button>` : ""}
+        ${registryManaged && entry.rollbackAvailable ? `<button class="btn" type="button" data-published-plugin-rollback="${escapeHtml(entry.id)}">回滚上一版本</button>` : ""}
       </div>
       <details class="marketplace-technical-details">
         <summary>
@@ -3895,56 +4472,77 @@ function renderSkillMarketplaceDetail(entry) {
 function renderSkillMarketplaceModal() {
   if (!skillMarketplaceOpen) return "";
   const entries = marketplaceFilteredEntries();
-  if (!skillMarketplaceSelectedId || !entries.some((entry) => entry.id === skillMarketplaceSelectedId)) {
-    skillMarketplaceSelectedId = entries[0]?.id || "";
-    if (skillMarketplaceSelectedId) localStorage.setItem("skillMarketplaceSelectedId", skillMarketplaceSelectedId);
-  }
-  const selected = getSkillMarketplaceEntry(skillMarketplaceSelectedId) || entries[0] || null;
+  const selected = skillMarketplaceSelectedId ? getSkillMarketplaceEntry(skillMarketplaceSelectedId) : null;
   const filters = [
-    ["all", "全部"],
-    ["configured", "已可用"],
-    ["needs_config", "需授权"],
-    ["installable", "可安装"],
-    ["mock_only", "仅测试"],
-    ["media", "媒体"],
-    ["workspace", "办公"],
-    ["documents", "文档"],
-    ["automation", "自动化"],
-    ["data", "数据"],
-    ["commerce", "电商"],
-    ["deployment", "部署"],
-    ["observability", "监控"],
-    ["qa", "QA"],
+    ["all", "全部插件"],
+    ["installed", "已安装"],
   ];
   const stats = getSkillMarketplaceEntries();
+  const categoryLabels = {
+    productivity: "效率与协作", workspace: "效率与协作", automation: "效率与协作",
+    creativity: "创意与内容", media: "创意与内容",
+    development: "开发与数据", data: "开发与数据", qa: "开发与数据",
+    documents: "文档与知识", business: "销售与经营", commerce: "电商与客户服务",
+    deployment: "部署与监控", observability: "部署与监控", identity: "企业管理",
+    core: "lamboo 内置能力",
+  };
+  const categoryOrder = ["效率与协作", "创意与内容", "开发与数据", "文档与知识", "销售与经营", "电商与客户服务", "部署与监控", "企业管理", "lamboo 内置能力"];
+  const groups = new Map();
+  entries.forEach((entry) => {
+    const label = entry.categoryLabel || categoryLabels[entry.category] || "更多插件";
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(entry);
+  });
+  const orderedGroups = [...groups.entries()].sort((a, b) => {
+    const ai = categoryOrder.indexOf(a[0]);
+    const bi = categoryOrder.indexOf(b[0]);
+    return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi) || a[0].localeCompare(b[0]);
+  });
+  const installedEntries = stats.filter((entry) => entry.installed !== false && !["needs_install", "installable", "discoverable"].includes(entry.status));
+  const preferredInstalledIds = ["product_design", "image_generation", "remotion_video"];
+  const installedNames = [
+    ...preferredInstalledIds.map((id) => installedEntries.find((entry) => entry.id === id)).filter(Boolean),
+    ...installedEntries.filter((entry) => (
+      !preferredInstalledIds.includes(entry.id)
+      && entry.category !== "core"
+      && entry.source?.type !== "runtime_registry"
+    )),
+  ].slice(0, 3);
   return `
     <div class="modal-backdrop marketplace-backdrop" data-close-skill-marketplace>
       <article class="readme-modal marketplace-modal" role="dialog" aria-modal="true" aria-label="Skill Marketplace">
         <div class="readme-modal-head marketplace-modal-head">
           <div>
-            <span class="badge ok">Skill Marketplace</span>
-            <h3>第三方能力市场</h3>
-            <p>把外部 API、npm 包、GitHub skill 和本地 Runtime 纳入统一审批、沙箱、版本锁、回滚和 QA 验证。</p>
+            <span class="badge ok">Plugin Marketplace</span>
+            <h3>插件市场</h3>
+            <p>浏览全部插件。只有具备真实安装源的插件才可安装；目录条目不会被当成可执行能力。</p>
           </div>
           <button class="btn small" type="button" data-close-skill-marketplace>关闭</button>
         </div>
-        <div class="marketplace-runtime-strip">
-          <span><strong>${escapeHtml(stats.length)}</strong><small>能力条目</small></span>
-          <span><strong>${escapeHtml(stats.filter((entry) => entry.status === "ready").length)}</strong><small>已可用</small></span>
-          <span><strong>${escapeHtml(stats.filter((entry) => entry.status === "needs_config" || entry.realStatus === "needs_oauth").length)}</strong><small>需授权</small></span>
-          <span><strong>${escapeHtml(stats.filter((entry) => entry.status === "needs_install").length)}</strong><small>需安装</small></span>
+        <div class="marketplace-directory-toolbar">
+          <label class="marketplace-search-box">
+            <span>${lineIcon("search", "mini-icon")}</span>
+            <input type="search" value="${escapeHtml(skillMarketplaceQuery)}" placeholder="搜索插件" data-skill-market-query autocomplete="off">
+          </label>
+          <div class="marketplace-filter-row">
+            ${filters.map(([id, label]) => `<button class="${skillMarketplaceFilter === id ? "active" : ""}" type="button" data-skill-market-filter="${escapeHtml(id)}">${escapeHtml(label)}</button>`).join("")}
+          </div>
+          <div class="marketplace-directory-summary">
+            <span class="marketplace-avatar-stack">${installedNames.map((entry) => renderMarketplacePluginIcon(entry, "marketplace-avatar-icon")).join("")}</span>
+            <span>${installedNames.length ? `当前有效能力 ${escapeHtml(installedNames.map((entry) => entry.name).join("、"))}，另有 ${escapeHtml(Math.max(0, stats.length - installedNames.length))} 个目录条目` : `共 ${escapeHtml(stats.length)} 个插件可浏览`}</span>
+          </div>
         </div>
-        <div class="marketplace-body">
-          <aside class="marketplace-list-panel">
-            <div class="marketplace-filter-row">
-              ${filters.map(([id, label]) => `<button class="${skillMarketplaceFilter === id ? "active" : ""}" type="button" data-skill-market-filter="${escapeHtml(id)}">${escapeHtml(label)}</button>`).join("")}
-            </div>
-            <div class="marketplace-card-list">
-              ${entries.map((entry) => renderSkillMarketplaceCard(entry, selected?.id === entry.id)).join("") || '<div class="marketplace-empty">没有符合筛选条件的能力。</div>'}
-            </div>
-          </aside>
-          ${renderSkillMarketplaceDetail(selected)}
+        <div class="marketplace-directory-scroll" data-scroll-key="skill-marketplace-directory">
+          ${orderedGroups.map(([label, groupEntries]) => `
+            <section class="marketplace-category-section">
+              <div class="marketplace-category-head"><h4>${escapeHtml(label)}</h4><span>${escapeHtml(groupEntries.length)} 个</span></div>
+              <div class="marketplace-card-list">
+                ${groupEntries.map((entry) => renderSkillMarketplaceCard(entry, selected?.id === entry.id)).join("")}
+              </div>
+            </section>
+          `).join("") || '<div class="marketplace-empty">没有找到匹配的插件。</div>'}
         </div>
+        ${selected ? `<div class="marketplace-detail-drawer"><button class="marketplace-detail-close" type="button" data-close-marketplace-detail aria-label="关闭插件详情">×</button>${renderSkillMarketplaceDetail(selected)}</div>` : ""}
       </article>
     </div>
   `;
@@ -4408,8 +5006,33 @@ function resetCeoAssistantConversationMessage() {
   localStorage.removeItem("ceoAssistantMessage");
 }
 
+function isActionableCeoClarification(message = "") {
+  const text = sanitizeCeoAssistantMessage(message).trim();
+  if (!text) return false;
+  const asksForConfirmation = /(?:请|需要).{0,12}确认|以下关键点|是否.{0,80}(?:还是|或者)|[？?]/u.test(text);
+  const hasStructuredQuestion = /(?:^|\n)\s*(?:\d+[.、)）]|[-*•])\s*\S+/mu.test(text);
+  return asksForConfirmation && hasStructuredQuestion;
+}
+
 function getMissionVerifierCeoMessage(mission = {}) {
-  const primaryBlocker = getMissionPlanBlockerDetails(mission)[0];
+  const missionStatus = String(getMissionPlanStatus(mission) || "").toLowerCase();
+  if (!/^(?:waiting_input|waiting_config|waiting_capability|waiting_approval|blocked|failed)$/.test(missionStatus)) return "";
+  const blockerDetails = getMissionPlanBlockerDetails(mission);
+  const primaryBlocker = blockerDetails[0];
+  const inputBlockers = blockerDetails.filter((item) => item.type === "needs_input").slice(0, 6);
+  if (inputBlockers.length) {
+    const list = inputBlockers.map((item, index) => `${index + 1}. ${item.description}`).join("\n");
+    return `任务已暂停，正在等你补充以下信息：\n${list}\n收到后我会从当前任务继续，不会重新丢失上下文。`;
+  }
+  if (primaryBlocker?.type === "needs_connector") {
+    return `任务已暂停。当前需要连接的具体能力是：${primaryBlocker.description}。点击“去连接”会直接打开对应配置，不会只跳到集成中心首页。`;
+  }
+  if (primaryBlocker?.type === "needs_approval") {
+    return `任务已暂停，正在等你确认：${primaryBlocker.description}。`;
+  }
+  if (primaryBlocker?.type === "needs_access") {
+    return `任务已暂停。${primaryBlocker.description}。请在权限设置中确认当前账号角色和安全验证状态。`;
+  }
   if (primaryBlocker?.type === "runtime_error") return `${primaryBlocker.description} 当前任务已停止，不会继续显示为思考中。`;
   const plan = getMissionPlan(mission || {});
   const verification = plan?.verification || {};
@@ -4455,12 +5078,19 @@ function localizeMissionVerifierIssue(issue = {}) {
   if (/EMAIL|SMTP/.test(code) || /smtp|email/i.test(raw)) return "邮件发送配置或收件人信息不完整";
   if (code === "MISSING_RECIPIENT") return "外部发送目标不明确，请指定接收人或接收群";
   if (/DEPLOY|PUBLIC|DOMAIN|HOST/.test(code) || /deployment|domain|host/i.test(raw)) return "公开部署所需的服务器或域名配置不完整";
-  if (/INPUT|INFORMATION|CONTEXT/.test(code)) return "当前任务缺少开始执行所需的输入信息";
-  if (/PERMISSION|AUTH|ACCESS/.test(code)) return "当前任务缺少所需的授权或访问权限";
+  if (/INPUT|INFORMATION/.test(code)) return "当前任务缺少开始执行所需的输入信息";
+  if (code === "MISSING_PERMISSION_TARGET") return "当前计划没有写清要校验的具体权限，CEO 需要重新规划";
+  if (code === "PERMISSION_CONTEXT_MISSING") return "当前计划没有明确由哪个已授权角色执行敏感动作，CEO 需要补全执行边界";
+  if (code === "PERMISSION_CAPABILITY_NOT_READY") return "当前任务声明了权限校验，但对应的身份与权限能力尚未就绪";
+  if (code === "PERMISSION_NOT_GRANTED") return "当前账号角色没有执行该动作的权限";
+  if (/TWO_FACTOR|2FA/.test(code)) return "该敏感动作要求执行人先完成双重验证";
+  if (/AUTHORIZATION|AUTHENTICATION|ACCESS/.test(code)) return "当前任务需要的连接授权尚未就绪";
+  if (/CONTEXT/.test(code)) return "当前任务的执行上下文不完整，需要由 CEO 修正计划";
   return "当前方案缺少必要配置或需要重新规划";
 }
 
 function getMissionFinalCeoMessage(mission = {}) {
+  if (String(getMissionPlanStatus(mission) || "").toLowerCase() !== "completed") return "";
   const readyDeliverables = collectEnterpriseDeliverables(mission)
     .filter((item) => item.action?.status === "ready" && (item.action.href || item.action.action));
   if (readyDeliverables.length) {
@@ -4503,12 +5133,34 @@ function getMissionFinalCeoMessage(mission = {}) {
     const delivery = mission.csArtifact.emailDelivery;
     return `Email delivery is complete. Sent to ${(delivery.recipients || []).join(", ") || "recipients"}.`;
   }
+  if (mission?.completionSummary?.status === "completed" || mission?.workPackageExecution?.passed === true) {
+    const title = mission?.completionSummary?.title || getMissionPlan(mission)?.missionTitle || mission.title || "当前任务";
+    return mission.ceoReply || `已完成「${title}」，交付物已通过执行与验收检查，可以在交付产物中查看。`;
+  }
   return "";
 }
 
 function getCeoAssistantMessage() {
+  if (integrationCredentialProgress?.missionId) {
+    return integrationCredentialProgress.message
+      || (integrationCredentialProgress.stage === "deploying"
+        ? "发布账号已连接，正在继续原任务的部署与验收。"
+        : "已识别当前任务需要的发布凭证，正在安全连接并检查授权。");
+  }
   if (pendingCeoCommand?.prompt) {
-    return `我正在理解这条需求：${pendingCeoCommand.prompt}`;
+    const progress = ceoPlanningProgress?.id === pendingCeoCommand.progressId
+      ? ceoPlanningProgress.current
+      : null;
+    if (progress && !["received", "context", "intent"].includes(String(progress.stage || "").toLowerCase()) && (progress.label || progress.detail)) {
+      return [progress.label, progress.detail].filter(Boolean).join("：");
+    }
+    if (pendingCeoCommand.inputContext?.kind === "mission_clarification") {
+      return `我正在把补充信息并入「${pendingCeoCommand.currentMissionTitle || "当前会话"}」，完成后会从原 Mission 继续。`;
+    }
+    if (pendingCeoCommand.mode === "continue_current") {
+      return `收到，正在继续「${pendingCeoCommand.currentMissionTitle || "当前会话"}」。`;
+    }
+    return "收到，正在处理你的要求。";
   }
   const previewPlan = getMissionPlan(ceoPlanPreviewMission || {}) || getBlueprintMissionPlan(ceoBlueprintPreview || {});
   const previewVerifierMessage = getMissionVerifierCeoMessage(ceoPlanPreviewMission || { missionPlan: previewPlan });
@@ -4517,11 +5169,23 @@ function getCeoAssistantMessage() {
   if (previewReply) return previewReply;
   const mission = getCeoContextMission();
   if (!mission) {
+    const blankConversation = ceoDraftIsNew || !(state?.missions || []).length;
     return ceoAssistantDirectReply
-      || ceoAssistantMessage
+      || (blankConversation
+        ? "这是一个全新的会话。直接告诉我你想完成的结果，不会混入其他 Mission。"
+        : ceoAssistantMessage)
       || "我在这里。直接告诉我你想完成的结果，我会先理解，再决定是否派发给员工。";
   }
+  if (missionExecution?.missionId === mission.id) {
+    return missionExecution.resumedFromClarification
+      ? "补充信息已接收，原 Mission 已解除阻塞并继续执行。你可以在全景和任务视图查看员工与工作包进度。"
+      : "计划已通过校验，团队已经开始执行。你可以在全景和任务视图查看员工与工作包进度。";
+  }
   const plan = getMissionPlan(mission || {});
+  // Compatibility for missions created before clarification replies were
+  // persisted back into the MissionPlan. Never let stale verifier blockers hide
+  // the CEO's newest, explicit questions to the owner.
+  if (isActionableCeoClarification(ceoAssistantDirectReply)) return ceoAssistantDirectReply;
   const verifierMessage = getMissionVerifierCeoMessage(mission || {});
   if (verifierMessage) return verifierMessage;
   const finalReply = getMissionFinalCeoMessage(mission || {});
@@ -4722,20 +5386,52 @@ function sanitizeCeoAssistantMessage(message = "") {
 function renderCeoFloatingAssistant() {
   if (!getProfilePreferences().showCeoPet) return "";
   if (["integrations", "customerService", "settings", "profile"].includes(activeTab)) return "";
-  const mission = getCeoContextMission();
+  const mission = getCeoDisplayMission();
+  const primaryBlocker = getMissionPlanBlockerDetails(mission || {})[0] || null;
   const finalMessage = getMissionFinalCeoMessage(mission || {});
   const assistantMessage = sanitizeCeoAssistantMessage(getCeoAssistantMessage());
   const message = assistantMessage || finalMessage;
   const showDeliveryLink = Boolean(finalMessage && message === finalMessage && !pendingCeoCommand);
-  const capabilityActivity = renderCeoCapabilityActivity();
-  const approvalCard = renderCeoSkillApprovalCard();
-  const deploymentChoiceCard = renderCeoDeploymentChoiceCard();
-  const animationState = pendingCeoCommand
+  const capabilityActivity = pendingCeoCommand ? "" : renderCeoCapabilityActivity();
+  const approvalCard = pendingCeoCommand ? "" : renderCeoSkillApprovalCard();
+  const deploymentChoiceCard = pendingCeoCommand ? "" : renderCeoDeploymentChoiceCard();
+  const missionIsExecuting = Boolean(mission?.id && missionExecution?.missionId === mission.id);
+  const integrationIsProgressing = Boolean(mission?.id && integrationCredentialProgress?.missionId === mission.id);
+  const animationState = integrationIsProgressing
+    ? "working"
+    : pendingCeoCommand
     ? "thinking"
-    : (/blocked|failed|error/i.test(String(mission?.status || "")) ? "blocked" : (finalMessage ? "done" : "idle"));
+    : missionIsExecuting
+      ? "working"
+      : (primaryBlocker || /blocked|failed|error|waiting_input|needs_input/i.test(String(mission?.status || "")) ? "blocked" : (finalMessage ? "done" : "idle"));
+  const assistantStatus = integrationIsProgressing
+    ? (integrationCredentialProgress?.stage === "deploying" ? "部署中" : "配置中")
+    : pendingCeoCommand
+    ? "思考中"
+    : missionIsExecuting
+      ? "执行中"
+      : (primaryBlocker?.type === "needs_input"
+      ? "待补充"
+      : primaryBlocker?.type === "needs_connector"
+        ? "待连接"
+        : primaryBlocker?.type === "needs_approval"
+          ? "待确认"
+          : primaryBlocker
+            ? "受阻"
+            : "在线");
+  const blockerAction = !integrationIsProgressing && primaryBlocker && mission?.id
+    ? `<button
+        class="ceo-floating-blocker-action"
+        type="button"
+        data-mission-blocker-action="${escapeHtml(primaryBlocker.actionKind || "review_plan")}"
+        data-mission-id="${escapeHtml(mission.id)}"
+        data-blocker-target="${escapeHtml(primaryBlocker.actionTarget || "")}"
+        data-blocker-description="${escapeHtml(primaryBlocker.description || "")}"
+      >${escapeHtml(primaryBlocker.buttonLabel || "立即处理")}</button>`
+    : "";
   const style = `left:${Math.round(ceoAssistantPosition.left)}px;top:${Math.round(ceoAssistantPosition.top)}px;`;
   return `
-    <aside class="ceo-floating-assistant ${pendingCeoCommand ? "thinking" : ""} ${ceoAssistantMobileExpanded ? "mobile-expanded" : ""}" style="${style}" data-ceo-assistant>
+    <aside class="ceo-floating-assistant ${pendingCeoCommand ? "thinking" : ""} ${missionIsExecuting || integrationIsProgressing ? "executing" : ""} ${ceoAssistantMobileExpanded ? "mobile-expanded" : ""}" style="${style}" data-ceo-assistant>
       <button class="ceo-floating-avatar" type="button" data-ceo-assistant-drag data-ceo-animation data-ceo-rive-contract="/assets/office/ceo-rive-contract.json" data-ceo-animation-state="${animationState}" aria-label="打开 CEO 小助手消息" aria-expanded="${ceoAssistantMobileExpanded ? "true" : "false"}">
         <canvas class="ceo-rive-canvas" data-ceo-rive-canvas hidden aria-hidden="true"></canvas>
         <span class="agent-avatar-sprite ceo" data-ceo-frame-fallback data-animation-state="${animationState}" aria-hidden="true"></span>
@@ -4743,9 +5439,10 @@ function renderCeoFloatingAssistant() {
       <div class="ceo-floating-bubble">
         <div class="ceo-floating-head">
           <strong>CEO</strong>
-          <span>${pendingCeoCommand ? "思考中" : "在线"}</span>
+          <span>${assistantStatus}</span>
         </div>
         <p>${escapeHtml(message)}${showDeliveryLink ? ` <button class="ceo-inline-delivery-link" type="button" data-open-ceo-deliverables="${escapeHtml(mission?.id || "")}">交付产物</button></p>` : "</p>"}
+        ${blockerAction}
         ${deploymentChoiceCard}
         ${approvalCard}
         ${capabilityActivity}
@@ -5601,7 +6298,7 @@ function renderOfficeAgentInspector() {
   const department = (organization.departments || []).find((item) => item.id === employee.departmentId) || {};
   const role = (organization.roleTemplates || []).find((item) => item.id === employee.roleId) || {};
   const runtimeState = organization.runtime?.employeeStates?.[employee.id] || {};
-  const mission = ceoPlanPreviewMission || getCeoContextMission() || {};
+  const mission = getCeoDisplayMission() || {};
   const assignment = getOfficeAssignments(mission).find((item) => (
     item.agentInstanceId === employee.id || item.roleId === employee.roleId
   )) || null;
@@ -5721,6 +6418,7 @@ function renderShell(content) {
           <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="${sidebarCollapsed ? "展开导航" : "收起导航"}">
             <span>${sidebarCollapsed ? "展开" : "收起侧栏"}</span>
           </button>
+          ${activeTab === "ceo" ? renderCeoSidebarActivityTrace(getCeoDisplayMission() || {}) : ""}
         </aside>
         <main class="main" data-page="${escapeHtml(activeMeta.id)}">
           <div class="main-content">${content}</div>
@@ -5865,6 +6563,20 @@ async function startIntegrationConnection(skillId = "") {
           : "请确认权限，并按引导完成当前企业专属授权。",
       statusTone: payload.session?.status === "connected" ? "ok" : "warn",
     });
+    if (payload.session?.strategy === "official_oauth" && payload.session?.authorizationUrl) {
+      // Continue the owner's Connect action through a real same-page link.
+      // Some embedded browsers defer location.assign after the async session
+      // request, which leaves the owner on an unnecessary second-step card.
+      const authorizationLink = document.createElement("a");
+      authorizationLink.href = payload.session.authorizationUrl;
+      authorizationLink.target = "_self";
+      authorizationLink.rel = "noreferrer";
+      authorizationLink.hidden = true;
+      document.body.appendChild(authorizationLink);
+      authorizationLink.click();
+      authorizationLink.remove();
+      return;
+    }
   } catch (error) {
     skillConfigModal = {
       ...(skillConfigModal || {}),
@@ -6030,7 +6742,9 @@ async function refreshIntegrationConnection(sessionId = "") {
   if (!sessionId) return;
   const payload = await api(`/api/integrations/connections/${encodeURIComponent(sessionId)}`);
   updateIntegrationConnectionFromPayload(payload, {
-    statusText: payload.session?.verification?.message || "官方授权已返回，请继续选择账号资源。",
+    statusText: payload.session?.error?.message
+      || payload.session?.verification?.message
+      || "官方授权已返回，请继续选择账号资源。",
     statusTone: payload.session?.status === "connected" ? "ok" : "warn",
   });
 }
@@ -6038,9 +6752,19 @@ async function refreshIntegrationConnection(sessionId = "") {
 async function resumeIntegrationConnectionFromUrl() {
   const url = new URL(window.location.href);
   const sessionId = url.searchParams.get("integrationConnection");
-  if (!sessionId) return;
+  const callbackError = url.searchParams.get("integrationConnectionError");
+  if (!sessionId && !callbackError) return;
   url.searchParams.delete("integrationConnection");
+  url.searchParams.delete("integrationConnectionError");
   window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+  if (!sessionId) {
+    integrationWorkbenchNotice = {
+      tone: "blocked",
+      title: "官方授权未完成",
+      message: "请返回集成中心重新连接；已经填写的平台配置不需要重复填写。",
+    };
+    return;
+  }
   try {
     await refreshIntegrationConnection(sessionId);
     activeTab = "integrations";
@@ -6146,7 +6870,7 @@ async function resumeMissionAfterIntegrationConfiguration(missionId = "", plugin
 
 function renderCeo() {
   const missions = state.missions || [];
-  const selectedMission = ceoPlanPreviewMission || getCeoContextMission();
+  const selectedMission = getCeoDisplayMission();
   ceoWorkspaceView = getCeoWorkspaceView();
   return `
     <section class="ceo-workbench ceo-mission-desk workspace-view-${escapeHtml(ceoWorkspaceView)} ${ceoOpsDrawers.length ? "ops-drawer-open" : ""} ${ceoOpsMotion === "opening" ? "ops-drawer-enter" : ""} ${ceoOpsMotion === "closing" ? "ops-drawer-closing" : ""}" data-ceo-workspace-current="${escapeHtml(ceoWorkspaceView)}">
@@ -6158,6 +6882,50 @@ function renderCeo() {
       </aside>
     </section>
   `;
+}
+
+function getPendingCeoCommandMission() {
+  if (!pendingCeoCommand) return null;
+  const prompt = String(pendingCeoCommand.prompt || "").trim();
+  const continuing = pendingCeoCommand.mode === "continue_current";
+  const clarifying = pendingCeoCommand.inputContext?.kind === "mission_clarification";
+  const currentTitle = String(pendingCeoCommand.currentMissionTitle || "").trim();
+  const planningTitle = clarifying
+    ? `CEO 正在整合「${currentTitle || "当前会话"}」的补充信息`
+    : continuing
+      ? `CEO 正在继续「${currentTitle || "当前会话"}」`
+      : "CEO 正在规划新会话";
+  return {
+    id: "pending_ceo_command",
+    title: planningTitle,
+    goal: prompt,
+    founderInput: prompt,
+    status: "planning",
+    createdAt: "",
+    updatedAt: "",
+    pendingCommand: true,
+    missionPlan: {
+      missionTitle: planningTitle,
+      missionType: "planning",
+      relationToPrevious: continuing ? (clarifying ? "follow_up_clarification" : "follow_up") : "new",
+      shouldCreateNewMission: !continuing,
+      understanding: prompt,
+      ceoReply: clarifying
+        ? "CEO 正在把老板补充的事实并入当前会话，然后重新检查阻塞项。"
+        : continuing
+          ? "CEO 正在当前会话中理解这条跟进要求，不会创建新的 Mission。"
+          : "CEO 正在理解目标、核对上下文并组建本次任务团队。",
+      tasks: [],
+      deliverables: [],
+      blockingConfig: [],
+      missingInformation: [],
+      verification: { status: "planning", issues: [] },
+    },
+  };
+}
+
+function getCeoDisplayMission() {
+  return getPendingCeoCommandMission() || ceoPlanPreviewMission || getCeoContextMission();
 }
 
 function renderEnterpriseMissionEmpty() {
@@ -6186,6 +6954,11 @@ function getMissionPlanValue(plan = {}, keys = [], fallback = "-") {
 }
 
 function getMissionPlanStatus(mission = {}) {
+  if (integrationCredentialProgress?.missionId === mission.id) {
+    return integrationCredentialProgress?.stage === "deploying" ? "deploying" : "configuring";
+  }
+  const lifecycleStatus = String(mission.lifecycle?.status || "").trim().toLowerCase();
+  if (lifecycleStatus) return lifecycleStatus;
   const plan = getMissionPlan(mission);
   const blockers = getMissionPlanBlockers(mission);
   const runtimeStatus = String(
@@ -6198,10 +6971,14 @@ function getMissionPlanStatus(mission = {}) {
   return plan?.verification?.status || mission.status || "ready";
 }
 
+function missionIsBlocked(mission = {}) {
+  return /blocked|failed|error/i.test(getMissionPlanStatus(mission));
+}
+
 function enterpriseStatusTone(status = "") {
   const text = String(status || "").toLowerCase();
   if (/done|ready|completed|success|active|passed/.test(text)) return "ok";
-  if (/running|executing|dispatch|generating/.test(text)) return "blue";
+  if (/running|executing|dispatch|generating|configuring|deploying|connecting/.test(text)) return "blue";
   if (/blocked|failed|error|danger|missing/.test(text)) return "danger";
   if (/queued|waiting|pending|planned|paused|review/.test(text)) return "warn";
   return "muted";
@@ -6213,7 +6990,7 @@ function renderEnterpriseStatus(status = "", label = status) {
 
 function statusClassName(status = "") {
   const text = String(status || "waiting").toLowerCase();
-  if (/running|executing|dispatch|generating/.test(text)) return "running";
+  if (/running|executing|dispatch|generating|configuring|deploying|connecting/.test(text)) return "running";
   if (/done|ready|completed|success|passed|active/.test(text)) return "done";
   if (/blocked|failed|error|danger|missing/.test(text)) return "blocked";
   if (/queued|waiting|pending|planned|paused|review/.test(text)) return "waiting";
@@ -6227,12 +7004,16 @@ function renderWorkerAvatarThumb(stageKey = "design", status = "waiting") {
 
 function renderCeoBrainHeaderActions(mission = null) {
   const plan = mission ? getMissionPlan(mission) : null;
-  const canOpenBlueprint = Boolean(plan || ceoBlueprintPreview || ceoBlueprintError);
+  const verifierPending = Boolean(mission?.pendingCommand);
+  const canOpenBlueprint = !verifierPending && Boolean(plan || ceoBlueprintPreview || ceoBlueprintError);
   const blockers = mission ? getMissionPlanBlockers(mission) : [];
   const status = mission ? getMissionPlanStatus(mission) : "ready";
-  const verifierOk = Boolean(mission) && !blockers.length && !/blocked|failed|error|danger/i.test(String(status || ""));
+  const verifierOk = Boolean(mission) && !verifierPending && !blockers.length && !/blocked|failed|error|danger/i.test(String(status || ""));
+  const verifierClass = verifierPending ? "pending" : (verifierOk ? "ok" : "blocked");
+  const verifierLabel = verifierPending ? "Plan Verifier 等待计划" : (verifierOk ? "Plan Verifier 已通过" : "Plan Verifier 未通过");
   return `
     <div class="ceo-brain-actions">
+      ${renderCeoConversationControl()}
       ${renderCeoWorkspaceModeControl()}
       ${
         canOpenBlueprint
@@ -6240,7 +7021,53 @@ function renderCeoBrainHeaderActions(mission = null) {
           : ""
       }
       <span class="soft-pill purple ceo-brain-pill"><span class="ceo-cartoon-icon ${isCeoWorking() ? "running" : ""}" aria-hidden="true"></span>CEO Brain</span>
-      ${mission ? `<span class="ceo-verifier-dot ${verifierOk ? "ok" : "blocked"}" title="${verifierOk ? "Plan Verifier 已通过" : "Plan Verifier 未通过"}" aria-label="${verifierOk ? "Plan Verifier 已通过" : "Plan Verifier 未通过"}"></span>` : ""}
+      ${mission ? `<span class="ceo-verifier-dot ${verifierClass}" title="${verifierLabel}" aria-label="${verifierLabel}"></span>` : ""}
+    </div>
+  `;
+}
+
+function getCeoConversationLabel(mission = {}) {
+  const title = String(mission.title || getMissionPlan(mission)?.missionTitle || "未命名会话").trim();
+  const status = String(getMissionPlanStatus(mission) || "").toLowerCase();
+  const suffix = /waiting_config|configuring|connecting/.test(status)
+    ? " · 配置中"
+    : /deploying/.test(status)
+      ? " · 部署中"
+      : /waiting_capability/.test(status)
+        ? " · 获取能力中"
+        : /waiting_approval/.test(status)
+          ? " · 待审批"
+          : /waiting_input|blocked|needs_input/.test(status)
+            ? " · 待处理"
+            : /verifying|reviewing/.test(status)
+              ? " · 验收中"
+              : /delivering/.test(status)
+                ? " · 交付中"
+                : /running|queued|ready|executing|planning/.test(status)
+                  ? " · 进行中"
+                  : /completed|done|accepted/.test(status)
+                    ? " · 已完成"
+                    : /paused/.test(status)
+                      ? " · 已暂停"
+                      : /failed/.test(status)
+                        ? " · 执行失败"
+                        : "";
+  return `${truncateText(title, 28)}${suffix}`;
+}
+
+function renderCeoConversationControl() {
+  const missions = (state?.missions || []).slice(0, 50);
+  const currentValue = ceoDraftIsNew ? "__new__" : (selectedMissionId || missions[0]?.id || "__new__");
+  return `
+    <div class="ceo-conversation-control" aria-label="CEO 会话">
+      <button class="ceo-new-conversation" type="button" data-new-ceo-conversation ${busy ? "disabled" : ""} title="新建一个独立 Mission 会话" aria-label="新建会话">＋</button>
+      <label class="ceo-conversation-picker">
+        <span class="sr-only">当前会话</span>
+        <select data-ceo-conversation-select aria-label="当前 Mission 会话" ${busy ? "disabled" : ""}>
+          <option value="__new__" ${currentValue === "__new__" ? "selected" : ""}>新会话 · 尚未派发</option>
+          ${missions.map((item) => `<option value="${escapeHtml(item.id)}" ${currentValue === item.id ? "selected" : ""}>${escapeHtml(getCeoConversationLabel(item))}</option>`).join("")}
+        </select>
+      </label>
     </div>
   `;
 }
@@ -6306,7 +7133,6 @@ function renderEnterpriseMissionDesk(mission = {}) {
         </div>
         ${renderCeoBrainHeaderActions(mission)}
       </div>
-      ${renderPendingCeoCommand()}
       ${renderEnterpriseTaskSplit(mission)}
       ${renderPixelCeoCommandPanel(mission)}
     </section>
@@ -6316,12 +7142,15 @@ function renderEnterpriseMissionDesk(mission = {}) {
 function renderPendingCeoCommand() {
   if (!pendingCeoCommand) return "";
   const attachments = pendingCeoCommand.attachments || [];
+  const clarifying = pendingCeoCommand.inputContext?.kind === "mission_clarification";
+  const continuing = pendingCeoCommand.mode === "continue_current";
+  const actionLabel = clarifying ? "CEO 正在整合补充信息" : (continuing ? "CEO 正在继续当前会话" : "CEO 正在创建新会话");
   return `
     <article class="ceo-desk-block ceo-pending-command">
       <div class="desk-block-icon icon-brain"></div>
       <div class="desk-block-body">
         <div class="desk-block-head">
-          <strong>CEO 正在处理刚刚的指令</strong>
+          <strong>${escapeHtml(actionLabel)}</strong>
           ${renderEnterpriseStatus("running", "规划中")}
         </div>
         <p>${escapeHtml(pendingCeoCommand.prompt || "")}</p>
@@ -6329,6 +7158,265 @@ function renderPendingCeoCommand() {
       </div>
       <time>${escapeHtml(pendingCeoCommand.startedAt || "")}</time>
     </article>
+  `;
+}
+
+function getCeoPlanningProgressPresentation() {
+  const progress = ceoPlanningProgress || {};
+  const events = Array.isArray(progress.events) ? progress.events : [];
+  const current = progress.current || events[events.length - 1] || {
+    stage: "received",
+    label: "已接收需求",
+    detail: "正在建立本次规划上下文。",
+    status: "running",
+  };
+  const eventIndex = new Map(events.map((event, index) => [String(event.stage || ""), index]));
+  const currentIndex = Math.max(0, eventIndex.get(String(current.stage || "")) ?? events.length - 1);
+  const stepDefinitions = [
+    { id: "context", label: "读取指令、附件与当前会话", stages: ["received", "context"] },
+    { id: "intent", label: "理解本次要求", stages: ["intent", "intent_ready"] },
+    { id: "planning", label: "生成跨部门 Mission Plan", stages: ["planning"] },
+    { id: "verifying", label: "校验计划并在必要时内部修订", stages: ["verifying", "revising", "verified"] },
+    { id: "materializing", label: "建立任务或给出明确阻塞", stages: ["materializing", "completed", "blocked", "failed"] },
+  ];
+  const steps = stepDefinitions.map((step) => {
+    const matchedIndexes = step.stages.map((stage) => eventIndex.get(stage)).filter((index) => Number.isInteger(index));
+    const matchedIndex = matchedIndexes.length ? Math.max(...matchedIndexes) : -1;
+    const active = step.stages.includes(String(current.stage || "")) && !["completed", "blocked", "failed"].includes(String(progress.status || ""));
+    const done = matchedIndex >= 0 && !active && matchedIndex <= currentIndex;
+    return { ...step, state: active ? "active" : done ? "done" : "pending" };
+  });
+  return { progress, current, steps };
+}
+
+function renderCeoPlanningProgress({ compact = false } = {}) {
+  const { current, steps } = getCeoPlanningProgressPresentation();
+  return `
+    <section class="ceo-planning-progress ${compact ? "compact" : ""}" aria-live="polite" aria-label="CEO 实时规划进度">
+      <div class="ceo-planning-progress-current">
+        <span class="ceo-planning-pulse" aria-hidden="true"></span>
+        <div>
+          <strong>${escapeHtml(current.label || "CEO 正在规划")}</strong>
+          <p>${escapeHtml(current.detail || "当前请求仍在处理中，完成后会直接进入任务或显示准确阻塞。")}</p>
+        </div>
+      </div>
+      <ol>
+        ${steps.map((step) => `<li class="${step.state}"><span aria-hidden="true"></span><em>${escapeHtml(step.label)}</em></li>`).join("")}
+      </ol>
+    </section>
+  `;
+}
+
+function translateOrganizationActivity(run = {}, log = {}) {
+  const raw = cleanDisplayText(log.message || "").trim();
+  if (!raw) return null;
+  if (/DeepSeek base URL|Model key source|(?:Design|Craft) provider\s*:|HTTP client/i.test(raw)) return null;
+  if (/Codex output root|Codex workdir|Codex stderr/i.test(raw)) return null;
+  if (/Codex CLI completed/i.test(raw)) {
+    return { action: "完成受控代码执行", detail: run.goal || run.expectedOutput || "已返回结构化产物。", status: "working" };
+  }
+  if (/(?:Gemini|DeepSeek) completed with model=/i.test(raw)) {
+    return { action: "完成模型任务", detail: run.goal || run.expectedOutput || "已生成结构化工作结果。", status: "working" };
+  }
+  if (/^已编辑并保存文件：/u.test(raw)) {
+    return { action: "编辑并保存文件", detail: raw.replace(/^已编辑并保存文件：/u, ""), status: "working" };
+  }
+  if (/^工作摘要：/u.test(raw)) {
+    return { action: "更新工作摘要", detail: raw.replace(/^工作摘要：/u, ""), status: "done" };
+  }
+  const match = raw.match(/\s(queued|waiting|blocked|running|rework_required|done|failed)$/i);
+  if (match) {
+    const status = match[1].toLowerCase();
+    const presentation = {
+      queued: ["接收工作包", "已加入执行队列。", "thinking"],
+      waiting: ["等待前置任务", run.blockedBy?.length ? `等待：${run.blockedBy.join("、")}` : "依赖完成后会自动开始。", "thinking"],
+      running: ["思考并执行工作包", run.goal || run.expectedOutput || "正在处理当前任务。", "working"],
+      rework_required: ["按验收意见内部修订", run.acceptanceReport?.summary || run.goal || "修正未通过的验收项。", "reviewing"],
+      done: ["完成工作包", run.outputSummary || run.artifactTitle || run.goal || "工作结果已提交验收。", "done"],
+      blocked: ["工作包受阻", run.error?.message || run.goal || "等待处理明确阻塞项。", "blocked"],
+      failed: ["工作包失败", run.error?.message || run.goal || "执行失败，已保留证据。", "blocked"],
+    }[status];
+    return presentation ? { action: presentation[0], detail: presentation[1], status: presentation[2] } : null;
+  }
+  return { action: "记录执行进展", detail: raw, status: String(log.level || "").toLowerCase() === "error" ? "blocked" : "working" };
+}
+
+function buildCeoMissionActivityTrace(mission = {}) {
+  const organization = getOrganizationRuntime();
+  const roster = organization.roster || [];
+  const departments = organization.departments || [];
+  const ceo = roster.find((employee) => employee.roleId === "ceo") || {
+    id: "ceo",
+    displayName: "Eon",
+    title: "CEO",
+    roleId: "ceo",
+    spriteKey: "ceo",
+    departmentId: "executive",
+  };
+  const rows = [];
+  const add = ({ key = "", at = "", employee = ceo, action = "", detail = "", status = "thinking" } = {}) => {
+    const cleanAction = cleanDisplayText(action).trim();
+    const cleanDetail = cleanDisplayText(detail).trim();
+    if (!cleanAction && !cleanDetail) return;
+    const department = departments.find((item) => item.id === employee?.departmentId) || {};
+    rows.push({
+      key: key || `${employee?.id || "ceo"}:${at}:${cleanAction}:${cleanDetail}`,
+      at: at || mission.updatedAt || mission.createdAt || new Date().toISOString(),
+      employee,
+      department,
+      action: cleanAction || "更新执行进展",
+      detail: cleanDetail,
+      status,
+    });
+  };
+
+  const planningEvents = [
+    ...(Array.isArray(mission.ceoActivityEvents) ? mission.ceoActivityEvents : []),
+    ...(pendingCeoCommand && Array.isArray(ceoPlanningProgress?.events) ? ceoPlanningProgress.events : []),
+  ];
+  if (integrationCredentialProgress?.missionId === mission.id) {
+    planningEvents.push({
+      stage: "configuration",
+      label: integrationCredentialProgress?.stage === "deploying" ? "继续原 Mission 部署" : "连接发布服务",
+      detail: integrationCredentialProgress?.message || "正在安全处理当前任务需要的连接配置。",
+      status: "running",
+      at: new Date().toISOString(),
+    });
+  }
+  planningEvents.forEach((event, index) => add({
+    key: `planning:${event.at || index}:${event.stage || index}`,
+    at: event.at || mission.createdAt,
+    employee: ceo,
+    action: event.label || "CEO 规划任务",
+    detail: event.detail || "",
+    status: ["blocked", "failed"].includes(String(event.status || "").toLowerCase()) ? "blocked" : event.stage === "completed" ? "done" : "thinking",
+  }));
+
+  (Array.isArray(mission.events) ? mission.events : []).forEach((event, index) => {
+    const status = String(event.status || "").toLowerCase();
+    add({
+      key: `mission-event:${event.id || index}`,
+      at: event.at || mission.updatedAt || mission.createdAt,
+      employee: ceo,
+      action: event.message || event.code || "更新 Mission 状态",
+      detail: event.code && event.message ? event.code : "",
+      status: /blocked|failed/.test(status)
+        ? "blocked"
+        : /completed/.test(status)
+          ? "done"
+          : /verifying/.test(status)
+            ? "reviewing"
+            : /executing|delivering/.test(status)
+              ? "working"
+              : "thinking",
+    });
+  });
+
+  const internalRepair = getMissionPlan(mission)?.verification?.internalRepair || {};
+  (Array.isArray(internalRepair.history) ? internalRepair.history : []).forEach((repair, index) => add({
+    key: `repair:${repair.checkedAt || index}:${repair.attempt || index}`,
+    at: repair.checkedAt || mission.updatedAt || mission.createdAt,
+    employee: ceo,
+    action: `内部修订计划 · 第 ${repair.attempt || index + 1} 次`,
+    detail: (repair.issueCodes || []).length
+      ? `修正校验项：${repair.issueCodes.join("、")}`
+      : `校验状态：${repair.deterministicStatus || "已重新检查"}`,
+    status: repair.deterministicStatus === "ready" ? "done" : "reviewing",
+  }));
+
+  (state?.organizationRuns || [])
+    .filter((run) => mission.id && String(run.missionId || "") === String(mission.id))
+    .forEach((run) => {
+      const employee = roster.find((item) => item.id === run.employeeId)
+        || roster.find((item) => item.displayName === run.agentName)
+        || {
+          id: run.employeeId || run.roleId || run.workPackageId || "worker",
+          displayName: run.agentName || run.roleTitle || "AI 员工",
+          title: run.roleTitle || "AI 员工",
+          roleId: run.roleId || "",
+          spriteKey: normalizeStageKey(run.stageKey) || "cs",
+          departmentId: run.departmentId || "",
+        };
+      const logs = Array.isArray(run.logs) ? run.logs : [];
+      if (!logs.length) {
+        add({
+          key: `run:${run.id || run.workPackageId}:${run.updatedAt || ""}`,
+          at: run.updatedAt || run.createdAt,
+          employee,
+          action: run.status === "done" ? "完成工作包" : "接收工作包",
+          detail: run.outputSummary || run.goal || run.expectedOutput || "",
+          status: run.status === "done" ? "done" : ["blocked", "failed"].includes(run.status) ? "blocked" : "thinking",
+        });
+      }
+      logs.forEach((log, index) => {
+        const translated = translateOrganizationActivity(run, log);
+        if (!translated) return;
+        add({
+          key: `log:${run.id || run.workPackageId}:${log.at || index}:${index}`,
+          at: log.at || run.updatedAt || run.createdAt,
+          employee,
+          ...translated,
+        });
+      });
+    });
+
+  if (mission?.completionSummary?.status === "completed" || mission?.workPackageExecution?.passed === true) {
+    add({
+      key: `completion:${mission.completionSummary?.completedAt || mission.updatedAt}`,
+      at: mission.completionSummary?.completedAt || mission.workPackageExecution?.completedAt || mission.updatedAt,
+      employee: ceo,
+      action: "Mission 已完成并通过验收",
+      detail: mission.ceoReply || `「${mission.completionSummary?.title || mission.title || "当前任务"}」已可交付。`,
+      status: "done",
+    });
+  }
+
+  const seen = new Set();
+  return rows
+    .sort((left, right) => (Date.parse(right.at || "") || 0) - (Date.parse(left.at || "") || 0))
+    .filter((row) => {
+      const signature = `${row.key}:${row.employee?.id || ""}:${row.action}:${row.detail}`;
+      if (seen.has(signature)) return false;
+      seen.add(signature);
+      return true;
+    });
+}
+
+function renderCeoSidebarActivityTrace(mission = {}) {
+  const activities = buildCeoMissionActivityTrace(mission);
+  if (!activities.length) return "";
+  // Execution Live is a current-state surface, not a history log. The trace
+  // builder keeps full audit history for Tasks/Deliverables, while the sidebar
+  // deliberately renders only the newest step and replaces it in place as the
+  // sequential Mission moves forward.
+  const currentActivity = activities[0];
+  const running = ["thinking", "working", "reviewing"].includes(currentActivity.status);
+  const statusLabel = {
+    thinking: "正在思考",
+    working: "正在执行",
+    reviewing: "正在验收",
+    blocked: "当前受阻",
+    done: "本步完成",
+  }[currentActivity.status] || "正在处理";
+  return `
+    <section class="ceo-sidebar-activity" aria-label="当前执行实况" aria-live="polite">
+      <div class="ceo-sidebar-activity-head">
+        <span class="ceo-activity-head-icon ${running ? "running" : ""}"></span>
+        <span><strong>执行实况</strong><small>${escapeHtml(statusLabel)}</small></span>
+      </div>
+      <div class="ceo-sidebar-activity-list">
+        <article class="ceo-sidebar-activity-item ${escapeHtml(currentActivity.status)}">
+            <div class="ceo-activity-avatar" style="--activity-accent:${escapeHtml(currentActivity.department?.accent || "#2563eb")}">
+              <span class="office-agent-sprite sprite-${escapeHtml(officeSpriteKey(currentActivity.employee))}" style="--role-accent:${escapeHtml(officeRoleAccent(currentActivity.employee))}"></span>
+            </div>
+            <div class="ceo-activity-copy">
+              <div><strong>${escapeHtml(currentActivity.employee?.displayName || "AI 员工")}</strong><small>${escapeHtml(currentActivity.employee?.title || currentActivity.employee?.roleTitle || "")}</small><time>${escapeHtml(formatTime(currentActivity.at))}</time></div>
+              <b>${escapeHtml(currentActivity.action)}</b>
+              ${currentActivity.detail ? `<p>${escapeHtml(currentActivity.detail)}</p>` : ""}
+            </div>
+          </article>
+      </div>
+    </section>
   `;
 }
 
@@ -6352,25 +7440,47 @@ function renderPixelCeoCommandPanel(selectedMission) {
     `
     : "";
   const attachmentUploading = uploadingAttachments.some((file) => file.status === "uploading");
-  const pendingPrompt = cleanInputDraft(pendingCeoCommand?.prompt || "");
+  const commandQueued = Boolean(queuedCeoCommand);
+  const canQueueDuringExecution = Boolean(busy && missionExecution && !pendingCeoCommand && !commandQueued);
+  const composerBlocked = Boolean(pendingCeoCommand || commandQueued || (busy && !canQueueDuringExecution));
+  const pendingPrompt = cleanInputDraft(pendingCeoCommand?.prompt || queuedCeoCommand?.prompt || ceoPromptDraft || "");
+  const inputContext = getCeoInputContextForMission(selectedMission?.id || "");
+  const promptField = `
+    <textarea
+      class="field mission-input"
+      name="prompt"
+      placeholder="继续输入补充事实、纠正 CEO 的理解，或直接提出新的要求..."
+      ${pendingCeoCommand || commandQueued ? "readonly" : ""}
+    >${escapeHtml(pendingPrompt)}</textarea>
+  `;
+  const contextualPromptField = inputContext
+    ? `
+      <div class="mission-context-composer has-context" data-ceo-input-context="mission_clarification">
+        <div
+          class="mission-input-context-tag"
+          title="${escapeHtml(inputContext.description || "当前 Mission 等待补充信息")}"
+        >
+          <span>补充信息</span>
+          <button type="button" data-remove-ceo-input-context aria-label="删除补充信息标签">×</button>
+        </div>
+        ${promptField}
+      </div>
+    `
+    : promptField;
   return `
     <section class="pixel-ceo-command">
       <h3>自然语言指令（与 CEO 对话）</h3>
-      <form id="missionForm" class="pixel-ceo-form ${attachmentItems.length ? "has-attachments" : ""} ${attachmentUploading ? "is-uploading-attachment" : ""}">
-        <textarea
-          class="field mission-input"
-          name="prompt"
-          placeholder="继续输入您的需求，例如：把清单同步到企业微信 / 增加线索 24 小时未跟进监控 / 调整阈值..."
-        >${escapeHtml(pendingPrompt)}</textarea>
+      <form id="missionForm" class="pixel-ceo-form ${inputContext ? "has-input-context" : ""} ${attachmentItems.length ? "has-attachments" : ""} ${attachmentUploading ? "is-uploading-attachment" : ""} ${pendingCeoCommand ? "is-dispatching" : ""} ${commandQueued ? "is-command-queued" : ""}">
+        ${contextualPromptField}
+        ${attachmentList}
         <div class="pixel-command-actions">
           <div>
             <button class="btn small" type="button" data-preview-blueprint ${busy ? "disabled" : ""}>引用资源</button>
             <button class="btn small" type="button" data-trigger-file-upload ${busy || attachmentUploading ? "disabled" : ""}>${attachmentUploading ? "上传中..." : "上传文件"}</button>
             <input id="ceoFileInput" type="file" multiple hidden />
           </div>
-          <button class="btn primary" type="submit" data-submit-mission ${busy || attachmentUploading ? "disabled" : ""}>${selectedMission ? "派发任务" : "执行计划"} →</button>
+          <button class="btn primary" type="submit" data-submit-mission ${composerBlocked || attachmentUploading ? "disabled" : ""}>${commandQueued ? "已接收，等待当前步骤结束" : ceoDispatchRetry ? "重新派发" : (selectedMission ? "派发任务" : "执行计划")} ${commandQueued ? "" : "→"}</button>
         </div>
-        ${attachmentList}
       </form>
     </section>
   `;
@@ -6466,12 +7576,7 @@ function renderEnterpriseVerifier(mission = {}) {
 }
 
 function taskStageStatus(mission = {}, task = {}) {
-  if (/blocked|failed|error/i.test(String(
-    mission.agentTeamsExecution?.status
-      || mission.workPackageExecution?.status
-      || mission.status
-      || "",
-  ))) return "blocked";
+  if (missionIsBlocked(mission)) return "blocked";
   const key = normalizeStageKey(task.stageKey || task.worker || task.agent);
   if (key) return getArtifactPhase(mission, key);
   return task.status || "planned";
@@ -6496,23 +7601,20 @@ function getOrganizationRuntime() {
 }
 
 function officeAgentStatus(mission = {}, employee = {}, assignment = null) {
-  const missionBlocked = /blocked|failed|error/i.test(String(
-    mission.agentTeamsExecution?.status
-      || mission.workPackageExecution?.status
-      || mission.status
-      || "",
-  ));
+  const missionBlocked = missionIsBlocked(mission);
   if (employee.roleId === "ceo") return missionBlocked ? "blocked" : (isCeoWorking() ? "working" : "online");
   if (!assignment) return "idle";
   if (missionBlocked) return "blocked";
-  const runtimeState = getOrganizationRuntime()?.runtime?.employeeStates?.[employee.id];
-  if (runtimeState?.status) return runtimeState.status;
   const task = getMissionPlanTasks(mission).find((item) => String(item.id || "") === String(assignment.taskId || "")) || assignment;
   const status = String(taskStageStatus(mission, task) || assignment.status || "planned").toLowerCase();
   if (/blocked|failed|error/.test(status)) return "blocked";
   if (/done|ready|completed|success|passed/.test(status)) return "done";
   if (/running|executing|dispatch|generating/.test(status)) return employee.engineStageKey === "qa" ? "reviewing" : "working";
-  if (/queued|waiting|pending|planned|review/.test(status)) return "thinking";
+  const missionIsExecuting = Boolean(mission?.id && missionExecution?.missionId === mission.id);
+  const missionIsActive = /ready|executing|verifying|delivering|queued|running|dispatched|reviewing|processing/i.test(getMissionPlanStatus(mission));
+  if ((missionIsExecuting || missionIsActive) && /queued|waiting|pending|planned|review/.test(status)) return "thinking";
+  const runtimeState = getOrganizationRuntime()?.runtime?.employeeStates?.[employee.id];
+  if (runtimeState?.status && runtimeState.status !== "idle") return runtimeState.status;
   return "idle";
 }
 
@@ -6716,7 +7818,11 @@ async function prepareOrganizationAvatarAtlases() {
 function getOfficeAssignments(mission = {}) {
   const runtime = getOrganizationRuntime()?.runtime;
   const runtimeAssignments = Array.isArray(runtime?.assignments) ? runtime.assignments : [];
-  if (runtimeAssignments.length && (!mission.id || String(runtime.activeMissionId || "") === String(mission.id || ""))) {
+  if (
+    mission.id
+    && runtimeAssignments.length
+    && String(runtime.activeMissionId || "") === String(mission.id)
+  ) {
     return runtimeAssignments;
   }
   const plan = getMissionPlan(mission) || {};
@@ -6779,12 +7885,7 @@ function renderOfficeDepartment(department = {}, mission = {}, roster = [], assi
   const employees = roster.filter((item) => item.departmentId === department.id);
   const activeAssignments = assignments.filter((item) => item.departmentId === department.id);
   const activeIds = new Set(activeAssignments.map((item) => item.agentInstanceId));
-  const missionBlocked = /blocked|failed|error/i.test(String(
-    mission.agentTeamsExecution?.status
-      || mission.workPackageExecution?.status
-      || mission.status
-      || "",
-  ));
+  const missionBlocked = missionIsBlocked(mission);
   const activeCount = missionBlocked ? 0 : activeIds.size;
   return `
     <section class="office-department zone-${escapeHtml(department.id)}" style="--department-accent:${escapeHtml(department.accent || "#2563eb")}">
@@ -6805,12 +7906,7 @@ function renderOfficeDepartment(department = {}, mission = {}, roster = [], assi
 }
 
 function renderOfficeMobileFloors(departments = [], mission = {}, roster = [], assignments = []) {
-  const missionBlocked = /blocked|failed|error/i.test(String(
-    mission.agentTeamsExecution?.status
-      || mission.workPackageExecution?.status
-      || mission.status
-      || "",
-  ));
+  const missionBlocked = missionIsBlocked(mission);
   return `
     <div class="office-mobile-floors" aria-label="AI 公司部门楼层">
       ${departments.map((department) => {
@@ -6855,12 +7951,7 @@ function renderOrganizationOffice(mission = {}, mode = "organization") {
   const departments = [...(organization.departments || [])].sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
   const roster = organization.roster || [];
   const assignments = getOfficeAssignments(mission);
-  const missionBlocked = /blocked|failed|error/i.test(String(
-    mission.agentTeamsExecution?.status
-      || mission.workPackageExecution?.status
-      || mission.status
-      || "",
-  ));
+  const missionBlocked = missionIsBlocked(mission);
   const activeDepartments = new Set(missionBlocked ? [] : assignments.map((item) => item.departmentId).filter(Boolean));
   const activeAgents = new Set(missionBlocked ? [] : assignments.map((item) => item.agentInstanceId).filter(Boolean));
   const taskCount = getMissionPlanTasks(mission).length;
@@ -6921,7 +8012,7 @@ function mountOrganizationOfficeCanvas({ preserveExisting = false } = {}) {
     window.LambooOffice.destroy?.();
     return;
   }
-  const mission = getCeoContextMission() || {};
+  const mission = getCeoDisplayMission() || {};
   const organization = getOrganizationRuntime();
   const assignments = getOfficeAssignments(mission);
   const employeeStates = Object.fromEntries((organization.roster || []).map((employee) => {
@@ -6968,6 +8059,50 @@ function renderEnterpriseTaskSplit(mission = {}) {
 }
 
 function renderCeoTaskWorkspace(mission = {}) {
+  if (mission.pendingCommand) {
+    const prompt = getActiveMissionRequest(mission) || mission.goal || "CEO 正在理解刚刚的指令。";
+    const planningTitle = mission.title || "CEO 正在规划新会话";
+    return `
+      <section class="ceo-task-workspace is-planning" data-pending-ceo-task-workspace aria-label="Mission 规划中">
+        <header class="task-workspace-summary">
+          <div>
+            <span class="task-workspace-kicker">MISSION PLANNING</span>
+            <h3>${escapeHtml(planningTitle)}</h3>
+            <p>${escapeHtml(prompt)}</p>
+          </div>
+          <dl>
+            <div><dt>工作包</dt><dd>…</dd></div>
+            <div><dt>参与部门</dt><dd>…</dd></div>
+            <div><dt>执行中</dt><dd>0</dd></div>
+            <div><dt>交付物</dt><dd>…</dd></div>
+          </dl>
+        </header>
+        <div class="task-workspace-grid">
+          <div class="task-workspace-primary">
+            <article class="enterprise-subcard mission-planning-card">
+              <div class="subcard-head">
+                <h3>CEO 实时规划进度</h3>
+                ${renderEnterpriseStatus("running", "规划中")}
+              </div>
+              ${renderCeoPlanningProgress()}
+            </article>
+          </div>
+          <aside class="task-workspace-side">
+            <article class="ceo-desk-block verifier-block">
+              <div class="desk-block-icon icon-verify"></div>
+              <div class="desk-block-body">
+                <div class="desk-block-head">
+                  <strong>Plan Verifier</strong>
+                  ${renderEnterpriseStatus("pending", "等待计划")}
+                </div>
+                <p>CEO 完成任务拆解后，校验结果、阻塞项和员工分配会在这里同步出现。</p>
+              </div>
+            </article>
+          </aside>
+        </div>
+      </section>
+    `;
+  }
   const hasMission = Boolean(mission?.id || getMissionPlan(mission));
   if (!hasMission) {
     return `
@@ -6985,12 +8120,7 @@ function renderCeoTaskWorkspace(mission = {}) {
   const assignments = getOfficeAssignments(mission);
   const blockers = getMissionPlanBlockers(mission);
   const deliverables = collectEnterpriseDeliverables(mission);
-  const missionBlocked = /blocked|failed|error/i.test(String(
-    mission.agentTeamsExecution?.status
-      || mission.workPackageExecution?.status
-      || mission.status
-      || "",
-  ));
+  const missionBlocked = missionIsBlocked(mission);
   const activeAssignments = missionBlocked
     ? []
     : assignments.filter((item) => !/done|completed|passed|failed|blocked/i.test(String(item.status || "")));
@@ -7058,15 +8188,24 @@ function renderEnterpriseOperationsEmpty() {
 }
 
 function collectEnterpriseDeliverables(mission = {}) {
+  const manifestItems = new Map((mission.deliverableManifest?.items || []).map((item) => [String(item.id || ""), item]));
+  const lifecycleStatus = getMissionPlanStatus(mission);
   const planDeliverables = getMissionPlanDeliverables(mission).map((item) => {
     const handler = getDeliverableUiHandler(item);
     const action = deliverableActionForMission(mission, item);
+    const evidence = manifestItems.get(String(item.id || ""));
+    const evidenceStatus = evidence?.status === "verified"
+      ? "completed"
+      : evidence
+        ? lifecycleStatus === "blocked" || lifecycleStatus === "failed" ? "blocked" : "verifying"
+        : "";
     return {
       name: item.title || item.type || handler.title,
       type: handler.title || item.type || "Deliverable",
-      status: action.status || item.status || "planned",
+      status: evidenceStatus || action.status || item.status || "planned",
       updatedAt: mission.updatedAt || mission.createdAt,
       action,
+      verification: evidence?.verification || null,
     };
   });
   if (planDeliverables.length) return planDeliverables;
@@ -7132,12 +8271,7 @@ function renderEnterpriseWorkerQueuePanel(mission = {}) {
   const organization = getOrganizationRuntime();
   const roster = organization.roster || [];
   const departments = organization.departments || [];
-  const missionBlocked = /blocked|failed|error/i.test(String(
-    mission.agentTeamsExecution?.status
-      || mission.workPackageExecution?.status
-      || mission.status
-      || "",
-  ));
+  const missionBlocked = missionIsBlocked(mission);
   const rows = tasks.length ? tasks : (mission.workers || []).map((worker) => ({
     goal: worker.taskGoal,
     worker: worker.role,
@@ -7154,7 +8288,7 @@ function renderEnterpriseWorkerQueuePanel(mission = {}) {
         <div class="table-row table-head">
           <span>工作包</span><span>负责人 / 部门</span><span>状态</span><span>开始时间</span><span>完成时间</span>
         </div>
-        ${rows.length ? rows.slice(0, 5).map((task) => {
+        ${rows.length ? rows.map((task) => {
           const key = normalizeStageKey(task.stageKey || task.worker || task.agent);
           const assignment = assignments.find((item) => String(item.taskId || "") === String(task.id || ""))
             || assignments.find((item) => item.engineStageKey && item.engineStageKey === key);
@@ -8728,7 +9862,7 @@ function renderMissionPlanDeliveryItem(mission = {}) {
     ? deliverables
     : [{ type: "owner_reply", title: "CEO Reply", ownerVisibleResult: plan.ceoReply || mission.ceoReply || "" }];
   const issues = Array.isArray(plan.verification?.issues) ? plan.verification.issues : [];
-  const status = plan.verification?.status || mission.status || "planned";
+  const status = getMissionPlanStatus(mission) || "planned";
   const statusClass = deliveryStatusClass(status);
   const blockers = getMissionPlanBlockers(mission);
   const outputDir = mission.delivery?.outputDir
@@ -8749,11 +9883,16 @@ function renderMissionPlanDeliveryItem(mission = {}) {
             const handler = getDeliverableUiHandler(deliverable);
             const action = deliverableActionForMission(mission, deliverable);
             return `
-              <div>
-                <small>${escapeHtml(handler.title || deliverable.type || "Deliverable")}</small>
-                <strong>${escapeHtml(deliverable.title || deliverable.type || "deliverable")}</strong>
-                <span>${escapeHtml(deliverable.ownerVisibleResult || deliverable.status || action.status || "")}</span>
-                ${deliverable.channel ? `<span>${escapeHtml(deliverable.channel)}</span>` : ""}
+              <div class="mission-plan-delivery-card">
+                <div class="mission-plan-delivery-copy">
+                  <small>${escapeHtml(handler.title || deliverable.type || "Deliverable")}</small>
+                  <strong>${escapeHtml(deliverable.title || deliverable.type || "deliverable")}</strong>
+                  <p>${escapeHtml(deliverable.ownerVisibleResult || deliverable.status || action.status || "")}</p>
+                  ${deliverable.channel ? `<span class="mission-plan-delivery-channel">${escapeHtml(deliverable.channel)}</span>` : ""}
+                </div>
+                <div class="mission-plan-delivery-action">
+                  ${renderPlanDeliverableActionControl(mission, deliverable)}
+                </div>
               </div>
             `;
           }).join("")}
@@ -8769,9 +9908,6 @@ function renderMissionPlanDeliveryItem(mission = {}) {
           </div>
         ` : ""}
         ${outputDir ? `<code>${escapeHtml(outputDir)}</code>` : ""}
-      </div>
-      <div class="delivery-row-actions">
-        ${visibleDeliverables.map((deliverable) => renderPlanDeliverableActionControl(mission, deliverable)).join("")}
       </div>
     </article>
   `;
@@ -8892,12 +10028,11 @@ function getGraphicDeliveryRequiredStages(mission = {}) {
 }
 
 function isAppDeliveryReady(mission = {}, delivery = mission.delivery || {}) {
-  const requiredStages = getAppDeliveryRequiredStages(mission);
-  const allRequiredDone = requiredStages.every((stage) => getArtifactPhase(mission, stage) === "done");
-  const qaRequired = requiredStages.includes("qa");
-  const qaPassed = !qaRequired || isQaArtifactPassedForDelivery(mission);
   const isUpdating = missionExecution?.missionId === mission.id || hasPendingLatestFollowUpStages(mission);
-  return Boolean(delivery.hasApp && delivery.appUrl) && allRequiredDone && qaPassed && !isUpdating;
+  const canonicalReady = delivery.status === "ready"
+    && Boolean(delivery.hasApp && delivery.appUrl)
+    && delivery.allAgentsDone !== false;
+  return canonicalReady && !isUpdating;
 }
 
 function renderToolArtifactBoard(mission) {
@@ -10549,47 +11684,9 @@ function renderEvalCase(testCase, result) {
   `;
 }
 
-function renderIndustryDeliveryStandardPanel() {
-  const pack = getSelectedIndustryPack();
-  if (!pack) return "";
-  const modules = getIndustryPackModules(pack).slice(0, 6).map(industryLabelFromId);
-  const deliverables = getIndustryPackDeliverables(pack).map(industryLabelFromId);
-  const connectors = getIndustryPackConnectors(pack).slice(0, 8).map(industryLabelFromId);
-  const kpis = getIndustryPackKpis(pack).slice(0, 8).map(industryLabelFromId);
-  return `
-    <section class="industry-delivery-standard">
-      <div class="industry-delivery-head">
-        <div>
-          <span class="badge ok">${escapeHtml(getIndustryPackDisplayName(pack))}</span>
-          <h4>${escapeHtml(getIndustryPackChineseName(pack) || getIndustryPackDisplayName(pack))}</h4>
-          <p>${escapeHtml(getIndustryPackValuePromise(pack) || getIndustryPackPositioning(pack))}</p>
-        </div>
-        <button class="btn small" type="button" data-tab-jump="settings" data-settings-section-jump="industry">查看开通版本</button>
-      </div>
-      <div class="industry-delivery-grid">
-        <article>
-          <strong>交付包</strong>
-          <div>${deliverables.map((item) => `<span>${escapeHtml(item)}</span>`).join("") || "<em>由 CEO 按任务生成</em>"}</div>
-        </article>
-        <article>
-          <strong>默认模块</strong>
-          <div>${modules.map((item) => `<span>${escapeHtml(item)}</span>`).join("") || "<em>暂无默认模块</em>"}</div>
-        </article>
-        <article>
-          <strong>关键连接器</strong>
-          <div>${connectors.map((item) => `<span>${escapeHtml(item)}</span>`).join("") || "<em>按客户授权接入</em>"}</div>
-        </article>
-        <article>
-          <strong>老板指标</strong>
-          <div>${kpis.map((item) => `<span>${escapeHtml(item)}</span>`).join("") || "<em>按任务生成指标</em>"}</div>
-        </article>
-      </div>
-    </section>
-  `;
-}
-
 function renderDeliveries() {
   const missions = state.missions || [];
+  const pack = getSelectedIndustryPack();
   const deliverableMissions = missions.filter((mission) => (
     hasMissionPlanDeliverySurface(mission)
     || (!getMissionPlan(mission) && !isWatchMissionUi(mission) && (mission.delivery?.artifactHasApp || mission.delivery?.outputDir || mission.codeArtifact?.document))
@@ -10605,9 +11702,11 @@ function renderDeliveries() {
             <h3>交付产物</h3>
             <p class="muted">客户不需要进文件夹，所有本地预览、公网发布计划、后台入口都在这里查收。</p>
           </div>
-          <span class="badge">${deliverableMissions.length} assets</span>
+          <div class="deliveries-toolbar-meta">
+            ${pack ? `<span class="badge muted">${escapeHtml(getIndustryPackDisplayName(pack))}</span>` : ""}
+            <span class="badge">${deliverableMissions.length} 项交付</span>
+          </div>
         </div>
-        ${renderIndustryDeliveryStandardPanel()}
         <div class="delivery-list paged-rows" data-scroll-key="deliveries:list">
           ${
             deliverableMissions.length
@@ -13718,6 +14817,22 @@ function integrationPluginFromId(pluginId = "") {
     .find((item) => item.id === pluginId) || null;
 }
 
+function getIntegrationConnectionSessionForManagement(skillId = "") {
+  const normalizedId = String(skillId || "").trim();
+  if (!normalizedId) return null;
+  const sessions = (Array.isArray(state?.integrationConnectionSessions) ? state.integrationConnectionSessions : [])
+    .filter((session) => session?.skillId === normalizedId)
+    .slice()
+    .sort((left, right) => {
+      const leftTime = Date.parse(left?.updatedAt || left?.createdAt || "") || 0;
+      const rightTime = Date.parse(right?.updatedAt || right?.createdAt || "") || 0;
+      return rightTime - leftTime;
+    });
+  return sessions.find((session) => session.status === "connected" || session.step === "complete")
+    || sessions[0]
+    || null;
+}
+
 function openIntegrationPluginConfiguration(plugin = {}, mission = null) {
   if (!plugin?.id) return false;
   if (mission?.id) {
@@ -13745,13 +14860,19 @@ function openIntegrationPluginConfiguration(plugin = {}, mission = null) {
   const skillId = plugin.configId || plugin.skillId;
   if (skillId) {
     const definition = getSkillConfigDefinition(skillId);
+    const existingSession = plugin.ready
+      ? getIntegrationConnectionSessionForManagement(skillId)
+      : null;
     skillConfigModal = {
       skillId,
       origin: plugin.systemFoundation ? "system" : "integration",
-      statusText: definition.statusText || (definition.builtIn
-        ? "这是系统内置能力，无需填写第三方授权。"
-        : "填写授权信息后保存，系统会先验证连接，再允许任务调用。"),
-      statusTone: definition.builtIn ? "ok" : "warn",
+      session: existingSession,
+      statusText: existingSession?.verification?.message || (plugin.ready
+        ? `${plugin.name} 已连接。你可以查看绑定状态、再次检测，或明确选择重新连接。`
+        : definition.statusText || (definition.builtIn
+          ? "这是系统内置能力，无需填写第三方授权。"
+          : "填写授权信息后保存，系统会先验证连接，再允许任务调用。")),
+      statusTone: plugin.ready || definition.builtIn ? "ok" : "warn",
     };
     return true;
   }
@@ -14277,6 +15398,22 @@ function buildIntegrationPluginModules(profile = {}, skillCapabilities = [], dat
       category: "Custom",
       skillCategory: "deployment",
     }),
+    skillModule("vercel_runtime", {
+      name: "Vercel",
+      type: "Custom API",
+      description: "网页与小应用公网发布",
+      businessPurpose: "把网页和小应用发布成可分享的公网地址",
+      category: "Custom",
+      skillCategory: "deployment",
+    }),
+    skillModule("netlify_runtime", {
+      name: "Netlify",
+      type: "Custom API",
+      description: "静态站点与 Web 应用公网发布",
+      businessPurpose: "把静态站点和 Web 应用发布成可分享的公网地址",
+      category: "Custom",
+      skillCategory: "deployment",
+    }),
     skillModule("courier_notifications", {
       name: "Courier",
       type: "Notification",
@@ -14727,6 +15864,21 @@ function renderSkillCapabilityIcon(item = {}) {
   return `<span class="skill-icon skill-icon-${key}" aria-hidden="true"></span>`;
 }
 
+function renderMarketplacePluginIcon(entry = {}, className = "marketplace-card-icon") {
+  const src = String(entry?.icon?.src || "").trim();
+  const alt = String(entry?.icon?.alt || `${entry?.name || "Plugin"} 图标`).trim();
+  const fallback = renderSkillCapabilityIcon({ category: entry?.category || "core" });
+  if (!src) {
+    return `<span class="${escapeHtml(className)} marketplace-plugin-icon fallback" aria-label="${escapeHtml(alt)}">${fallback}</span>`;
+  }
+  return `
+    <span class="${escapeHtml(className)} marketplace-plugin-icon">
+      <img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" loading="lazy" onerror="this.hidden=true; this.nextElementSibling.hidden=false">
+      <span class="marketplace-plugin-icon-fallback" hidden>${fallback}</span>
+    </span>
+  `;
+}
+
 function ownerSkillSummary(item = {}) {
   const summaries = {
     composio_external_apps: "连接外部业务系统并执行已授权动作",
@@ -14736,6 +15888,8 @@ function ownerSkillSummary(item = {}) {
     firecrawl_web_access: "抓取网页、抽取信息并监控公开页面变化",
     web_research: "检索公开网页、读取 URL、生成带来源引用的研究结果",
     webapp_testing: "自动打开页面并验收关键流程",
+    vercel_runtime: "将网页和小应用发布到 Vercel 公网地址",
+    netlify_runtime: "将静态站点和 Web 应用发布到 Netlify",
     cloudflare_runtime: "将应用发布到公网并运行定时任务",
     courier_notifications: "通过邮件、短信或群机器人发送通知",
     sentry_observability: "发现线上错误并回流给 QA 与客服跟进",
@@ -16898,16 +18052,23 @@ function bindCommonEvents() {
         };
       }
       const definition = getSkillConfigDefinition(skillId);
-      skillConfigModal = {
-        skillId,
-        origin: integrationPlugin?.systemFoundation ? "system" : integrationPlugin ? "integration" : "settings",
-        statusText: definition.statusText || (definition.builtIn
-          ? "这是系统内置能力，无需填写第三方授权。"
-          : "填写配置后保存，系统会自动检查连接。"),
-        statusTone: definition.builtIn ? "ok" : "warn",
-      };
+      if (integrationPlugin) {
+        openIntegrationPluginConfiguration(integrationPlugin);
+      } else {
+        skillConfigModal = {
+          skillId,
+          origin: "settings",
+          statusText: definition.statusText || (definition.builtIn
+            ? "这是系统内置能力，无需填写第三方授权。"
+            : "填写配置后保存，系统会自动检查连接。"),
+          statusTone: definition.builtIn ? "ok" : "warn",
+        };
+      }
       accountMenuOpen = false;
       render();
+      if (integrationPlugin && !integrationPlugin.systemFoundation && !integrationPlugin.ready) {
+        void startIntegrationConnection(skillId);
+      }
     });
   });
   bindCeoAssistantEvents();
@@ -16942,8 +18103,9 @@ function bindCommonEvents() {
       const missionId = button.dataset.missionId || selectedMissionId || "";
       const target = button.dataset.blockerTarget || "";
       const description = button.dataset.blockerDescription || "";
-      const mission = getMissionById(missionId);
-      if (missionId) selectedMissionId = missionId;
+      const mission = getMissionById(missionId)
+        || (ceoPlanPreviewMission?.id === missionId ? ceoPlanPreviewMission : null);
+      if (missionId && getMissionById(missionId)) setCeoDraftConversationMode(false, missionId);
       if (action === "retry_dispatch") {
         if (busy || !missionId) return;
         busy = true;
@@ -16967,18 +18129,29 @@ function bindCommonEvents() {
         return;
       }
       if (action === "focus_input") {
+        const missionTitle = mission?.title || getMissionPlan(mission || {})?.missionTitle || "当前会话";
+        const originalRequest = getActiveMissionRequest(mission || {}) || mission?.founderInput || mission?.goal || "";
         ceoPlanPreviewMission = null;
         ceoBlueprintModal = false;
         missionDetailModal = null;
-        setCeoAssistantMessage(`请补充这一项：${description || target || "任务所需信息"}。其他不依赖该信息的工作会先继续，未知事实不会被猜测。`);
+        ceoDraftIsNew = false;
+        setCeoInputContext({
+          kind: "mission_clarification",
+          missionId,
+          label: "补充信息",
+          description: description || target || "任务所需信息",
+          target,
+          missionTitle,
+          originalRequest,
+        });
+        setCeoPromptDraft("");
+        setCeoAssistantMessage("请在黄色“补充信息”标签后直接填写你掌握的新事实。你也可以删除标签，改为纠正我的理解或提出其他要求。");
         activeTab = "ceo";
         render();
         window.setTimeout(() => {
           const input = document.querySelector('#missionForm textarea[name="prompt"]');
           if (!input) return;
-          input.value = `补充信息：${description || target || ""}`;
           input.focus();
-          input.setSelectionRange(input.value.length, input.value.length);
         }, 0);
         return;
       }
@@ -17009,6 +18182,13 @@ function bindCommonEvents() {
         render();
         return;
       }
+      if (action === "open_settings") {
+        settingsSection = target || "permissions";
+        localStorage.setItem("settingsSection", settingsSection);
+        activeTab = "settings";
+        render();
+        return;
+      }
       if (action === "open_approval") {
         activeTab = "ceo";
         requestCeoOpsDrawer("approval", { automatic: false, renderNow: false });
@@ -17022,6 +18202,19 @@ function bindCommonEvents() {
           title: "需要确认具体能力",
           message: description || target || "当前任务的配置项没有对应到已登记连接器，请查看任务详情。",
         };
+        render();
+        return;
+      }
+      if (action === "open_marketplace") {
+        const entry = marketplaceEntryForTarget(target || description);
+        skillMarketplaceQuery = entry ? "" : String(target || "").replace(/_/g, " ");
+        skillMarketplaceFilter = "all";
+        skillMarketplaceSelectedId = entry?.id || "";
+        localStorage.setItem("skillMarketplaceQuery", skillMarketplaceQuery);
+        localStorage.setItem("skillMarketplaceFilter", skillMarketplaceFilter);
+        if (skillMarketplaceSelectedId) localStorage.setItem("skillMarketplaceSelectedId", skillMarketplaceSelectedId);
+        else localStorage.removeItem("skillMarketplaceSelectedId");
+        skillMarketplaceOpen = true;
         render();
         return;
       }
@@ -17081,6 +18274,14 @@ function bindCommonEvents() {
         render();
       }
     });
+  });
+  document.querySelector("[data-remove-ceo-input-context]")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setCeoInputContext(null);
+    setCeoAssistantMessage("已取消“补充信息”标记。你现在可以直接纠正我的理解、改变处理方向，或输入普通指令。");
+    render();
+    window.setTimeout(() => document.querySelector('#missionForm textarea[name="prompt"]')?.focus(), 0);
   });
   document.querySelectorAll("[data-ceo-deployment-choice]").forEach((button) => {
     button.addEventListener("click", async (event) => {
@@ -17291,9 +18492,10 @@ function bindCommonEvents() {
   });
   document.querySelectorAll("[data-history-mission]").forEach((button) => {
     button.addEventListener("click", () => {
-      selectedMissionId = button.dataset.historyMission;
+      setCeoDraftConversationMode(false, button.dataset.historyMission);
+      if (ceoInputContext?.missionId !== selectedMissionId) setCeoInputContext(null);
+      setCeoPromptDraft("");
       clearCeoAssistantDirectReply();
-      ceoDraftIsNew = false;
       ceoBlueprintPreview = null;
       ceoBlueprintError = "";
       ceoPlanPreviewMission = null;
@@ -17760,16 +18962,48 @@ function bindCeoAssistantEvents() {
     });
     return;
   }
+  // The assistant can grow substantially when it needs owner input. Re-clamp the
+  // saved drag position against its current rendered size so the message and its
+  // action never end up below or outside the viewport. The fixed CEO composer is
+  // also an interaction boundary: a blocker action must never cover its send row.
+  const assistantRect = pet.getBoundingClientRect();
+  const composerRect = document.querySelector(".pixel-ceo-command")?.getBoundingClientRect?.() || null;
+  const safeBottom = composerRect?.top > 0
+    ? Math.min(window.innerHeight - 8, composerRect.top - 12)
+    : window.innerHeight - 8;
+  const maxLeft = Math.max(8, window.innerWidth - assistantRect.width - 8);
+  const maxTop = Math.max(76, safeBottom - assistantRect.height);
+  const clampedPosition = {
+    left: Math.max(8, Math.min(maxLeft, Number(ceoAssistantPosition.left) || assistantRect.left || 8)),
+    top: Math.max(76, Math.min(maxTop, Number(ceoAssistantPosition.top) || assistantRect.top || 76)),
+  };
+  if (
+    Math.abs(clampedPosition.left - ceoAssistantPosition.left) > 0.5
+    || Math.abs(clampedPosition.top - ceoAssistantPosition.top) > 0.5
+  ) {
+    ceoAssistantPosition = clampedPosition;
+    pet.style.left = `${Math.round(clampedPosition.left)}px`;
+    pet.style.top = `${Math.round(clampedPosition.top)}px`;
+    localStorage.setItem("ceoAssistantPosition", JSON.stringify({
+      left: Math.round(clampedPosition.left),
+      top: Math.round(clampedPosition.top),
+    }));
+  }
   handle.setAttribute("aria-label", "拖动 CEO 小助手");
   handle.addEventListener("pointerdown", (event) => {
     event.preventDefault();
     handle.setPointerCapture?.(event.pointerId);
     const rect = pet.getBoundingClientRect();
+    const dragComposerRect = document.querySelector(".pixel-ceo-command")?.getBoundingClientRect?.() || null;
+    const dragSafeBottom = dragComposerRect?.top > 0
+      ? Math.min(window.innerHeight - 8, dragComposerRect.top - 12)
+      : window.innerHeight - 8;
+    const dragMaxTop = Math.max(76, dragSafeBottom - rect.height);
     const offsetX = event.clientX - rect.left;
     const offsetY = event.clientY - rect.top;
     const move = (moveEvent) => {
       const nextLeft = Math.max(8, Math.min(window.innerWidth - rect.width - 8, moveEvent.clientX - offsetX));
-      const nextTop = Math.max(76, Math.min(window.innerHeight - rect.height - 8, moveEvent.clientY - offsetY));
+      const nextTop = Math.max(76, Math.min(dragMaxTop, moveEvent.clientY - offsetY));
       ceoAssistantPosition = { left: nextLeft, top: nextTop };
       pet.style.left = `${Math.round(nextLeft)}px`;
       pet.style.top = `${Math.round(nextTop)}px`;
@@ -18241,11 +19475,212 @@ function finishCeoOpsCommandReset() {
   persistCeoOpsState();
 }
 
+function consumeSubmittedCeoComposer(formElement = null) {
+  for (const attachment of pendingAttachments) {
+    if (String(attachment?.previewUrl || "").startsWith("blob:")) {
+      try { URL.revokeObjectURL(attachment.previewUrl); } catch {}
+    }
+  }
+  formElement?.reset?.();
+  pendingAttachments = [];
+  uploadingAttachments = [];
+  attachmentUploadError = "";
+  ceoDispatchRetry = null;
+  setCeoPromptDraft("");
+}
+
+function missionCredentialReplyTarget(mission = {}) {
+  const details = getMissionPlanBlockerDetails(mission)
+    .filter((item) => item.type === "needs_connector" && item.actionKind === "open_connector");
+  for (const detail of details) {
+    const skillId = String(detail.actionTarget || "").trim();
+    const definition = skillConfigDefinitions[skillId];
+    if (!definition) continue;
+    const secretFields = (definition.fields || []).filter((field) => (
+      field.required && (field.type === "password" || ["apiKey", "accessToken", "refreshToken", "clientSecret", "searchKey"].includes(field.name))
+    ));
+    if (secretFields.length !== 1) continue;
+    return {
+      skillId,
+      field: secretFields[0].name,
+      plugin: integrationPluginFromId(skillId),
+      blocker: detail,
+    };
+  }
+  return null;
+}
+
+function extractCredentialFromOwnerReply(value = "", target = null) {
+  const text = String(value || "").trim();
+  if (!target || !text || text.length > 10000) return "";
+  const providerPatterns = {
+    vercel_runtime: /\bvcp_[A-Za-z0-9_-]{20,}\b/,
+  };
+  const providerMatch = text.match(providerPatterns[target.skillId] || /$a/);
+  if (providerMatch?.[0]) return providerMatch[0];
+  const fenced = [...text.matchAll(/[`'"“”]([^\s`'"“”]{12,8192})[`'"“”]/g)]
+    .map((match) => match[1])
+    .find((candidate) => !/^https?:\/\//i.test(candidate));
+  if (fenced) return fenced;
+  const compact = text
+    .replace(/^(?:就是|是|对|好的|需要|token|令牌|凭证|密钥|授权码|就是这个|这是)[\s：:,，-]*/i, "")
+    .replace(/[。；;]+$/g, "")
+    .trim();
+  if (/^[A-Za-z0-9._~+\/-]{20,8192}$/.test(compact) && !/^https?:\/\//i.test(compact)) return compact;
+  const candidates = text.match(/[A-Za-z0-9][A-Za-z0-9._~+\/-]{19,8191}/g) || [];
+  return candidates.find((candidate) => !/^https?:\/\//i.test(candidate)) || "";
+}
+
+function findMissionCredentialReply(mission = {}, value = "") {
+  const target = missionCredentialReplyTarget(mission);
+  const credential = extractCredentialFromOwnerReply(value, target);
+  return target && credential ? { ...target, credential } : null;
+}
+
+async function handleMissionCredentialReply(ownerPrompt = "", mission = null, formElement = null) {
+  const match = mission ? findMissionCredentialReply(mission, ownerPrompt) : null;
+  if (!match || busy) return false;
+  setCeoPromptDraft("");
+  if (formElement) {
+    const promptField = formElement.querySelector('[name="prompt"]');
+    if (promptField) promptField.value = "";
+  }
+  setCeoInputContext(null);
+  clearCeoAssistantDirectReply();
+  integrationPendingResume = {
+    missionId: mission.id,
+    pluginId: match.skillId,
+    capabilityIds: [match.skillId],
+  };
+  integrationCredentialProgress = {
+    missionId: mission.id,
+    skillId: match.skillId,
+    stage: "configuring",
+    message: `已收到 ${match.plugin?.name || "发布服务"} 授权凭证，正在加密保存并向服务商做只读校验。`,
+  };
+  busy = true;
+  render({ preserveCeoScroll: true });
+  try {
+    const payload = await api(`/api/missions/${encodeURIComponent(mission.id)}/integration-credential`, {
+      method: "POST",
+      body: JSON.stringify({
+        skillId: match.skillId,
+        field: match.field,
+        credential: match.credential,
+      }),
+    });
+    updateFromPayload(payload);
+    if (!payload.connected) {
+      integrationCredentialProgress = null;
+      integrationPendingResume = null;
+      setCeoAssistantMessage(`${match.plugin?.name || "发布服务"} 没有通过服务商校验。凭证没有进入 CEO 模型或聊天记录，原 Mission 仍保留在当前阻塞点。`);
+      const plugin = integrationPluginFromId(match.skillId);
+      if (plugin) openIntegrationPluginConfiguration(plugin, getMissionById(mission.id));
+      return true;
+    }
+    integrationPendingResume = null;
+    if (!payload.resumeReady) {
+      integrationCredentialProgress = null;
+      setCeoAssistantMessage(`${match.plugin?.name || "发布服务"} 已连接；原 Mission 已重新校验，请处理页面显示的剩余阻塞项。`);
+      return true;
+    }
+    integrationCredentialProgress = {
+      missionId: mission.id,
+      skillId: match.skillId,
+      stage: "deploying",
+      message: `${match.plugin?.name || "发布服务"} 已连接，正在从原 Mission 的阻塞点继续执行。`,
+    };
+    busy = false;
+    render({ preserveCeoScroll: true });
+    await runMissionSequentially(mission.id);
+    const resumedMission = getMissionById(mission.id);
+    const plan = getMissionPlan(resumedMission || {});
+    const needsPublicDeployment = (plan?.deliverables || []).some((item) => item.channel === "public" && item.deploymentTarget === match.skillId);
+    if (needsPublicDeployment && isAppDeliveryReady(resumedMission || {}, resumedMission?.delivery || {})) {
+      integrationCredentialProgress = {
+        missionId: mission.id,
+        skillId: match.skillId,
+        stage: "deploying",
+        message: "本地交付已通过验收，正在创建公网部署并检查访问地址。",
+      };
+      busy = true;
+      render({ preserveCeoScroll: true });
+      const deployed = await api(`/api/deployments/${encodeURIComponent(mission.id)}/publish`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      updateFromPayload(deployed);
+      const publicUrl = deployed.deployment?.publicUrl || "";
+      setCeoAssistantMessage(deployed.deployment?.status === "deployed"
+        ? `原 Mission 已完成部署与可达性检查${publicUrl ? `：${publicUrl}` : "。"}`
+        : "原 Mission 已继续执行，但公网可达性检查尚未通过；失败证据已保留在部署记录中。");
+    }
+    return true;
+  } catch (error) {
+    integrationPendingResume = null;
+    setCeoAssistantMessage(`连接没有完成：${error.message || "服务商暂未接受授权"}。凭证不会进入 CEO 对话，原 Mission 保持不变。`);
+    return true;
+  } finally {
+    integrationCredentialProgress = null;
+    busy = false;
+    render({ preserveCeoScroll: true });
+  }
+}
+
 async function submitMissionForm(formElement) {
-  if (!formElement || busy) return;
+  if (!formElement) return;
   const form = new FormData(formElement);
-  const prompt = String(form.get("prompt") || "").trim();
-  if (!prompt) return;
+  const ownerPrompt = String(form.get("prompt") || "").trim();
+  if (!ownerPrompt) return;
+  const earlySessionMission = ceoDraftIsNew ? null : getCeoContextMission();
+  const earlyCredentialReply = earlySessionMission ? findMissionCredentialReply(earlySessionMission, ownerPrompt) : null;
+  if (earlyCredentialReply && busy) {
+    queuedIntegrationCredentialReply = {
+      missionId: earlySessionMission.id,
+      prompt: ownerPrompt,
+    };
+    setCeoPromptDraft("");
+    const promptField = formElement.querySelector('[name="prompt"]');
+    if (promptField) promptField.value = "";
+    setCeoAssistantMessage("授权凭证已收到，不会进入 CEO 模型或聊天记录；当前步骤结束后会自动安全校验并继续原 Mission。");
+    render({ preserveCeoScroll: true });
+    return;
+  }
+  if (busy) {
+    if (missionExecution?.missionId && !pendingCeoCommand && !queuedCeoCommand) {
+      queuedCeoCommand = {
+        prompt: ownerPrompt,
+        missionId: missionExecution.missionId,
+        queuedAt: new Date().toISOString(),
+      };
+      setCeoPromptDraft(ownerPrompt);
+      setCeoAssistantMessage("已收到这条补充。当前工作包结束后会自动并入原 Mission，你不需要再点一次发送。");
+      render({ preserveCeoScroll: true });
+    }
+    return;
+  }
+  const sessionMission = earlySessionMission;
+  if (!ceoDraftIsNew && !sessionMission && !ceoPlanPreviewMission) {
+    alert("当前会话已经不存在。请选择一个已有会话，或点击左侧“＋”新建会话。");
+    return;
+  }
+  if (sessionMission && await handleMissionCredentialReply(ownerPrompt, sessionMission, formElement)) return;
+  const storedInputContext = ceoDraftIsNew ? null : getCeoInputContextForMission(ceoInputContext?.missionId || "");
+  const contextTarget = storedInputContext
+    ? (getMissionById(storedInputContext.missionId)
+      || (ceoPlanPreviewMission?.id === storedInputContext.missionId ? ceoPlanPreviewMission : null))
+    : null;
+  const inputContext = storedInputContext && contextTarget
+    ? {
+        ...storedInputContext,
+        missionTitle: storedInputContext.missionTitle || contextTarget.title || "",
+        originalRequest: storedInputContext.originalRequest || getActiveMissionRequest(contextTarget) || contextTarget.founderInput || "",
+      }
+    : null;
+  if (storedInputContext && !inputContext) setCeoInputContext(null);
+  const prompt = buildContextualCeoPrompt(ownerPrompt, inputContext);
+  ceoDispatchRetry = null;
+  setCeoPromptDraft(ownerPrompt);
   clearCeoAssistantDirectReply();
   const submittedAttachments = pendingAttachments
     .filter((item) => item.id)
@@ -18255,15 +19690,27 @@ async function submitMissionForm(formElement) {
       type: item.type,
       size: item.size,
     }));
+  const progressId = createCeoPlanningProgressId();
   busy = true;
   pendingCeoCommand = {
-    prompt,
+    prompt: ownerPrompt,
     attachments: submittedAttachments,
     startedAt: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+    mode: sessionMission ? "continue_current" : "new_session",
+    currentMissionId: sessionMission?.id || "",
+    currentMissionTitle: sessionMission?.title || inputContext?.missionTitle || "",
+    inputContext,
+    progressId,
   };
+  startCeoPlanningProgress(progressId, {
+    prompt: ownerPrompt,
+    attachmentCount: submittedAttachments.length,
+  });
   render();
+  void pollCeoPlanningProgress(progressId);
   beginCeoOpsCommandReset();
   if (!(await ensureMissionDispatchAllowed())) {
+    stopCeoPlanningProgress();
     pendingCeoCommand = null;
     busy = false;
     render();
@@ -18272,27 +19719,43 @@ async function submitMissionForm(formElement) {
   const promptField = document.querySelector('#missionForm [name="prompt"]');
   if (promptField) promptField.value = "";
   try {
-    const contextMission = ceoDraftIsNew ? null : getCeoContextMission();
+    const contextMission = sessionMission;
     const payload = await api("/api/ceo/command", {
       method: "POST",
       body: JSON.stringify({
         prompt,
         currentMissionId: contextMission?.id || "",
+        conversationMode: contextMission ? "continue_current" : "new_session",
+        ownerInputContext: inputContext
+          ? {
+              kind: inputContext.kind,
+              missionId: inputContext.missionId,
+              label: inputContext.label,
+              description: inputContext.description,
+              target: inputContext.target,
+              missionTitle: inputContext.missionTitle,
+              originalRequest: inputContext.originalRequest,
+            }
+          : null,
         autoRun: false,
         attachments: submittedAttachments,
         industryPackId: getSelectedIndustryPack()?.id || "commerce",
         industryCeoContext: state?.industryCeoContext || "",
         deploymentTarget: ceoDeploymentDecision?.provider || "",
+        progressId,
       }),
     });
+    stopCeoPlanningProgress();
     pendingCeoCommand = null;
-    ceoDraftIsNew = false;
     ceoPlanPreviewMission = null;
     ceoBlueprintPreview = blueprintFromMissionPlanPayload(payload, prompt);
     ceoBlueprintCollapsed = true;
     localStorage.setItem("ceoBlueprintCollapsed", String(ceoBlueprintCollapsed));
     finishCeoOpsCommandReset();
     updateFromPayload(payload);
+    if (payload.mission?.id) setCeoDraftConversationMode(false, payload.mission.id);
+    setCeoInputContext(null);
+    consumeSubmittedCeoComposer(formElement);
     const directReply = payload.ceoReply || payload.missionPlan?.ceoReply || "";
     if (directReply) setCeoAssistantMessage(directReply);
     if (payload.commandMode === "direct_reply" && directReply) setCeoAssistantDirectReply(directReply);
@@ -18301,8 +19764,6 @@ async function submitMissionForm(formElement) {
       ceoBlueprintPreview = null;
       ceoBlueprintCollapsed = true;
       localStorage.setItem("ceoBlueprintCollapsed", "true");
-      formElement.reset();
-      pendingAttachments = [];
       ceoDeploymentDecision = null;
       busy = false;
       render();
@@ -18311,10 +19772,12 @@ async function submitMissionForm(formElement) {
     if (payload.blocked && payload.missionPlan) {
       const blockedAssistantMessage = getMissionVerifierCeoMessage({ missionPlan: payload.missionPlan }) || payload.ceoReply;
       if (blockedAssistantMessage) setCeoAssistantMessage(blockedAssistantMessage);
-      ceoPlanPreviewMission = createCeoPlanPreviewMission(payload.missionPlan, prompt, {
-        code: payload.error?.code || "MISSION_PLAN_BLOCKED",
-        message: payload.ceoReply || payload.error?.message || "CEO 璁″垝闇€瑕佽ˉ鍏呴厤缃悗鎵嶈兘鎵ц銆?",
-      });
+      ceoPlanPreviewMission = payload.mission?.id
+        ? null
+        : createCeoPlanPreviewMission(payload.missionPlan, prompt, {
+            code: payload.error?.code || "MISSION_PLAN_BLOCKED",
+            message: payload.ceoReply || payload.error?.message || "CEO 计划需要补充配置后才能执行。",
+          });
       ceoBlueprintPreview = payload.blueprint || {
         title: payload.missionPlan.missionTitle || "Mission Plan",
         priority: payload.missionPlan.priority || "normal",
@@ -18329,21 +19792,24 @@ async function submitMissionForm(formElement) {
     }
     if (payload.watchMission) selectedWatchId = payload.watchMission.id;
     ceoDeploymentDecision = null;
-    busy = false;
-    render();
     const responseMission = payload.mission || { missionPlan: payload.missionPlan };
     const plan = getMissionPlan(responseMission) || payload.missionPlan || null;
-    const planStages = stageKeysFromMissionPlan(plan);
-    const stages = planStages;
-    if (payload.mission?.id && stages.length) {
-      await runMissionSequentially(payload.mission.id, stages);
+    const executionReady = payload.executionReady === true || missionPlanHasExecutableWork(plan);
+    if (payload.mission?.id && executionReady) {
+      busy = false;
+      await runMissionSequentially(payload.mission.id, {
+        resumedFromClarification: Boolean(inputContext),
+      });
+    } else {
+      busy = false;
+      render();
     }
-    formElement.reset();
-    pendingAttachments = [];
   } catch (error) {
+    stopCeoPlanningProgress();
     finishCeoOpsCommandReset();
     setMissionExecution(null);
     pendingCeoCommand = null;
+    const retryablePlanningError = isRetryableCeoPlanningError(error);
     if (error.missionPlan) {
       ceoPlanPreviewMission = createCeoPlanPreviewMission(error.missionPlan, prompt, error);
       ceoBlueprintPreview = {
@@ -18360,11 +19826,32 @@ async function submitMissionForm(formElement) {
       profileSection = "datasources";
       localStorage.setItem("profileSection", profileSection);
     }
-    if (!error.missionPlan) alert(error.message);
-    if (promptField) promptField.value = prompt;
+    if (retryablePlanningError) {
+      ceoDispatchRetry = {
+        prompt: ownerPrompt,
+        attachments: submittedAttachments,
+        currentMissionId: sessionMission?.id || "",
+        inputContext,
+      };
+      setCeoAssistantMessage(error.code === "MODEL_GATEWAY_INVALID_JSON"
+        ? "CEO 返回的规划格式异常，系统未创建半截任务；当前会话、指令和附件已保留。请点击“重新派发”继续。"
+        : "CEO 规划等待超时，当前会话、指令和附件已保留。请点击“重新派发”继续。");
+    } else if (!error.missionPlan) {
+      alert(error.message);
+    }
+    setCeoPromptDraft(ownerPrompt);
+    if (promptField) promptField.value = ownerPrompt;
   } finally {
     busy = false;
     render();
+    const queuedCredential = queuedIntegrationCredentialReply;
+    if (queuedCredential) {
+      queuedIntegrationCredentialReply = null;
+      window.setTimeout(() => {
+        const targetMission = getMissionById(queuedCredential.missionId);
+        if (targetMission) void handleMissionCredentialReply(queuedCredential.prompt, targetMission, null);
+      }, 0);
+    }
   }
 }
 
@@ -18383,8 +19870,9 @@ function bindCeoEvents() {
 
   document.querySelector("[data-preview-blueprint]")?.addEventListener("click", async () => {
     const form = document.getElementById("missionForm");
-    const prompt = String(new FormData(form).get("prompt") || "").trim();
-    if (!prompt) return alert("鍏堣緭鍏ヨ浜ょ粰 CEO 鍒ゆ柇鐨勯渶姹傘€?");
+    const ownerPrompt = String(new FormData(form).get("prompt") || "").trim();
+    if (!ownerPrompt) return alert("请先输入要交给 CEO 判断的内容。");
+    const prompt = buildContextualCeoPrompt(ownerPrompt);
     busy = true;
     ceoBlueprintError = "";
     render();
@@ -18446,12 +19934,18 @@ function bindCeoEvents() {
   });
 
   const missionPromptInput = document.querySelector("#missionForm textarea[name='prompt']");
+  missionPromptInput?.addEventListener("input", (event) => {
+    if (ceoDispatchRetry && String(event.currentTarget.value || "") !== String(ceoDispatchRetry.prompt || "")) {
+      ceoDispatchRetry = null;
+    }
+    setCeoPromptDraft(event.currentTarget.value || "");
+  });
   missionPromptInput?.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
     if (!getProfilePreferences().enterToSend) return;
     event.preventDefault();
     const form = event.currentTarget.closest("form");
-    if (form && !busy && !uploadingAttachments.some((file) => file.status === "uploading")) {
+    if (form && !uploadingAttachments.some((file) => file.status === "uploading")) {
       void submitMissionForm(form);
     }
   });
@@ -18513,6 +20007,8 @@ function bindCeoEvents() {
       const input = form?.querySelector("[name='prompt']");
       if (!input) return;
       input.value = button.dataset.templatePrompt || "";
+      setCeoPromptDraft(input.value);
+      setCeoInputContext(null);
       ceoBlueprintPreview = null;
       ceoBlueprintError = "";
       ceoPlanPreviewMission = null;
@@ -18527,6 +20023,8 @@ function bindCeoEvents() {
     const input = form?.querySelector("[name='prompt']");
     if (!input) return;
     input.value = value;
+    setCeoPromptDraft(value);
+    setCeoInputContext(null);
     ceoBlueprintPreview = null;
     ceoBlueprintError = "";
     ceoPlanPreviewMission = null;
@@ -18535,9 +20033,10 @@ function bindCeoEvents() {
 
   document.querySelectorAll("[data-mission]").forEach((button) => {
     button.addEventListener("click", () => {
-      selectedMissionId = button.dataset.mission;
+      setCeoDraftConversationMode(false, button.dataset.mission);
+      if (ceoInputContext?.missionId !== selectedMissionId) setCeoInputContext(null);
+      setCeoPromptDraft("");
       clearCeoAssistantDirectReply();
-      ceoDraftIsNew = false;
       ceoBlueprintPreview = null;
       ceoBlueprintError = "";
       ceoPlanPreviewMission = null;
@@ -18555,15 +20054,39 @@ function bindCeoEvents() {
     });
   });
 
-  document.querySelector("[data-new-ceo-conversation]")?.addEventListener("click", () => {
-    selectedMissionId = null;
-    resetCeoAssistantConversationMessage();
-    ceoDraftIsNew = true;
-    ceoBlueprintPreview = null;
-    ceoBlueprintError = "";
-    ceoPlanPreviewMission = null;
-    setMissionExecution(null);
-    render();
+  document.querySelectorAll("[data-new-ceo-conversation]").forEach((button) => {
+    button.addEventListener("click", () => {
+      setCeoDraftConversationMode(true);
+      resetCeoConversationUi();
+      setMissionExecution(null);
+      setCeoAssistantMessage("这是一个全新的会话。接下来输入的内容会创建新的 Mission，不会混入其他会话。");
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-ceo-conversation-select]").forEach((select) => {
+    select.addEventListener("change", () => {
+      const missionId = String(select.value || "");
+      if (!missionId || missionId === "__new__") {
+        setCeoDraftConversationMode(true);
+        resetCeoConversationUi();
+        setMissionExecution(null);
+        setCeoAssistantMessage("这是一个全新的会话。接下来输入的内容会创建新的 Mission，不会混入其他会话。");
+        render();
+        return;
+      }
+      const mission = getMissionById(missionId);
+      if (!mission) {
+        ensureStateSelections();
+        render();
+        return;
+      }
+      setCeoDraftConversationMode(false, mission.id);
+      resetCeoConversationUi({ keepAssistantMessage: true });
+      syncCeoAssistantFromMission(mission);
+      setMissionExecution(null);
+      render();
+    });
   });
 
   document.querySelectorAll("[data-run-design-agent]").forEach((button) => {
@@ -19104,6 +20627,8 @@ function bindSkillMarketplaceEvents() {
     button.addEventListener("click", (event) => {
       event.preventDefault();
       skillMarketplaceOpen = true;
+      skillMarketplaceSelectedId = "";
+      localStorage.removeItem("skillMarketplaceSelectedId");
       render();
     });
   });
@@ -19122,11 +20647,242 @@ function bindSkillMarketplaceEvents() {
       render();
     });
   });
+  document.querySelector("[data-skill-market-query]")?.addEventListener("input", (event) => {
+    skillMarketplaceQuery = event.target.value || "";
+    localStorage.setItem("skillMarketplaceQuery", skillMarketplaceQuery);
+    const position = event.target.selectionStart;
+    render();
+    const nextInput = document.querySelector("[data-skill-market-query]");
+    nextInput?.focus();
+    if (Number.isFinite(position)) nextInput?.setSelectionRange(position, position);
+  });
+  document.querySelector("[data-skill-market-query]")?.addEventListener("search", (event) => {
+    skillMarketplaceQuery = event.target.value || "";
+    localStorage.setItem("skillMarketplaceQuery", skillMarketplaceQuery);
+    render();
+  });
+  document.querySelectorAll("[data-close-marketplace-detail]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      skillMarketplaceSelectedId = "";
+      localStorage.removeItem("skillMarketplaceSelectedId");
+      render();
+    });
+  });
   document.querySelectorAll("[data-skill-market-select]").forEach((button) => {
     button.addEventListener("click", () => {
       skillMarketplaceSelectedId = button.dataset.skillMarketSelect || "";
       localStorage.setItem("skillMarketplaceSelectedId", skillMarketplaceSelectedId);
       render();
+    });
+  });
+  document.querySelectorAll("[data-marketplace-install]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (busy) return;
+      const pluginId = button.dataset.marketplaceInstall || "";
+      const entry = getSkillMarketplaceEntry(pluginId);
+      if (!pluginId || !entry) return;
+      busy = true;
+      render();
+      try {
+        const payload = await api(`/api/plugin-marketplace/${encodeURIComponent(pluginId)}/install`, {
+          method: "POST",
+          body: JSON.stringify({ installedBy: "workspace_owner" }),
+        });
+        updateFromPayload(payload);
+        setSkillMarketplaceNotice("ok", `${entry.name} 已安装`, "插件已加入当前工作区。连接企业账号后，CEO 才会在任务中调用它。");
+      } catch (error) {
+        setSkillMarketplaceNotice("blocked", "插件安装失败", error.message || "请检查插件目录和当前工作区权限。");
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+  });
+  document.querySelectorAll("[data-marketplace-quote]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      const pluginId = button.dataset.marketplaceQuote || "";
+      const entry = getSkillMarketplaceEntry(pluginId);
+      if (!pluginId || !entry) return;
+      busy = true;
+      render();
+      try {
+        const payload = await api(`/api/plugin-marketplace/${encodeURIComponent(pluginId)}/quote`, {
+          method: "POST",
+          body: JSON.stringify({ quantity: 1 }),
+        });
+        updateFromPayload(payload);
+        const quote = payload.quote || {};
+        const amount = Number(quote.subtotalMinor || 0) / 100;
+        setSkillMarketplaceNotice(
+          "warn",
+          `${entry.name} 报价已生成`,
+          `${quote.currency || "CNY"} ${amount.toFixed(2)}。当前仅生成可审核报价，不会自动扣费、安装或调用；付款必须走已配置的服务端支付网关并通过异步验签。`,
+        );
+        ceoAssistantMessage = `「${entry.name}」需要付费权益，报价为 ${quote.currency || "CNY"} ${amount.toFixed(2)}。确认权益前，原 Mission 会保留在当前位置。`;
+        localStorage.setItem("ceoAssistantMessage", ceoAssistantMessage);
+      } catch (error) {
+        setSkillMarketplaceNotice("blocked", "报价生成失败", error.message || "请检查插件价格声明。");
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+  });
+  document.querySelectorAll("[data-published-plugin-install]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (busy) return;
+      const pluginId = button.dataset.publishedPluginInstall || "";
+      const entry = getSkillMarketplaceEntry(pluginId);
+      if (!pluginId || !entry) return;
+      busy = true;
+      render();
+      try {
+        const payload = await api(`/api/plugin-registry/plugins/${encodeURIComponent(pluginId)}/install`, {
+          method: "POST",
+          body: JSON.stringify({ installedBy: "workspace_owner" }),
+        });
+        updateFromPayload(payload);
+        const ready = payload.status === "installed";
+        setSkillMarketplaceNotice(
+          ready ? "ok" : "warn",
+          ready ? `${entry.name} 已安装并注册` : `${entry.name} 安装包已验证`,
+          ready
+            ? "Runtime 已通过验证，完成账号连接后 CEO 才会调用需要授权的操作。"
+            : "插件文件已安全安装，但 Runtime 还未注册成功，因此尚未进入 CEO 可调用能力列表。",
+        );
+      } catch (error) {
+        setSkillMarketplaceNotice("blocked", "插件安装失败", error.message || "请检查发布审核、签名、兼容性和 Runtime 配置。");
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+  });
+  document.querySelectorAll("[data-published-plugin-update]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      const pluginId = button.dataset.publishedPluginUpdate || "";
+      const entry = getSkillMarketplaceEntry(pluginId);
+      if (!pluginId || !entry) return;
+      busy = true;
+      render();
+      try {
+        const planPayload = await api(`/api/plugin-registry/plugins/${encodeURIComponent(pluginId)}/update-plan`, {
+          method: "POST",
+          body: JSON.stringify({ channel: "stable" }),
+        });
+        if (planPayload.plan?.status !== "update_available") {
+          setSkillMarketplaceNotice("warn", "当前不能升级", planPayload.plan?.code || "没有兼容的新版本，或依赖条件尚未满足。");
+          return;
+        }
+        const payload = await api(`/api/plugin-registry/plugins/${encodeURIComponent(pluginId)}/update`, {
+          method: "POST",
+          body: JSON.stringify({ channel: "stable", installedBy: "workspace_owner" }),
+        });
+        updateFromPayload(payload);
+        setSkillMarketplaceNotice(
+          payload.status === "installed" ? "ok" : "warn",
+          payload.status === "installed" ? `${entry.name} 已升级` : `${entry.name} 新版本已安装，等待 Runtime`,
+          payload.status === "installed"
+            ? `已从 ${planPayload.plan.fromVersion} 升级到 ${planPayload.plan.toVersion}，旧版本已保留为回滚点。`
+            : "新版本没有进入 CEO 可调用列表；请完成 Runtime 注册后再启用。",
+        );
+      } catch (error) {
+        setSkillMarketplaceNotice("blocked", "插件升级失败", error.message || "旧版本保持不变，请检查兼容性、安全审查和依赖。");
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+  });
+  document.querySelectorAll("[data-published-plugin-rollback]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      const pluginId = button.dataset.publishedPluginRollback || "";
+      const entry = getSkillMarketplaceEntry(pluginId);
+      if (!pluginId || !entry) return;
+      busy = true;
+      render();
+      try {
+        const payload = await api(`/api/plugin-registry/plugins/${encodeURIComponent(pluginId)}/rollback`, {
+          method: "POST",
+          body: JSON.stringify({ rolledBackBy: "workspace_owner" }),
+        });
+        updateFromPayload(payload);
+        setSkillMarketplaceNotice(
+          payload.status === "rolled_back" ? "ok" : "warn",
+          payload.status === "rolled_back" ? `${entry.name} 已回滚` : "无法回滚",
+          payload.status === "rolled_back" ? "已恢复上一个经过验证并完成 Runtime 注册的版本。" : (payload.code || "没有有效回滚点。"),
+        );
+      } catch (error) {
+        setSkillMarketplaceNotice("blocked", "插件回滚失败", error.message || "当前版本保持不变。");
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+  });
+  document.querySelectorAll("[data-workspace-plugin-policy]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      const pluginId = button.dataset.workspacePluginPolicy || "";
+      const effect = button.dataset.pluginPolicyEffect || "inherit";
+      const entry = getSkillMarketplaceEntry(pluginId);
+      if (!pluginId || !entry) return;
+      busy = true;
+      render();
+      try {
+        const payload = await api(`/api/plugin-marketplace/${encodeURIComponent(pluginId)}/policy`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            effect,
+            installation: effect === "deny" ? "deny" : "allow",
+            approvalMode: "request",
+            updatedBy: "workspace_owner",
+            reason: effect === "deny" ? "Workspace owner disabled this plugin" : "Workspace owner enabled this plugin",
+          }),
+        });
+        updateFromPayload(payload);
+        setSkillMarketplaceNotice(
+          effect === "deny" ? "warn" : "ok",
+          effect === "deny" ? `${entry.name} 已在工作区禁用` : `${entry.name} 已允许使用`,
+          effect === "deny" ? "CEO 不会再安装、连接或调用这个插件。" : "仍需完成安装、账号连接和 Runtime 验证后，CEO 才能调用。",
+        );
+      } catch (error) {
+        setSkillMarketplaceNotice("blocked", "工作区策略更新失败", error.message || "请检查当前账号权限。");
+      } finally {
+        busy = false;
+        render();
+      }
+    });
+  });
+  document.querySelectorAll("[data-marketplace-connect-plugin]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const entry = getSkillMarketplaceEntry(button.dataset.marketplaceConnectPlugin || "");
+      if (!entry) return;
+      const skillId = entry.configSkillId || entry.runtimeSkillId || entry.id;
+      const definition = getSkillConfigDefinition(skillId);
+      skillConfigModal = {
+        skillId,
+        origin: "integration",
+        statusText: definition.statusText || "完成官方账号授权后，系统会自动检查是否可用。",
+        statusTone: "warn",
+      };
+      skillMarketplaceOpen = false;
+      render();
+      void startIntegrationConnection(skillId);
     });
   });
   document.querySelectorAll("[data-marketplace-config]").forEach((button) => {

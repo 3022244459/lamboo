@@ -315,6 +315,49 @@ function runStructuredFileContractChecks() {
     },
   });
   assert.equal(completePair.passed, true, "all declared non-empty file formats should pass the deterministic gate");
+
+  const runnableProjectPackage = {
+    id: "build-runnable-app",
+    goal: "Build a complete local runnable voting application with a backend API.",
+    outputContract: {
+      type: "implementation",
+      description: "A local runnable web app project.",
+      formats: ["html", "js", "css", "json", "md"],
+      requiredFields: [],
+      artifactRequired: true,
+    },
+    acceptanceContract: { criteria: ["Service starts", "Browser flow works"] },
+  };
+  const fragmentOnlyProject = buildWorkPackageAcceptanceReport({
+    workPackage: runnableProjectPackage,
+    artifact: {
+      generatedFiles: [
+        { relativePath: "templates/vote.html", content: '<link rel="stylesheet" href="/static/missing.css"><script src="/static/missing.js"></script>' },
+        { relativePath: "static/vote.js", content: "document.body.dataset.ready = '1';" },
+        { relativePath: "summary.json", content: "{}" },
+        { relativePath: "README.md", content: "Run python app.py" },
+      ],
+    },
+  });
+  assert.equal(fragmentOnlyProject.passed, false, "UI fragments without a runtime must not pass as a runnable app");
+  assert(fragmentOnlyProject.failed.some((item) => item.code === "WORK_PACKAGE_RUNNABLE_PROJECT_ENTRYPOINT"));
+  assert(fragmentOnlyProject.failed.some((item) => item.code === "WORK_PACKAGE_LOCAL_REFERENCES_RESOLVE"));
+
+  const completeRunnableProject = buildWorkPackageAcceptanceReport({
+    workPackage: runnableProjectPackage,
+    artifact: {
+      generatedFiles: [
+        { relativePath: "server.js", content: "require('node:http').createServer((q,s)=>s.end('ok'));" },
+        { relativePath: "package.json", content: '{"scripts":{"start":"node server.js"}}' },
+        { relativePath: "README.md", content: "Run `npm start`; test with `npm test`." },
+        { relativePath: "data/votes.json", content: '{"votes":[]}' },
+        { relativePath: "public/index.html", content: '<link rel="stylesheet" href="/styles.css"><script src="/vote.js"></script>' },
+        { relativePath: "public/styles.css", content: "body{margin:0}" },
+        { relativePath: "public/vote.js", content: "document.body.dataset.ready = '1';" },
+      ],
+    },
+  });
+  assert.equal(completeRunnableProject.passed, true, "a complete runtime with resolved local references should pass");
 }
 
 function runGeneratedFileMaterializationChecks() {

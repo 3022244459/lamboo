@@ -1,0 +1,32 @@
+{
+  "protocol": "lamboo.industry-production-loop-demand-set.v1",
+  "cases": [
+    {
+      "id": "commerce-mailbox-risk-escalation",
+      "industryPackId": "commerce",
+      "scenarioId": "multi_channel_customer_service",
+      "ownerPhrase": "读取今天客服邮箱里的高风险投诉，整理后把需要人工处理的事项发到公司的工单入口。",
+      "sourceCapability": "google_workspace",
+      "writeCapability": "enterprise_webhook_connector",
+      "completionEvidence": ["provider-contacted source ToolRun", "industry artifact", "provider write receipt", "independent QA"]
+    },
+    {
+      "id": "factory-document-exception-escalation",
+      "industryPackId": "manufacturing",
+      "scenarioId": "document_order_extraction",
+      "ownerPhrase": "读取这份真实订单表，找出缺失字段和交付风险，并把异常通知给生产负责人。",
+      "sourceCapability": "document_office",
+      "writeCapability": "enterprise_webhook_connector",
+      "completionEvidence": ["file citation", "industry artifact", "provider write receipt", "independent QA"]
+    },
+    {
+      "id": "service-calendar-followup",
+      "industryPackId": "local_service",
+      "scenarioId": "appointment_followup",
+      "ownerPhrase": "检查明天还没确认的预约，并在日历里建立一个已批准的跟进安排。",
+      "sourceCapability": "google_workspace",
+      "writeCapability": "google_workspace",
+      "completionEvidence": ["provider-contacted calendar read", "industry artifact", "calendar event receipt", "independent QA"]
+    }
+  ]
+}
