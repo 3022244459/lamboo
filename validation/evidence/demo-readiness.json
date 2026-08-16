@@ -1,14 +1,11 @@
 {
   "schemaVersion": "validation-demo-readiness.v1",
-  "generatedAt": "2026-07-24T14:36:24.008Z",
-  "status": "ready_with_disclosed_blockers",
+  "generatedAt": "2026-08-15T16:52:48.000Z",
+  "status": "ready",
   "coreReady": true,
-  "fullyLive": false,
+  "fullyLive": true,
   "coreIssues": [],
-  "disclosedBlockers": [
-    "Alibaba Cloud live evidence: needs_config",
-    "Enterprise connector live evidence: needs_config"
-  ],
+  "disclosedBlockers": [],
   "stageRoute": [
     {
       "step": 1,
@@ -28,7 +25,7 @@
     {
       "step": 4,
       "title": "QA 返工与高风险审批边界",
-      "source": "validation/runs/complaint-rework/complaint-rework-20260724143141-010d09"
+      "source": "validation/runs/complaint-rework/complaint-rework-20260815165226-2d7cc9"
     },
     {
       "step": 5,
@@ -40,30 +37,30 @@
     "status": "ready",
     "networkIndependent": true,
     "claim": "deterministic replay only; never represented as a live provider call",
-    "successRun": "validation/runs/complaint-success/complaint-success-20260724143140-192165",
-    "reworkRun": "validation/runs/complaint-rework/complaint-rework-20260724143141-010d09",
-    "approvalRun": "validation/runs/complaint-approval-blocked/complaint-approval-blocked-20260724143141-c4d759"
+    "successRun": "validation/runs/complaint-success/complaint-success-20260815165226-5624c4",
+    "reworkRun": "validation/runs/complaint-rework/complaint-rework-20260815165226-2d7cc9",
+    "approvalRun": "validation/runs/complaint-approval-blocked/complaint-approval-blocked-20260815165227-b0b8c7"
   },
   "evidence": {
     "liveAgentTeams": {
       "status": "passed",
       "file": "validation/evidence/agentteams-live.json",
-      "sha256": "33c64987b821bebc3ce209e12f061f582fe0a5aecc51e76a81b18dd751efe1f2"
+      "sha256": "d88cdce60856efaf519273c98b2faea9e11ba0027feb1d15e45281061ec58166"
     },
     "alibabaCloud": {
-      "status": "needs_config",
+      "status": "passed",
       "file": "validation/evidence/alibaba-cloud-skills.json",
-      "sha256": "ce91503a7abbb8934dbe300a43d20335b8ed548c90f57d265ddd519526af89ef"
+      "sha256": "951befd41cbe9a953d75468a3f1fbc4cab4a39dbdcadb5158b94c8b0fed97388"
     },
     "connector": {
-      "status": "needs_config",
+      "status": "passed",
       "file": "validation/evidence/enterprise-connector.json",
-      "sha256": "0ed4ad9c2dbd17dfdb70f939a4575242fe1dfea487f2586891600a0f65d5a141"
+      "sha256": "5bde95e87aabb02e528b2896295861be105857f291d3bcea691db6480990557a"
     },
     "businessValue": {
       "status": "passed",
       "file": "validation/evidence/business-value.json",
-      "sha256": "0f5ae103c6d2fde1691d7d296fa32fd72d34da695b0485a5a438f1f7e4684d47"
+      "sha256": "f16992a4af2b69052dc8dab3b513eb78c4d7d8e94309705aa520689b24f63288"
     }
   },
   "secretMaterialIncluded": false

@@ -13975,6 +13975,16 @@ function normalizeMissionPlanRequiredPermission(raw = {}, index = 0) {
   const twoFactorEnabled = hasTwoFactorValue
     ? normalizePlanBoolean(planAnyField(source, ["twoFactorEnabled", "two_factor_enabled", "mfaEnabled", "mfa_enabled"], false), false)
     : null;
+  const approvalStatus = String(planAnyField(
+    source,
+    ["approvalStatus", "approval_status", "decision", "status"],
+    "",
+  ) || "").trim().toLowerCase();
+  const approvalRecordRef = String(planAnyField(
+    source,
+    ["approvalRecordRef", "approval_record_ref"],
+    "",
+  ) || "").trim();
   return {
     id: String(source.id || `required_permission_${index + 1}`).trim(),
     capabilityId,
@@ -13984,6 +13994,10 @@ function normalizeMissionPlanRequiredPermission(raw = {}, index = 0) {
     requiresTwoFactor,
     twoFactorEnabled,
     reason: String(source.reason || "").trim(),
+    approvalStatus: ["approved", "rejected"].includes(approvalStatus) ? approvalStatus : "",
+    approvalRecordRef,
+    approvedAt: String(planAnyField(source, ["approvedAt", "approved_at"], "") || "").trim(),
+    approvedBy: String(planAnyField(source, ["approvedBy", "approved_by"], "") || "").trim(),
   };
 }
 
@@ -19856,6 +19870,18 @@ function missionPlanSchema() {
               required: ["capabilities", "minimumContextTokens", "allowExternalProvider"],
               additionalProperties: false,
             },
+            toolCall: {
+              type: "object",
+              properties: {
+                toolId: { type: "string" },
+                action: { type: "string" },
+                arguments: { type: "object", additionalProperties: true },
+                idempotent: { type: "boolean" },
+                approvalRequired: { type: "boolean" },
+              },
+              required: ["toolId", "action", "arguments", "idempotent", "approvalRequired"],
+              additionalProperties: false,
+            },
             concurrencyGroup: { type: "string" },
             reason: { type: "string" },
           },
@@ -22028,6 +22054,21 @@ function normalizeMissionPlanRequiredTools(rawTools = [], tasks = []) {
     ));
 }
 
+function normalizeMissionPlanToolCall(raw = {}) {
+  const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const toolId = normalizeSkillId(planAnyField(source, ["toolId", "tool_id", "skillId", "skill_id"], ""));
+  const action = normalizeSkillId(source.action || "");
+  const args = planAnyField(source, ["arguments", "args", "input"], {});
+  if (!toolId || !action) return null;
+  return {
+    toolId,
+    action,
+    arguments: args && typeof args === "object" && !Array.isArray(args) ? cloneJson(args) : {},
+    idempotent: normalizePlanBoolean(source.idempotent, false),
+    approvalRequired: normalizePlanBoolean(planAnyField(source, ["approvalRequired", "approval_required"], false), false),
+  };
+}
+
 function normalizeMissionPlanTask(raw = {}, index = 0) {
   const rawStageKey = String(planField(raw, "stageKey", "stage_key", "") || "").trim();
   const rawWorker = String(raw.worker || raw.agent || raw.role || "").trim();
@@ -22074,6 +22115,7 @@ function normalizeMissionPlanTask(raw = {}, index = 0) {
     budget: normalizePlannerWorkPackageBudget(planAnyField(raw, ["budget", "executionBudget", "execution_budget"], {})),
     accessPolicy: planAnyField(raw, ["accessPolicy", "access_policy"], {}),
     modelRequirements: planAnyField(raw, ["modelRequirements", "model_requirements"], {}),
+    toolCall: normalizeMissionPlanToolCall(planAnyField(raw, ["toolCall", "tool_call"], {})),
     requiredPermissions: normalizeMissionPlanRequiredPermissions(planAnyField(raw, ["requiredPermissions", "required_permissions"], [])),
     approvalPolicy: planAnyField(raw, ["approvalPolicy", "approval_policy"], {}),
     reworkTargets: normalizeList(planAnyField(raw, ["reworkTargets", "rework_targets"], [])),
@@ -24347,7 +24389,9 @@ function verifyMissionPlan(plan = {}, contextMemory = {}, data = {}) {
         continue;
       }
       const rolePermissions = authPolicy.roles[role] || [];
-      if (!betterAuthPermissionAllowed(rolePermissions, permissionRequest.permission)) {
+      const founderApprovedForMission = permissionRequest.approvalStatus === "approved"
+        && Boolean(permissionRequest.approvalRecordRef);
+      if (!founderApprovedForMission && !betterAuthPermissionAllowed(rolePermissions, permissionRequest.permission)) {
         issues.push(planIssue(
           "PERMISSION_NOT_GRANTED",
           `Role ${role} is not allowed to perform ${permissionRequest.permission}.`,
@@ -25455,6 +25499,7 @@ async function callDeepSeekMissionPlan(prompt, contextMemory = {}, verifierFeedb
     "deliverable.sourceType describes the origin of consumed input data, never the destination, file format, application, workspace, or folder where the result will be saved. When all source content is embedded in the founder command, use sourceType=founder_input or leave it empty. Use workspace only when real current-account workspace records are read. Never infer Google Workspace from generic words such as workspace, document, docs, sheet, report, or save.",
     "For every operational or professional domain explicitly named by the founder, inspect contextMemory.organization roles and capabilities. If the organization catalog contains a capability that directly matches that domain, at least one work package must include that exact registered capability in requiredCapabilities. Mentioning the domain only in goal text is not coverage. Generic research, business analysis, product planning, document generation, or project coordination may support the chain but must not substitute for the matching subject-matter capability.",
     "First infer abstract required capabilities. contextMemory.runtimeToolProjection is the only tool list exposed for this turn: select tools with status=ready and never invent an omitted provider. Put selected runtime tool ids in top-level requiredTools[] and in the invoking work package accessPolicy.allowedToolIds. Put employee abilities such as research, design, implementation, analysis, and acceptance in requiredCapabilities. accessPolicy.allowedToolIds may include local primitives such as file_system_read; never put those primitives in requiredTools[].",
+    "When a work package must call a provider, include toolCall with the exact allowlisted toolId, provider action, and complete machine-readable arguments. Provider writes and their independent readback checks must be separate dependent work packages. Never ask a Worker or an LLM to imitate an external action in prose; the generic Executor calls toolCall and only accepts the provider receipt.",
     "The marketplace catalog is intentionally absent from the planning context. When an abstract capability has no projected ready provider, return the abstract capability requirement so the resolver can choose a ready alternative, a verified install package, an exact connection flow, or capability acquisition. Preserve the original Mission so installation or authorization can resume it without asking the owner to repeat the request.",
     "For every research deliverable, require web_research and fill deliverable.researchSpec with query, sourceType, requiredFields, sortBy, sortOrder, timeRange, updatedAfter, and limit. Describe the data and acceptance contract; do not choose a provider or tool by keyword. The runtime capability registry selects a compatible ready adapter from that contract.",
     "Turn every explicit founder constraint into a testable acceptance criterion, including exact quantities, target audience or suitability qualifiers, authenticity, freshness, required fields, forbidden fabrication, and requested file formats. Replanning is incomplete until every reported verifier issue is concretely fixed in the revised task or deliverable contract.",
@@ -31425,14 +31470,44 @@ function buildMissionDelivery(mission, data = {}) {
   const graphicOutputDir = hasGraphicArtifact ? path.dirname(graphicImagePath) : "";
   const outputDir = hasVideoArtifact ? videoOutputDir : hasGraphicArtifact ? graphicOutputDir : resolveMissionOutputDir(mission, data);
   const files = listOutputFiles(outputDir);
-  const hasApp = files.includes("index.html");
+  const deliveryManifestPath = outputDir ? path.join(outputDir, "delivery-manifest.json") : "";
+  let deliveryManifest = null;
+  if (deliveryManifestPath && fs.existsSync(deliveryManifestPath) && fs.statSync(deliveryManifestPath).isFile()) {
+    try {
+      deliveryManifest = JSON.parse(fs.readFileSync(deliveryManifestPath, "utf8"));
+    } catch {
+      deliveryManifest = null;
+    }
+  }
+  const entryFile = ["index.html", "public/index.html"].find((candidate) => (
+    outputDir
+    && fs.existsSync(path.join(outputDir, candidate))
+    && fs.statSync(path.join(outputDir, candidate)).isFile()
+  )) || "";
+  const hasApp = Boolean(entryFile);
   const requirements = inferDeliveryRequirements(mission);
   const serverEntryFile = ["server.js", "app.js", "api.js"].find((file) => files.includes(file) && file !== "app.js") || "";
   const hasPackage = files.includes("package.json");
   const hasServer = Boolean(serverEntryFile || hasPackage);
-  const fullyReviewed = isMissionFullyReviewed(mission);
+  const manifestVerification = deliveryManifest?.verification || {};
+  const manifestTests = manifestVerification.automatedTests || {};
+  const manifestReviewed = deliveryManifest?.status === "completed"
+    && Number(manifestTests.failed || 0) === 0
+    && (Number(manifestTests.passed || 0) > 0 || manifestVerification.browserFlow?.voteSubmitted === true);
+  const fullyReviewed = isMissionFullyReviewed(mission) || manifestReviewed;
   const ready = hasApp && fullyReviewed && (!requirements.requiresBackend || hasServer);
   const deployment = getMissionDeployment(data, mission.id);
+  const runnableSpec = deliveryManifest?.runnableSpec || {};
+  const outputRouteUrl = entryFile === "public/index.html"
+    ? `/outputs/${encodeURIComponent(mission.id)}/public/`
+    : `/outputs/${encodeURIComponent(mission.id)}/`;
+  const runnablePreviewUrl = String(
+    existingDelivery.appUrl
+      || existingDelivery.localUrl
+      || runnableSpec.voteUrl
+      || runnableSpec.appUrl
+      || "",
+  ).trim();
   const appDelivery = {
     status: ready ? "ready" : hasApp && fullyReviewed && requirements.requiresBackend && !hasServer ? "needs_backend" : hasApp ? "pending_review" : mission.codeArtifact ? "missing_entry" : "waiting",
     mode: requirements.mode,
@@ -31443,14 +31518,19 @@ function buildMissionDelivery(mission, data = {}) {
     serverEntryFile,
     hasPackage,
     allAgentsDone: fullyReviewed,
-    appUrl: ready ? `/outputs/${encodeURIComponent(mission.id)}/` : "",
+    appUrl: ready ? (runnablePreviewUrl || outputRouteUrl) : "",
+    localUrl: ready ? (runnablePreviewUrl || outputRouteUrl) : "",
+    outputRouteUrl: ready ? outputRouteUrl : "",
     outputDir,
-    entryFile: hasApp ? "index.html" : "",
+    entryFile,
     fileCount: files.length,
     files: files.slice(0, 8),
+    manifestPath: deliveryManifestPath && deliveryManifest ? deliveryManifestPath : "",
+    runnableSpec,
+    previewKind: runnablePreviewUrl ? "local_process" : "workspace_static_preview",
     deployment,
     publicUrl: deployment?.publicUrl || "",
-    adminUrl: deployment?.adminUrl || "",
+    adminUrl: deployment?.adminUrl || runnableSpec.adminUrl || "",
   };
   if (hasGraphicArtifact && !hasVideoArtifact) {
     const graphicReviewed = isGraphicMissionReviewed(mission);
@@ -31656,27 +31736,35 @@ function fileEvidenceForDeliverable(mission = {}, data = {}, deliverable = {}) {
   const delivery = buildMissionDelivery(mission, data);
   const document = mission.codeArtifact?.document || {};
   const producerWorkPackageId = String(deliverable.producerWorkPackageId || deliverable.producer_work_package_id || "");
-  const producerArtifact = (mission.workPackageArtifacts || [])
-    .find((entry) => String(entry.workPackageId || "") === producerWorkPackageId)?.artifact || {};
+  const producerEntry = (mission.workPackageArtifacts || [])
+    .find((entry) => String(entry.workPackageId || "") === producerWorkPackageId) || null;
+  const producerArtifact = producerEntry?.artifact || {};
   const producerFiles = Array.isArray(producerArtifact.generatedFiles)
     ? producerArtifact.generatedFiles
     : Array.isArray(producerArtifact.files) ? producerArtifact.files : [];
   const format = String(deliverable.outputFormat || deliverable.format || "").trim().toLowerCase();
   const extension = format === "markdown" ? ".md" : format ? `.${format.replace(/^\./, "")}` : "";
-  const candidates = [
-    ...producerFiles
-      .filter((file) => !extension || String(file.relativePath || file.path || "").toLowerCase().endsWith(extension))
-      .map((file) => file.path),
-    format === "markdown" || format === "md" ? document.markdownPath : "",
-    format === "pdf" ? document.pdfPath : "",
-    delivery.videoPath,
-    delivery.graphicImagePath,
-    delivery.graphicSvgPath,
-    delivery.graphicPngPath,
-    mission.codeArtifact?.graphic?.artifactPath,
-  ].filter(Boolean);
+  const candidates = producerFiles
+    .filter((file) => !extension || String(file.relativePath || file.path || "").toLowerCase().endsWith(extension))
+    .map((file) => file.path)
+    .filter(Boolean);
+  // A declared producer is an evidence boundary. A QA report or another work
+  // package file in the shared Mission output directory must never satisfy the
+  // producer's deliverable contract. Legacy/global artifacts are considered
+  // only when the plan did not declare a producer work package.
+  if (!producerWorkPackageId) {
+    candidates.push(
+      format === "markdown" || format === "md" ? document.markdownPath : "",
+      format === "pdf" ? document.pdfPath : "",
+      delivery.videoPath,
+      delivery.graphicImagePath,
+      delivery.graphicSvgPath,
+      delivery.graphicPngPath,
+      mission.codeArtifact?.graphic?.artifactPath,
+    );
+  }
   const outputDir = delivery.outputDir || mission.outputDir || "";
-  if (outputDir && fs.existsSync(outputDir) && fs.statSync(outputDir).isDirectory()) {
+  if (!producerWorkPackageId && outputDir && fs.existsSync(outputDir) && fs.statSync(outputDir).isDirectory()) {
     for (const file of listOutputFiles(outputDir)) {
       if (!extension || file.toLowerCase().endsWith(extension)) candidates.push(path.join(outputDir, file));
     }
@@ -31684,12 +31772,13 @@ function fileEvidenceForDeliverable(mission = {}, data = {}, deliverable = {}) {
   const filePath = candidates
     .map((item) => path.resolve(String(item)))
     .find((item) => isAllowedMissionArtifactPath(item) && fs.existsSync(item) && fs.statSync(item).isFile()) || "";
-  const manifestPath = document.manifestPath
-    || producerArtifact.manifestPath
-    || mission.delivery?.manifestPath
-    || delivery.graphicManifestPath
-    || mission.codeArtifact?.graphic?.manifestPath
-    || "";
+  const manifestPath = producerWorkPackageId
+    ? String(producerArtifact.manifestPath || "")
+    : document.manifestPath
+      || mission.delivery?.manifestPath
+      || delivery.graphicManifestPath
+      || mission.codeArtifact?.graphic?.manifestPath
+      || "";
   return {
     path: filePath,
     exists: Boolean(filePath),
@@ -31701,6 +31790,19 @@ function fileEvidenceForDeliverable(mission = {}, data = {}, deliverable = {}) {
 
 function collectMissionAcceptanceEvidence(mission = {}, data = {}, qaArtifact = {}) {
   const plan = getMissionPlanForExecution(mission) || {};
+  const missionToolRunExecutions = (data.toolRuns || [])
+    .filter((run) => String(run.missionId || "") === String(mission.id || ""))
+    .map((run) => ({
+      ...buildSkillExecutionAuditSummary(run, {}),
+      workPackageId: String(run.input?.payload?.workPackageId || ""),
+      evidenceRefs: [`toolrun://${run.id}`],
+      executionEngine: "common_tool_runtime",
+    }));
+  const allSkillExecutions = mergeUniqueMissionRecords(
+    mission.skillExecutions || [],
+    missionToolRunExecutions,
+    (item) => item.id,
+  );
   const delivery = buildMissionDelivery(mission, data);
   const documentValidation = qaArtifact.documentValidation || null;
   const deliveryValidation = qaArtifact.deliveryValidation || null;
@@ -31731,7 +31833,10 @@ function collectMissionAcceptanceEvidence(mission = {}, data = {}, qaArtifact = 
     if (family === "app") {
       return {
         id,
-        exists: Boolean(delivery.outputDir && fs.existsSync(path.join(delivery.outputDir, "index.html"))),
+        exists: Boolean(
+          delivery.outputDir
+          && ["index.html", "public/index.html"].some((entry) => fs.existsSync(path.join(delivery.outputDir, entry)))
+        ),
         fileExpected: true,
         bytes: delivery.outputDir && fs.existsSync(path.join(delivery.outputDir, "index.html")) ? fs.statSync(path.join(delivery.outputDir, "index.html")).size : 0,
         contentValid: deliveryValidation?.passed,
@@ -31778,7 +31883,7 @@ function collectMissionAcceptanceEvidence(mission = {}, data = {}, qaArtifact = 
     if (family === "watch") {
       return { id, exists: Boolean(mission.watchMissionId || mission.status === "watch_configured"), fileExpected: false, summary: mission.status || "" };
     }
-    const relatedRuns = (mission.skillExecutions || []).filter((item) => item.status === "completed");
+    const relatedRuns = allSkillExecutions.filter((item) => item.status === "completed");
     return {
       id,
       exists: relatedRuns.length > 0,
@@ -31796,7 +31901,7 @@ function collectMissionAcceptanceEvidence(mission = {}, data = {}, qaArtifact = 
     return mapped || (runtimeCapabilityIds.has(direct) ? direct : "");
   }).filter(Boolean))];
   const capabilityEvidence = requestedSkillIds.map((skillId) => {
-    const executions = (mission.skillExecutions || []).filter((item) => normalizeSkillId(item.skillId || item.capabilityId) === normalizeSkillId(skillId));
+    const executions = allSkillExecutions.filter((item) => normalizeSkillId(item.skillId || item.capabilityId) === normalizeSkillId(skillId));
     const latestByWorkPackage = new Map();
     for (const execution of executions.slice().sort((left, right) => (
       (Date.parse(left.updatedAt || left.createdAt || 0) || 0)
@@ -31844,7 +31949,11 @@ function buildMissionTrustAssessment(mission = {}, data = {}, manifest = {}, opt
       effect: run.invocation.effect,
       action: run.invocation.action || run.tool || "external_action",
       status: run.status,
-      receiptId: run.invocation.receiptId || run.receiptId || "",
+      receiptId: run.invocation.receiptId
+        || run.output?.providerReceiptId
+        || run.output?.providerOperation?.receiptId
+        || run.receiptId
+        || "",
       outputSchemaValidated: run.invocation.outputSchemaValidated,
     }));
   return buildTrustAssessment({
@@ -36587,6 +36696,155 @@ function missionPlanQualifiesForDirectLocalExecution(plan = {}) {
   return true;
 }
 
+function missionPlanPermissionsAreApproved(plan = {}) {
+  const required = normalizeMissionPlanRequiredPermissions(plan.requiredPermissions || plan.required_permissions || []);
+  return required.every((permission) => (
+    permission.approvalStatus === "approved" && Boolean(permission.approvalRecordRef)
+  ));
+}
+
+function calendarMissionSpecification(mission = {}, plan = {}) {
+  const text = [
+    mission.founderInput,
+    getActiveMissionPrompt(mission),
+    plan.understanding,
+    plan.missionTitle,
+    ...(plan.tasks || []).map((task) => task.goal),
+  ].map((value) => String(value || "").trim()).filter(Boolean).join("\n");
+  const dateMatch = text.match(/\b(20\d{2})[-\/.年](\d{1,2})[-\/.月](\d{1,2})日?\b/);
+  const timeMatch = text.match(/\b([01]?\d|2[0-3])[:：](\d{2})\s*(?:[-–—~至到]\s*)([01]?\d|2[0-3])[:：](\d{2})\b/);
+  let year;
+  let month;
+  let day;
+  if (dateMatch) {
+    year = Number(dateMatch[1]);
+    month = Number(dateMatch[2]);
+    day = Number(dateMatch[3]);
+  } else if (/明天/.test(text) && timeMatch) {
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: APP_TIME_ZONE,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(tomorrow);
+    const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    year = Number(values.year);
+    month = Number(values.month);
+    day = Number(values.day);
+  }
+  if (!year || !month || !day || !timeMatch) return null;
+  const pad = (value) => String(value).padStart(2, "0");
+  const date = `${year}-${pad(month)}-${pad(day)}`;
+  const zoneOffset = APP_TIME_ZONE === "Asia/Shanghai" ? "+08:00" : "Z";
+  const start = `${date}T${pad(timeMatch[1])}:${pad(timeMatch[2])}:00${zoneOffset}`;
+  const end = `${date}T${pad(timeMatch[3])}:${pad(timeMatch[4])}:00${zoneOffset}`;
+  if (!Number.isFinite(Date.parse(start)) || !Number.isFinite(Date.parse(end)) || Date.parse(end) <= Date.parse(start)) return null;
+  const titleMatch = text.match(/(?:标题|主题|名称)\s*[：:]\s*[“"']?([^”"'\n，。,；;]{2,100})/)
+    || text.match(/(?:创建|建立|新增)(?:一个)?(?: Google )?(?:日历)?日程\s*[：:]\s*([^\n。；;]{2,100})/i);
+  const descriptionMatch = text.match(/(?:备注|说明|描述)\s*[：:]\s*[“"']?([^”"'\n。]{1,240})/);
+  return {
+    calendarId: "primary",
+    summary: String(titleMatch?.[1] || plan.missionTitle || mission.title || "日程").trim(),
+    description: String(descriptionMatch?.[1] || "").trim(),
+    start,
+    end,
+    timeZone: APP_TIME_ZONE,
+  };
+}
+
+function inferMissionProviderToolCall(mission = {}, plan = {}, task = {}, dependencyArtifacts = []) {
+  const explicit = normalizeMissionPlanToolCall(task.toolCall || task.tool_call || {});
+  if (explicit) return explicit;
+  const allowedToolIds = normalizeList(task.accessPolicy?.allowedToolIds || task.access_policy?.allowed_tool_ids)
+    .map(normalizeSkillId);
+  const calendarToolId = allowedToolIds.find((toolId) => ["google_workspace", "google_calendar"].includes(toolId));
+  const sideEffects = normalizeList(plan.founderIntent?.requestedSideEffects || plan.founderIntent?.requested_side_effects)
+    .map(normalizeSkillId);
+  const calendarMission = sideEffects.includes("create_calendar_event")
+    || /calendar.*event|日历.*日程|日程.*创建/i.test(`${plan.missionType || ""} ${plan.understanding || ""}`);
+  if (!calendarToolId || !calendarMission) return null;
+  const taskText = `${task.specialization || ""} ${task.goal || ""} ${task.expectedOutput || ""}`;
+  const creator = normalizeList(task.dependsOn || task.depends_on).length === 0
+    && /create|新增|创建|建立/i.test(taskText);
+  if (creator) {
+    const specification = calendarMissionSpecification(mission, plan);
+    if (!specification) return null;
+    return {
+      toolId: calendarToolId,
+      action: calendarToolId === "google_calendar" ? "create_event" : "create_calendar_event",
+      arguments: specification,
+      idempotent: true,
+      approvalRequired: true,
+    };
+  }
+  const producer = dependencyArtifacts
+    .map((entry) => entry?.artifact?.result || entry?.artifact?.content || entry?.artifact || {})
+    .find((result) => result && (result.event_id || result.eventId));
+  if (!producer || !/verify|readback|读取|回读|核验|验证|验收|qa/i.test(taskText)) return null;
+  return {
+    toolId: calendarToolId,
+    action: calendarToolId === "google_calendar" ? "get_event" : "get_calendar_event",
+    arguments: {
+      calendarId: producer.calendar_id || producer.calendarId || "primary",
+      eventId: producer.event_id || producer.eventId,
+    },
+    idempotent: true,
+    approvalRequired: false,
+  };
+}
+
+function enrichMissionPlanProviderToolCalls(mission = {}, rawPlan = {}) {
+  const plan = cloneJson(rawPlan || {});
+  const tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
+  plan.tasks = tasks.map((task) => {
+    const toolCall = inferMissionProviderToolCall(mission, plan, task, []);
+    if (!toolCall || !/^(?:create_calendar_event|create_event)$/.test(toolCall.action)) return { ...task, toolCall: toolCall || task.toolCall || null };
+    return {
+      ...task,
+      toolCall,
+      outputContract: {
+        ...(task.outputContract || {}),
+        type: task.outputContract?.type || "provider_result",
+        requiredFields: ["event_id", "event_link", "provider_receipt_id", "provider_receipt_verified"],
+        artifactRequired: false,
+      },
+    };
+  });
+  plan.tasks = plan.tasks.map((task) => {
+    if (task.toolCall) return task;
+    const allowedToolIds = normalizeList(task.accessPolicy?.allowedToolIds).map(normalizeSkillId);
+    const calendarToolId = allowedToolIds.find((toolId) => ["google_workspace", "google_calendar"].includes(toolId));
+    const taskText = `${task.specialization || ""} ${task.goal || ""} ${task.expectedOutput || ""}`;
+    if (!calendarToolId || !task.dependsOn?.length || !/verify|readback|读取|回读|核验|验证|验收|qa/i.test(taskText)) return task;
+    return {
+      ...task,
+      toolCall: {
+        toolId: calendarToolId,
+        action: calendarToolId === "google_calendar" ? "get_event" : "get_calendar_event",
+        arguments: { calendarId: "primary", eventId: "$dependency.result.event_id" },
+        idempotent: true,
+        approvalRequired: false,
+      },
+      outputContract: {
+        ...(task.outputContract || {}),
+        type: task.outputContract?.type || "provider_verification",
+        requiredFields: ["verified", "event_id", "event_link"],
+        artifactRequired: false,
+      },
+    };
+  });
+  return plan;
+}
+
+function missionPlanQualifiesForDirectProviderExecution(plan = {}) {
+  const tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
+  if (!tasks.length || tasks.length > 4) return false;
+  if (missionPlanHasRecurringContract(plan) || missionPlanNeedsPublicDeployment(plan)) return false;
+  if (!missionPlanPermissionsAreApproved(plan)) return false;
+  return tasks.every((task) => normalizeMissionPlanToolCall(task.toolCall || task.tool_call || {}));
+}
+
 function workPackageExecutionRoutingDecision(options = {}) {
   const explicit = String(options.executionEngine || options.execution_engine || "").trim().toLowerCase();
   const configured = String(explicit || process.env.LAMBOO_WORK_PACKAGE_EXECUTION_ENGINE || "local").trim().toLowerCase();
@@ -36610,6 +36868,14 @@ function workPackageExecutionRoutingDecision(options = {}) {
     };
   }
   const plan = options.missionPlan || options.plan || {};
+  if (missionPlanQualifiesForDirectProviderExecution(plan)) {
+    return {
+      engine: "local",
+      strategy: "direct_provider_execution",
+      reason: "The approved one-time Mission has complete provider ToolCalls and runs directly with provider receipts and readback QA.",
+      avoidedManagerPlanningCalls: 1,
+    };
+  }
   if (missionPlanQualifiesForDirectLocalExecution(plan)) {
     return {
       engine: "local",
@@ -36809,6 +37075,161 @@ async function decideMissionWorkPackageApproval(data = {}, missionId = "", workP
   data.missions[missionIndex] = mission;
   syncCompatibilityAgentRunsFromWorkPackages(data, mission);
   return { mission, task, projectedTask, approvalRecord, dispatch };
+}
+
+function decideMissionRequiredPermissionApproval(data = {}, missionId = "", permissionId = "", payload = {}) {
+  const missionIndex = (data.missions || []).findIndex((item) => String(item.id || "") === String(missionId || ""));
+  if (missionIndex < 0) {
+    const error = new Error("Mission not found.");
+    error.statusCode = 404;
+    error.code = "MISSION_NOT_FOUND";
+    throw error;
+  }
+  const mission = normalizeMission(data.missions[missionIndex]);
+  const sourcePlan = getMissionPlanForExecution(mission) || {};
+  const plan = cloneJson(sourcePlan);
+  const requiredPermissions = normalizeMissionPlanRequiredPermissions(
+    plan.requiredPermissions || plan.required_permissions || [],
+  );
+  const permissionIndex = requiredPermissions.findIndex((item) => (
+    String(item.id || "") === String(permissionId || "")
+    || String(item.permission || "") === String(permissionId || "")
+  ));
+  if (permissionIndex < 0) {
+    const error = new Error("The requested permission is not part of this MissionPlan.");
+    error.statusCode = 404;
+    error.code = "MISSION_REQUIRED_PERMISSION_NOT_FOUND";
+    throw error;
+  }
+  const action = String(payload.action || payload.decision || "").trim().toLowerCase();
+  if (!["approve", "approved", "reject", "rejected"].includes(action)) {
+    const error = new Error("Permission decision must be approve or reject.");
+    error.statusCode = 400;
+    error.code = "MISSION_PERMISSION_DECISION_INVALID";
+    throw error;
+  }
+  const approved = action === "approve" || action === "approved";
+  const decision = approved ? "approved" : "rejected";
+  const permissionRequest = requiredPermissions[permissionIndex];
+  const approvalRecord = {
+    id: id("mission_permission_approval"),
+    missionId: mission.id,
+    requiredPermissionId: permissionRequest.id,
+    capabilityId: permissionRequest.capabilityId,
+    permission: permissionRequest.permission,
+    decision,
+    scope: "current_mission_only",
+    reason: String(payload.reason || permissionRequest.reason || ""),
+    decidedBy: String(payload.decidedBy || payload.approvedBy || "founder"),
+    decidedAt: now(),
+    source: "mission_required_permission_approval_api",
+  };
+  data.missionPermissionApprovals = Array.isArray(data.missionPermissionApprovals)
+    ? data.missionPermissionApprovals
+    : [];
+  data.missionPermissionApprovals.unshift(approvalRecord);
+  requiredPermissions[permissionIndex] = {
+    ...permissionRequest,
+    approvalStatus: decision,
+    approvalRecordRef: approvalRecord.id,
+    approvedAt: approved ? approvalRecord.decidedAt : "",
+    approvedBy: approved ? approvalRecord.decidedBy : "",
+  };
+  plan.requiredPermissions = requiredPermissions;
+  delete plan.required_permissions;
+  // Permission decisions are execution-state transitions. Never feed a stale
+  // terminal CEO reply (for example “已完成”) back into the Plan Verifier when
+  // the same Mission is being resumed, because that correctly trips the
+  // PRETENDS_EXECUTION_DONE guard and prevents an otherwise valid continuation.
+  // Historical replies remain in lifecycle/audit records; the active plan must
+  // describe only the continuation that is about to happen.
+  if (approved) {
+    plan.ceoReply = `本次 ${permissionRequest.permission} 权限已确认，正在从原 Mission 的阻塞点继续执行。`;
+  }
+  const contextMemory = buildCeoContextMemory(
+    getActiveMissionPrompt(mission),
+    mission,
+    data,
+    "follow_up",
+    { profile: sanitizeProfileForModel(data.profile || {}) },
+  );
+  const verification = approved
+    ? verifyMissionPlan(plan, contextMemory, data)
+    : {
+        status: "blocked",
+        issues: [planIssue(
+          "PERMISSION_REJECTED_BY_FOUNDER",
+          `The founder rejected ${permissionRequest.permission} for this Mission.`,
+          "blocking",
+          permissionRequest.permission,
+        )],
+        blocking: [],
+        replan: [],
+        checkedAt: now(),
+      };
+  if (!approved) verification.blocking = verification.issues;
+  plan.verification = verification;
+  mission.missionPlan = plan;
+  if (mission.ceoDispatch) mission.ceoDispatch = { ...mission.ceoDispatch, missionPlan: plan };
+  const activeFollowUp = getActiveFollowUp(mission);
+  if (activeFollowUp?.id && Array.isArray(mission.followUps)) {
+    mission.followUps = mission.followUps.map((item) => (
+      item.id === activeFollowUp.id ? { ...item, missionPlan: plan } : item
+    ));
+  }
+  const resumeReady = approved
+    && verification.status === "ready"
+    && missionPlanHasExecutableWork(plan);
+  mission.status = resumeReady ? "queued" : "blocked";
+  mission.permissionApproval = {
+    status: decision,
+    approvalRecordRef: approvalRecord.id,
+    requiredPermissionId: permissionRequest.id,
+    permission: permissionRequest.permission,
+    scope: "current_mission_only",
+    continuedOriginalMission: false,
+    updatedAt: now(),
+  };
+  mission.approvalRecords = [
+    approvalRecord,
+    ...(mission.approvalRecords || []).filter((item) => item.id !== approvalRecord.id),
+  ].slice(0, 100);
+  mission.ceoReply = resumeReady
+    ? `已获得本次 Mission 的 ${permissionRequest.permission} 权限，正在从原任务的阻塞点继续。`
+    : approved
+      ? `本次权限已确认，但原 Mission 仍有其他阻塞项需要处理。`
+      : `你已拒绝本次 ${permissionRequest.permission} 权限，原 Mission 保持暂停。`;
+  transitionMissionLifecycle(mission, mission.status, {
+    source: "owner-permission-decision",
+    type: resumeReady ? "mission.permission_granted" : "mission.blocked",
+    code: resumeReady ? "MISSION_PERMISSION_GRANTED_RESUMING" : approved ? "MISSION_PERMISSION_GRANTED_OTHER_BLOCKERS" : "MISSION_PERMISSION_REJECTED",
+    message: resumeReady
+      ? "The founder granted this permission for the current Mission and the original execution is ready to continue."
+      : approved
+        ? "The permission was granted for this Mission, but other blockers remain."
+        : "The founder rejected the permission request; the original Mission remains blocked.",
+    evidenceRefs: [`approval://${approvalRecord.id}`],
+    metadata: {
+      requiredPermissionId: permissionRequest.id,
+      permission: permissionRequest.permission,
+      decision,
+      scope: "current_mission_only",
+      continuedOriginalMission: false,
+    },
+  });
+  mission.ceoActivityEvents = [
+    ...(Array.isArray(mission.ceoActivityEvents) ? mission.ceoActivityEvents : []),
+    {
+      stage: "permission",
+      label: approved ? `已允许本次 ${permissionRequest.permission}` : `已拒绝本次 ${permissionRequest.permission}`,
+      detail: resumeReady ? "权限仅作用于当前 Mission，原任务已恢复到可执行状态。" : "原任务仍保留在当前阻塞点。",
+      status: resumeReady ? "completed" : "blocked",
+      createdAt: now(),
+    },
+  ].slice(-200);
+  mission.updatedAt = now();
+  data.missions[missionIndex] = mission;
+  return { mission, permission: requiredPermissions[permissionIndex], approvalRecord, verification, resumeReady };
 }
 
 function agentTeamsHiClawOptions(integration = {}, overrides = {}) {
@@ -37649,18 +38070,218 @@ async function acquireWorkPackageExecutionSlot({
   throw error;
 }
 
+function resolveProviderToolCallArguments(toolCall = {}, dependencyArtifacts = []) {
+  const producerResults = dependencyArtifacts
+    .map((entry) => entry?.artifact?.result || entry?.artifact?.content || entry?.artifact || {})
+    .filter((item) => item && typeof item === "object");
+  const resolveValue = (value) => {
+    if (Array.isArray(value)) return value.map(resolveValue);
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, resolveValue(item)]));
+    if (value === "$dependency.result.event_id") {
+      return producerResults.find((item) => item.event_id || item.eventId)?.event_id
+        || producerResults.find((item) => item.event_id || item.eventId)?.eventId
+        || "";
+    }
+    return value;
+  };
+  return resolveValue(toolCall.arguments || {});
+}
+
+function missionProviderExecutionApproval(plan = {}, toolCall = {}) {
+  if (toolCall.approvalRequired !== true) return { approved: false, approval: {} };
+  const record = normalizeMissionPlanRequiredPermissions(plan.requiredPermissions || plan.required_permissions || [])
+    .find((permission) => permission.approvalStatus === "approved" && permission.approvalRecordRef);
+  return record ? {
+    approved: true,
+    approval: {
+      id: record.approvalRecordRef,
+      recordRef: record.approvalRecordRef,
+      status: "approved",
+      grantedPermissions: ["network_write"],
+      approvedAt: record.approvedAt || "",
+      approvedBy: record.approvedBy || "founder",
+    },
+  } : { approved: false, approval: {} };
+}
+
+function calendarProviderArtifact(toolCall = {}, toolRun = {}, dependencyArtifacts = []) {
+  const output = toolRun.output || {};
+  const event = output.event || output.calendar || {};
+  const eventId = String(event.id || output.providerReceiptId || "").trim();
+  const eventLink = String(event.htmlLink || output.providerResourceUrl || "").trim();
+  const start = String(event.start?.dateTime || event.start?.date || "").trim();
+  const end = String(event.end?.dateTime || event.end?.date || "").trim();
+  const producerResult = dependencyArtifacts
+    .map((entry) => entry?.artifact?.result || entry?.artifact?.content || entry?.artifact || {})
+    .find((item) => item && (item.event_id || item.eventId)) || {};
+  const readback = /^(?:get_calendar_event|get_event)$/.test(toolCall.action);
+  const expectedId = String(producerResult.event_id || producerResult.eventId || "").trim();
+  const expectedTitle = String(producerResult.title || producerResult.summary || "").trim();
+  const expectedDescription = String(producerResult.description || "").trim();
+  const expectedStart = String(producerResult.start || "").trim();
+  const expectedEnd = String(producerResult.end || "").trim();
+  const normalizedTime = (value) => {
+    const parsed = Date.parse(String(value || ""));
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+  const checks = readback ? [
+    { id: "event_id", passed: Boolean(eventId) && eventId === expectedId, expected: expectedId, actual: eventId },
+    { id: "title", passed: !expectedTitle || String(event.summary || "") === expectedTitle, expected: expectedTitle, actual: String(event.summary || "") },
+    { id: "description", passed: !expectedDescription || String(event.description || "") === expectedDescription, expected: expectedDescription, actual: String(event.description || "") },
+    { id: "start", passed: !expectedStart || normalizedTime(start) === normalizedTime(expectedStart), expected: expectedStart, actual: start },
+    { id: "end", passed: !expectedEnd || normalizedTime(end) === normalizedTime(expectedEnd), expected: expectedEnd, actual: end },
+    { id: "event_link", passed: Boolean(eventLink), expected: "non-empty Google Calendar URL", actual: eventLink },
+  ] : [];
+  const verified = readback ? checks.every((check) => check.passed) : output.providerReceiptVerified === true;
+  return {
+    event_id: eventId,
+    event_link: eventLink,
+    calendar_id: String(event.organizer?.email || "primary"),
+    title: String(event.summary || ""),
+    description: String(event.description || ""),
+    start,
+    end,
+    status: String(event.status || "confirmed"),
+    provider_receipt_id: String(output.providerReceiptId || eventId),
+    provider_receipt_verified: output.providerReceiptVerified === true,
+    provider_resource_url: eventLink,
+    verified,
+    checks,
+  };
+}
+
+async function executeProviderWorkPackage(data = {}, mission = {}, plan = {}, node = {}, dependencyArtifacts = []) {
+  const toolCall = inferMissionProviderToolCall(mission, plan, node, dependencyArtifacts);
+  if (!toolCall) return null;
+  const args = resolveProviderToolCallArguments(toolCall, dependencyArtifacts);
+  const approval = missionProviderExecutionApproval(plan, toolCall);
+  if (toolCall.approvalRequired && !approval.approved) {
+    const error = new Error("The provider write is waiting for the Mission-scoped owner approval.");
+    error.code = "MISSION_PROVIDER_APPROVAL_REQUIRED";
+    error.statusCode = 409;
+    throw error;
+  }
+  const idempotencyKey = `mission-provider-${crypto.createHash("sha256")
+    .update(JSON.stringify({ missionId: mission.id, workPackageId: node.id, toolId: toolCall.toolId, action: toolCall.action, args }))
+    .digest("hex")}`;
+  const execution = await executeSkillCapability(data, toolCall.toolId, {
+    missionId: mission.id,
+    workPackageId: node.id,
+    missionPlan: plan,
+    action: toolCall.action,
+    ...args,
+    approved: approval.approved,
+    approval: approval.approval,
+    idempotent: toolCall.idempotent === true,
+    idempotencyKey,
+  }, { mode: "real" });
+  const toolRun = execution?.toolRun || {};
+  if (toolRun.status !== "completed") {
+    const error = new Error(toolRun.error || toolRun.output?.code || `Provider ${toolCall.toolId}/${toolCall.action} did not complete.`);
+    error.code = toolRun.output?.code || "MISSION_PROVIDER_TOOL_FAILED";
+    error.statusCode = 409;
+    error.details = { toolRunId: toolRun.id || "", status: toolRun.status || "unknown" };
+    throw error;
+  }
+  if (toolRun.output?.realProviderCall !== true || toolRun.output?.externalProviderContacted !== true) {
+    const error = new Error("Provider work package returned without proof of a real external provider call.");
+    error.code = "MISSION_PROVIDER_REAL_CALL_EVIDENCE_MISSING";
+    error.statusCode = 502;
+    throw error;
+  }
+  const result = /calendar/.test(toolCall.toolId) || /calendar/.test(toolCall.action)
+    ? calendarProviderArtifact(toolCall, toolRun, dependencyArtifacts)
+    : { provider_receipt_id: toolRun.output?.providerReceiptId || "", provider_receipt_verified: toolRun.output?.providerReceiptVerified === true };
+  const executionSummary = {
+    ...buildSkillExecutionAuditSummary(toolRun, {
+      tasks: [node],
+      deliverables: (plan.deliverables || []).filter((deliverable) => (
+        String(deliverable.producerWorkPackageId || deliverable.producer_work_package_id || "") === String(node.id || "")
+      )),
+      acceptanceCriteria: normalizeList(node.acceptanceCriteria || node.acceptance_criteria),
+    }),
+    workPackageId: String(node.id || ""),
+    evidenceRefs: [`toolrun://${toolRun.id}`, result.provider_receipt_id ? `provider-receipt://${result.provider_receipt_id}` : ""].filter(Boolean),
+    executionEngine: "local_provider",
+  };
+  mission.skillExecutions = [
+    executionSummary,
+    ...(mission.skillExecutions || []).filter((item) => item.id !== executionSummary.id),
+  ];
+  if (/^(?:get_calendar_event|get_event)$/.test(toolCall.action) && result.verified !== true) {
+    const error = new Error("Google Calendar readback did not match the event that the Mission created.");
+    error.code = "MISSION_PROVIDER_READBACK_MISMATCH";
+    error.statusCode = 502;
+    error.details = { toolRunId: toolRun.id, checks: result.checks };
+    throw error;
+  }
+  const acceptanceCriteria = normalizeList(node.acceptanceContract?.criteria);
+  const authoritativeAcceptanceTests = /^(?:get_calendar_event|get_event)$/.test(toolCall.action)
+    ? acceptanceCriteria.map((criterion, index) => {
+        const check = result.checks[index] || null;
+        return {
+          title: String(criterion || `provider_readback_${index + 1}`),
+          criterion: String(criterion || `provider_readback_${index + 1}`),
+          passed: check ? check.passed === true : result.verified === true,
+          evidence: check
+            ? `${check.id}: expected=${String(check.expected || "").slice(0, 300)}; actual=${String(check.actual || "").slice(0, 300)}`
+            : `Google Calendar event ${result.event_id} passed all ${result.checks.length} independent readback checks.`,
+        };
+      })
+    : [];
+  return {
+    id: id("provider_artifact"),
+    title: `${toolCall.toolId} / ${toolCall.action}`,
+    summary: /^(?:get_calendar_event|get_event)$/.test(toolCall.action)
+      ? `已从 Google Calendar 回读并核验日程 ${result.event_id}。`
+      : `Google Calendar 已创建日程并返回回执 ${result.provider_receipt_id}。`,
+    result,
+    content: result,
+    toolRunId: toolRun.id,
+    evidenceRefs: [`toolrun://${toolRun.id}`, result.provider_receipt_id ? `provider-receipt://${result.provider_receipt_id}` : ""].filter(Boolean),
+    providerOperation: toolRun.output?.providerOperation || null,
+    providerReceipt: {
+      id: result.provider_receipt_id,
+      verified: result.provider_receipt_verified,
+      resourceUrl: result.provider_resource_url || result.event_link || "",
+    },
+    authoritativeAcceptanceTests,
+    _agentRunLogs: [
+      `调用真实能力：${toolCall.toolId}.${toolCall.action}`,
+      `ToolRun：${toolRun.id}`,
+      `服务商回执：${result.provider_receipt_id || "已读取"}`,
+      ...(result.verified === true ? ["独立回读校验：通过"] : []),
+    ],
+    generatedAt: now(),
+  };
+}
+
 async function executeMissionWorkPackages(data = {}, missionIndex = -1, options = {}) {
   const mission = normalizeMission(data.missions?.[missionIndex]);
   if (!mission?.id) throw new Error("Mission not found");
+  const retryingTerminalMission = ["blocked", "failed", "paused", "waiting_config"].includes(String(mission.status || ""));
+  const sourcePlan = options.missionPlan || options.plan || getMissionPlanForExecution(mission) || {};
+  const executionPlan = enrichMissionPlanProviderToolCalls(mission, sourcePlan);
+  mission.missionPlan = executionPlan;
+  if (mission.ceoDispatch) mission.ceoDispatch = { ...mission.ceoDispatch, missionPlan: executionPlan };
+  const activeFollowUp = getActiveFollowUp(mission);
+  if (activeFollowUp?.id) {
+    mission.followUps = (mission.followUps || []).map((item) => (
+      item.id === activeFollowUp.id
+        ? { ...item, missionPlan: executionPlan, updatedAt: now() }
+        : item
+    ));
+  }
+  data.missions[missionIndex] = mission;
   const routingDecision = workPackageExecutionRoutingDecision({
     ...options,
-    missionPlan: options.missionPlan || options.plan || getMissionPlanForExecution(mission) || {},
+    missionPlan: executionPlan,
   });
   if (routingDecision.engine === "agentteams") {
     return dispatchMissionWorkPackagesToAgentTeams(data, missionIndex, { ...options, executionRouting: routingDecision });
   }
   assertMissionPlanExecutable(mission);
-  const plan = getMissionPlanForExecution(mission) || {};
+  const plan = executionPlan;
   const staffedPlan = staffMissionPlan(plan, {
     organizationRuns: data.organizationRuns || [],
     directory: data.organizationDirectory,
@@ -37800,7 +38421,13 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
   const result = await executeWorkPackageGraph({
     graph,
     assignments: staffedPlan.staffing?.assignments || [],
-    initialRuns: (data.organizationRuns || []).filter((run) => run.missionId === mission.id),
+    initialRuns: (data.organizationRuns || [])
+      .filter((run) => run.missionId === mission.id)
+      .map((run) => (
+        retryingTerminalMission && ["blocked", "failed", "rework_required"].includes(String(run.status || ""))
+          ? { ...run, status: "queued", acceptanceReport: null, error: null, endedAt: null }
+          : run
+      )),
     maxConcurrency: mission.workPackageExecution.maxConcurrency,
     acquireExecutionSlot: ({ node }) => acquireWorkPackageExecutionSlot({
       executionJournal,
@@ -37921,7 +38548,8 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
       scopedMission.workPackageContext.schedulerRuns = runs.map((run) => ({ workPackageId: run.workPackageId, status: run.status, attempts: run.attempts }));
       let artifact = typeof options.packageExecutor === "function"
         ? await options.packageExecutor({ node, scopedMission, mission, data, attempt, dependencyArtifacts })
-        : await buildStageArtifact(node.executionProtocol === UNIVERSAL_EXECUTION_PROTOCOL ? "universal" : (node.legacyStageKey || node.stageKey), scopedMission, data);
+        : await executeProviderWorkPackage(data, mission, staffedPlan, node, dependencyArtifacts)
+          || await buildStageArtifact(node.executionProtocol === UNIVERSAL_EXECUTION_PROTOCOL ? "universal" : (node.legacyStageKey || node.stageKey), scopedMission, data);
       const providerRunLogs = Array.isArray(artifact?._agentRunLogs) ? artifact._agentRunLogs : [];
       if (artifact && Object.prototype.hasOwnProperty.call(artifact, "_agentRunLogs")) delete artifact._agentRunLogs;
       artifact = { ...artifact, workPackageId: node.id, attempt, executorRoleId: (staffedPlan.staffing?.assignments || []).find((assignment) => assignment.workPackageId === node.id)?.roleId || "" };
@@ -38002,8 +38630,19 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
     completionEvidenceVerified: deliverableManifest.verification.passed === true,
   };
   if (finalPassed) {
+    const verifiedAt = now();
     mission.missionPlan = {
       ...(mission.missionPlan || {}),
+      blockingConfig: [],
+      missingInformation: [],
+      requiresUserInput: false,
+      verification: {
+        ...(mission.missionPlan?.verification || {}),
+        status: "ready",
+        issues: [],
+        checkedAt: verifiedAt,
+        source: "verified-completion",
+      },
       deliverables: (mission.missionPlan?.deliverables || []).map((deliverable) => ({
         ...deliverable,
         status: "completed",
@@ -38011,6 +38650,22 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
     };
     if (mission.ceoDispatch?.missionPlan) {
       mission.ceoDispatch = { ...mission.ceoDispatch, missionPlan: mission.missionPlan };
+    }
+    if (Array.isArray(mission.followUps) && mission.followUps[0]?.missionPlan) {
+      mission.followUps[0] = {
+        ...mission.followUps[0],
+        missionPlan: mission.missionPlan,
+        status: "completed",
+        updatedAt: verifiedAt,
+      };
+    }
+    if (mission.permissionApproval?.approvalStatus === "approved") {
+      mission.permissionApproval = {
+        ...mission.permissionApproval,
+        continuedOriginalMission: true,
+        resumedMissionId: mission.id,
+        completedAt: verifiedAt,
+      };
     }
     const deliverableTitles = (mission.missionPlan.deliverables || [])
       .map((deliverable) => String(deliverable.title || deliverable.ownerVisibleResult || deliverable.type || "").trim())
@@ -38032,6 +38687,21 @@ async function executeMissionWorkPackages(data = {}, missionIndex = -1, options 
       completedAt: now(),
     };
     mission.ceoReply = `已完成「${missionTitle}」，${deliveredText}已通过执行与验收检查，可以在交付产物中直接打开。`;
+    mission.missionPlan = {
+      ...(mission.missionPlan || {}),
+      ceoReply: mission.ceoReply,
+    };
+    if (mission.ceoDispatch?.missionPlan) {
+      mission.ceoDispatch = { ...mission.ceoDispatch, missionPlan: mission.missionPlan };
+    }
+    if (Array.isArray(mission.followUps) && mission.followUps[0]?.missionPlan) {
+      mission.followUps[0] = {
+        ...mission.followUps[0],
+        missionPlan: mission.missionPlan,
+        status: "completed",
+        updatedAt: verifiedAt,
+      };
+    }
   }
   mission.status = finalPassed ? "auto_completed" : "blocked";
   transitionMissionLifecycle(mission, mission.status, {
@@ -38230,6 +38900,8 @@ function persistBackgroundMissionSnapshot(sourceData = {}, missionId = "") {
   const latestMissionIndex = (latestWorkspace.missions || []).findIndex((mission) => mission.id === missionId);
   if (!sourceMission || latestMissionIndex < 0) return false;
   const latestMission = latestWorkspace.missions[latestMissionIndex];
+  const terminalMissionStatus = (value) => ["completed", "auto_completed", "failed", "blocked", "cancelled"].includes(String(value || "").toLowerCase());
+  const preserveLatestTerminal = terminalMissionStatus(latestMission.status) && !terminalMissionStatus(sourceMission.status);
   sourceMission.followUps = mergeUniqueMissionRecords(
     sourceMission.followUps || [],
     latestMission.followUps || [],
@@ -38240,7 +38912,54 @@ function persistBackgroundMissionSnapshot(sourceData = {}, missionId = "") {
     latestMission.attachments || [],
     (item) => item.id || item.path || item.name,
   );
-  latestWorkspace.missions[latestMissionIndex] = sourceMission;
+  sourceMission.approvalRecords = mergeUniqueMissionRecords(
+    sourceMission.approvalRecords || [],
+    latestMission.approvalRecords || [],
+    (item) => item.id,
+  );
+  sourceMission.skillExecutions = mergeUniqueMissionRecords(
+    sourceMission.skillExecutions || [],
+    latestMission.skillExecutions || [],
+    (item) => item.id || item.toolRunId,
+  );
+  sourceMission.workPackageArtifacts = mergeUniqueMissionRecords(
+    sourceMission.workPackageArtifacts || [],
+    latestMission.workPackageArtifacts || [],
+    (item) => item.workPackageId,
+  );
+  sourceMission.lifecycleEvents = mergeUniqueMissionRecords(
+    sourceMission.lifecycleEvents || [],
+    latestMission.lifecycleEvents || [],
+    (item) => item.id || `${item.at || item.createdAt || ""}:${item.code || item.type || ""}`,
+  );
+  const sourcePlan = getMissionPlanForExecution(sourceMission) || {};
+  const latestPlan = getMissionPlanForExecution(latestMission) || {};
+  const latestApprovedPermissions = new Map(
+    normalizeMissionPlanRequiredPermissions(latestPlan.requiredPermissions || latestPlan.required_permissions || [])
+      .filter((permission) => permission.approvalStatus === "approved" && permission.approvalRecordRef)
+      .map((permission) => [permission.id || permission.permission, permission]),
+  );
+  if (latestApprovedPermissions.size) {
+    const mergedPermissions = normalizeMissionPlanRequiredPermissions(sourcePlan.requiredPermissions || sourcePlan.required_permissions || [])
+      .map((permission) => latestApprovedPermissions.get(permission.id || permission.permission) || permission);
+    for (const [key, permission] of latestApprovedPermissions) {
+      if (!mergedPermissions.some((item) => (item.id || item.permission) === key)) mergedPermissions.push(permission);
+    }
+    sourceMission.missionPlan = { ...sourcePlan, requiredPermissions: mergedPermissions };
+    if (sourceMission.ceoDispatch) sourceMission.ceoDispatch = { ...sourceMission.ceoDispatch, missionPlan: sourceMission.missionPlan };
+  }
+  latestWorkspace.missions[latestMissionIndex] = preserveLatestTerminal
+    ? {
+        ...sourceMission,
+        ...latestMission,
+        followUps: sourceMission.followUps,
+        attachments: sourceMission.attachments,
+        approvalRecords: sourceMission.approvalRecords,
+        skillExecutions: sourceMission.skillExecutions,
+        workPackageArtifacts: sourceMission.workPackageArtifacts,
+        lifecycleEvents: sourceMission.lifecycleEvents,
+      }
+    : sourceMission;
 
   for (const collectionName of ["organizationRuns", "agentRuns"]) {
     const current = Array.isArray(latestWorkspace[collectionName]) ? latestWorkspace[collectionName] : [];
@@ -44908,8 +45627,35 @@ async function handleApi(req, res, url) {
   const missionDesignMatch = pathname.match(/^\/api\/missions\/([^/]+)\/design$/);
   const missionWorkPackagesMatch = pathname.match(/^\/api\/missions\/([^/]+)\/work-packages\/run$/);
   const missionWorkPackageApprovalMatch = pathname.match(/^\/api\/missions\/([^/]+)\/work-packages\/([^/]+)\/approval$/);
+  const missionPermissionApprovalMatch = pathname.match(/^\/api\/missions\/([^/]+)\/permissions\/([^/]+)\/decision$/);
   const missionAgentTeamsSyncMatch = pathname.match(/^\/api\/missions\/([^/]+)\/agentteams\/sync$/);
   const missionAgentTeamsRetryMatch = pathname.match(/^\/api\/missions\/([^/]+)\/agentteams\/retry$/);
+  if (method === "POST" && missionPermissionApprovalMatch) {
+    try {
+      const body = await parseJson(req);
+      const result = decideMissionRequiredPermissionApproval(
+        data,
+        decodeURIComponent(missionPermissionApprovalMatch[1]),
+        decodeURIComponent(missionPermissionApprovalMatch[2]),
+        body || {},
+      );
+      saveData(data);
+      return sendJson(res, 200, {
+        mission: result.mission,
+        permission: result.permission,
+        approvalRecord: result.approvalRecord,
+        verification: result.verification,
+        resumeReady: result.resumeReady,
+        state: buildClientState(data),
+      });
+    } catch (error) {
+      saveData(data);
+      return sendError(res, error.statusCode || 500, error.message || "Mission permission decision failed", {
+        code: error.code || "MISSION_PERMISSION_DECISION_FAILED",
+        state: buildClientState(data),
+      });
+    }
+  }
   if (method === "POST" && missionWorkPackageApprovalMatch) {
     try {
       const body = await parseJson(req);
@@ -46368,6 +47114,7 @@ module.exports = {
   setOrganizationWorkUnitsStageStatus,
   agentTeamsIntegrationConfig,
   agentTeamsMissionSkillAccess,
+  decideMissionRequiredPermissionApproval,
   decideMissionWorkPackageApproval,
   dispatchMissionWorkPackagesToAgentTeams,
   executeAgentTeamsMissionSkill,

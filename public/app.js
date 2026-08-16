@@ -1227,6 +1227,16 @@ function getMissionPlanDeliverables(mission = {}) {
   return Array.isArray(plan?.deliverables) ? plan.deliverables : [];
 }
 
+function missionHasVerifiedCompletion(mission = {}) {
+  const status = String(mission.lifecycle?.status || mission.status || "").trim().toLowerCase();
+  const execution = mission.workPackageExecution || {};
+  const manifestVerification = mission.deliverableManifest?.verification || {};
+  return /^(?:auto_)?completed$|^done$|^accepted$/.test(status)
+    && String(execution.status || "").toLowerCase() === "completed"
+    && execution.completionEvidenceVerified === true
+    && manifestVerification.passed === true;
+}
+
 function normalizeMissionPlanDeliverableTypeUi(value = "") {
   return String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
 }
@@ -1456,7 +1466,18 @@ function missionVerifierIssueBlockerDetail(issue = {}) {
   if (code === "PERMISSION_CAPABILITY_NOT_READY" || /AUTHORIZATION_REQUIRED|AUTHENTICATION_REQUIRED/.test(code)) {
     return missionConfigBlockerDetail(issue.target || "better_auth_identity");
   }
-  if (/PERMISSION_NOT_GRANTED|TWO_FACTOR_REQUIRED|TWO_FACTOR_ENROLLMENT_REQUIRED|2FA_REQUIRED/.test(code)) {
+  if (code === "PERMISSION_NOT_GRANTED") {
+    return {
+      id: `issue:${code}:${issue.target || "permissions"}`,
+      type: "needs_approval",
+      title: "需要确认本次操作权限",
+      description,
+      actionKind: "open_approval",
+      actionTarget: issue.target || "",
+      buttonLabel: "允许 / 拒绝",
+    };
+  }
+  if (/TWO_FACTOR_REQUIRED|TWO_FACTOR_ENROLLMENT_REQUIRED|2FA_REQUIRED/.test(code)) {
     return {
       id: `issue:${code}:${issue.target || "permissions"}`,
       type: "needs_access",
@@ -1490,6 +1511,9 @@ function missionVerifierIssueBlockerDetail(issue = {}) {
 }
 
 function getMissionPlanBlockerDetails(mission = {}) {
+  // A verified terminal result is authoritative. Planning-time blockers remain
+  // in the audit trail, but must not leak back into the owner's current state.
+  if (missionHasVerifiedCompletion(mission)) return [];
   const plan = getMissionPlan(mission);
   const dispatch = mission.agentTeamsExecution?.dispatch || {};
   const details = [];
@@ -2644,10 +2668,13 @@ function updateFromPayload(payload) {
 
 async function runMissionSequentially(missionId, options = {}) {
   const resumedFromClarification = Boolean(options?.resumedFromClarification);
-  setCeoAssistantMessage(resumedFromClarification
-    ? "补充信息已接收，Mission 已解除阻塞，团队正在继续执行。"
-    : "计划已通过校验，团队正在执行工作包。");
-  setMissionExecution({ missionId, runningKey: "work_packages", resumedFromClarification, startedAt: Date.now() });
+  const resumedFromPermission = Boolean(options?.resumedFromPermission);
+  setCeoAssistantMessage(resumedFromPermission
+    ? "本次权限已确认，正在从原 Mission 的阻塞点继续执行。"
+    : resumedFromClarification
+      ? "补充信息已接收，Mission 已解除阻塞，团队正在继续执行。"
+      : "计划已通过校验，团队正在执行工作包。");
+  setMissionExecution({ missionId, runningKey: "work_packages", resumedFromClarification, resumedFromPermission, startedAt: Date.now() });
   busy = true;
   render();
   try {
@@ -5090,7 +5117,7 @@ function localizeMissionVerifierIssue(issue = {}) {
 }
 
 function getMissionFinalCeoMessage(mission = {}) {
-  if (String(getMissionPlanStatus(mission) || "").toLowerCase() !== "completed") return "";
+  if (!missionHasVerifiedCompletion(mission) && String(getMissionPlanStatus(mission) || "").toLowerCase() !== "completed") return "";
   const readyDeliverables = collectEnterpriseDeliverables(mission)
     .filter((item) => item.action?.status === "ready" && (item.action.href || item.action.action));
   if (readyDeliverables.length) {
@@ -5316,6 +5343,40 @@ function renderCeoSkillApprovalCard() {
   `;
 }
 
+function getPendingMissionPermissionApproval() {
+  const mission = getCeoDisplayMission();
+  const plan = getMissionPlan(mission || {}) || {};
+  const issues = Array.isArray(plan.verification?.issues) ? plan.verification.issues : [];
+  const issue = issues.find((item) => String(item?.code || "").toUpperCase() === "PERMISSION_NOT_GRANTED");
+  if (!mission?.id || !issue) return null;
+  const requiredPermissions = Array.isArray(plan.requiredPermissions)
+    ? plan.requiredPermissions
+    : Array.isArray(plan.required_permissions) ? plan.required_permissions : [];
+  const permission = requiredPermissions.find((item) => (
+    String(item?.permission || "") === String(issue.target || "")
+  )) || requiredPermissions[0] || null;
+  if (!permission || ["approved", "rejected"].includes(String(permission.approvalStatus || "").toLowerCase())) return null;
+  return { mission, permission, issue };
+}
+
+function renderCeoPermissionApprovalCard() {
+  const pending = getPendingMissionPermissionApproval();
+  if (!pending) return "";
+  const { mission, permission } = pending;
+  const capability = skillCapabilityLabel(permission.capabilityId || "");
+  const permissionLabel = String(permission.permission || "本次操作权限").replace(/_/g, " ");
+  return `
+    <div class="ceo-floating-approval mission-permission-approval">
+      <strong>是否允许本次 Mission 使用「${escapeHtml(permissionLabel)}」？</strong>
+      <small>${escapeHtml(permission.reason || `${capability} 需要这项权限才能继续原任务。`)} 仅对当前 Mission 生效，不会修改账号的长期角色权限。</small>
+      <div class="ceo-floating-approval-actions text-actions">
+        <button class="ceo-permission-decision approve" type="button" data-mission-permission-decision="${escapeHtml(mission.id)}" data-permission-id="${escapeHtml(permission.id || permission.permission || "")}" data-status="approved">是，继续任务</button>
+        <button class="ceo-permission-decision reject" type="button" data-mission-permission-decision="${escapeHtml(mission.id)}" data-permission-id="${escapeHtml(permission.id || permission.permission || "")}" data-status="rejected">否，保持暂停</button>
+      </div>
+    </div>
+  `;
+}
+
 function getPendingDeploymentChoice() {
   const plan = getMissionPlan(ceoPlanPreviewMission || {}) || getBlueprintMissionPlan(ceoBlueprintPreview || {});
   const issues = plan?.verification?.issues || [];
@@ -5394,6 +5455,7 @@ function renderCeoFloatingAssistant() {
   const showDeliveryLink = Boolean(finalMessage && message === finalMessage && !pendingCeoCommand);
   const capabilityActivity = pendingCeoCommand ? "" : renderCeoCapabilityActivity();
   const approvalCard = pendingCeoCommand ? "" : renderCeoSkillApprovalCard();
+  const permissionApprovalCard = pendingCeoCommand ? "" : renderCeoPermissionApprovalCard();
   const deploymentChoiceCard = pendingCeoCommand ? "" : renderCeoDeploymentChoiceCard();
   const missionIsExecuting = Boolean(mission?.id && missionExecution?.missionId === mission.id);
   const integrationIsProgressing = Boolean(mission?.id && integrationCredentialProgress?.missionId === mission.id);
@@ -5444,6 +5506,7 @@ function renderCeoFloatingAssistant() {
         <p>${escapeHtml(message)}${showDeliveryLink ? ` <button class="ceo-inline-delivery-link" type="button" data-open-ceo-deliverables="${escapeHtml(mission?.id || "")}">交付产物</button></p>` : "</p>"}
         ${blockerAction}
         ${deploymentChoiceCard}
+        ${permissionApprovalCard}
         ${approvalCard}
         ${capabilityActivity}
       </div>
@@ -6957,6 +7020,7 @@ function getMissionPlanStatus(mission = {}) {
   if (integrationCredentialProgress?.missionId === mission.id) {
     return integrationCredentialProgress?.stage === "deploying" ? "deploying" : "configuring";
   }
+  if (missionHasVerifiedCompletion(mission)) return "completed";
   const lifecycleStatus = String(mission.lifecycle?.status || "").trim().toLowerCase();
   if (lifecycleStatus) return lifecycleStatus;
   const plan = getMissionPlan(mission);
@@ -7207,16 +7271,116 @@ function renderCeoPlanningProgress({ compact = false } = {}) {
   `;
 }
 
+const EXECUTION_CAPABILITY_PRESENTATIONS = [
+  [/calendar|日程|日历/i, "创建并核验日程"],
+  [/gmail|email|mail|邮件/i, "发送并核验邮件"],
+  [/customer[_ -]?service|complaint|客服|投诉/i, "整理客户诉求并判断风险"],
+  [/customer[_ -]?success|notification|outbound|follow[_ -]?up|客户成功|通知|跟进/i, "执行客户跟进与交付动作"],
+  [/system[_ -]?integration|retrieval|data[_ -]?processing|document[_ -]?parsing|集成|检索|数据处理/i, "读取并核验业务数据"],
+  [/business[_ -]?analysis|requirements?[_ -]?analysis|policy|业务分析|需求分析|规则/i, "分析业务规则并制定方案"],
+  [/delivery|package|document[_ -]?generation|artifact|交付|文档生成/i, "整理并生成交付文件"],
+  [/acceptance|qa|quality|validation|verification|testing|evidence|验收|质检|测试/i, "核验工作结果和交付证据"],
+  [/app[_ -]?development|software|frontend|backend|implementation|coding|应用开发|前端|后端/i, "开发并验证可运行应用"],
+  [/design|ux|ui|interaction|visual|设计|交互|视觉/i, "设计产品交互与界面"],
+  [/deploy|release|publish|hosting|部署|发布/i, "发布并验证交付结果"],
+  [/web[_ -]?research|search|research|公开资料|联网检索/i, "检索并核验公开资料"],
+];
+
+function hasChineseExecutionText(value = "") {
+  return /[\u3400-\u9fff]/u.test(String(value || ""));
+}
+
+function getExecutionActivityContext(run = {}) {
+  const mission = (state?.missions || []).find((item) => String(item.id || "") === String(run.missionId || "")) || {};
+  const plan = getMissionPlan(mission) || {};
+  const task = (plan.tasks || []).find((item) => String(item.id || "") === String(run.workPackageId || run.taskId || "")) || {};
+  return { mission, task };
+}
+
+function executionCapabilitySummary(run = {}, task = {}) {
+  const source = [
+    ...(Array.isArray(run.requiredCapabilities) ? run.requiredCapabilities : []),
+    ...(Array.isArray(task.requiredCapabilities) ? task.requiredCapabilities : []),
+    ...(Array.isArray(run.allowedSkills) ? run.allowedSkills : []),
+    run.workPackageId,
+    run.stageKey,
+  ].filter(Boolean);
+  const labels = [];
+  source.forEach((value) => {
+    const text = String(value || "");
+    const match = EXECUTION_CAPABILITY_PRESENTATIONS.find(([pattern]) => pattern.test(text));
+    if (match && !labels.includes(match[1])) labels.push(match[1]);
+  });
+  return labels.slice(0, 2).join("，并");
+}
+
+function localizeExecutionActivityText(value = "", { run = {}, mission = {}, phase = "working", fallback = "" } = {}) {
+  const raw = cleanDisplayText(value || "").trim();
+  if (raw && hasChineseExecutionText(raw)) return raw;
+  const lifecycleTranslations = [
+    [/Mission lifecycle was projected from persisted runtime state\.?/i, "已从运行记录恢复当前 Mission 状态。"],
+    [/A legacy Mission status write was reconciled into the unified lifecycle\.?/i, "已统一历史任务状态并恢复当前 Mission。"],
+    [/Mission work packages were accepted by the distributed runtime\.?/i, "AgentTeam 已接收本次 Mission 的工作包。"],
+    [/AgentTeams runtime status was synchronized to the Mission lifecycle\.?/i, "AgentTeam 执行状态已同步到当前 Mission。"],
+  ];
+  const translatedLifecycle = lifecycleTranslations.find(([pattern]) => pattern.test(raw));
+  if (translatedLifecycle) return translatedLifecycle[1];
+
+  const context = run && Object.keys(run).length ? getExecutionActivityContext(run) : { mission, task: {} };
+  const currentMission = Object.keys(mission || {}).length ? mission : context.mission;
+  const task = context.task || {};
+  const ownerVisibleCandidates = [
+    run.ownerVisibleSummary,
+    run.output?.ownerVisibleSummary,
+    task.ownerVisibleGoal,
+    task.ownerVisibleSummary,
+    task.title,
+  ];
+  const ownerVisible = ownerVisibleCandidates
+    .map((item) => cleanDisplayText(item || "").trim())
+    .find((item) => item && hasChineseExecutionText(item));
+  if (ownerVisible) return ownerVisible;
+
+  const capabilitySummary = executionCapabilitySummary(run, task);
+  if (capabilitySummary) {
+    if (phase === "done") return `已完成：${capabilitySummary}。工作结果已提交验收。`;
+    if (["blocked", "failed"].includes(phase)) return `${capabilitySummary}暂时受阻，系统已保留现场和失败原因。`;
+    if (phase === "reviewing") return `正在${capabilitySummary}，未通过前不会标记完成。`;
+    return `正在${capabilitySummary}。`;
+  }
+
+  const missionTitle = cleanDisplayText(currentMission?.title || getMissionPlan(currentMission)?.missionTitle || "").trim();
+  if (missionTitle && hasChineseExecutionText(missionTitle)) {
+    if (phase === "done") return `「${missionTitle}」的当前工作步骤已完成并进入验收。`;
+    if (["blocked", "failed"].includes(phase)) return `「${missionTitle}」的当前工作步骤受阻，等待处理后继续。`;
+    return `正在推进「${missionTitle}」的当前工作步骤。`;
+  }
+  return fallback || (phase === "done" ? "当前工作步骤已完成并进入验收。" : "正在执行当前工作步骤。完成后将自动进入下一步。");
+}
+
+function localizeMissionActivityEvent(event = {}, mission = {}) {
+  const status = String(event.status || "").toLowerCase();
+  const type = String(event.type || event.code || "").toLowerCase();
+  if (/lifecycle\.initialized|runtime.*normalization/.test(type)) return "恢复 Mission 运行状态";
+  if (/lifecycle\.reconciled|legacy.*reconciled/.test(type)) return "统一并恢复 Mission 状态";
+  if (/completed|accepted|delivered/.test(type) || /completed/.test(status)) return "Mission 已完成并通过验收";
+  if (/blocked|failed/.test(type) || /blocked|failed/.test(status)) return "Mission 当前受阻";
+  if (/verif|review|accept/.test(type) || /verifying/.test(status)) return "正在验收工作结果";
+  if (/execut|running|dispatch/.test(type) || /executing|delivering/.test(status)) return "正在执行 Mission";
+  if (/queue|planned|created/.test(type)) return "Mission 已进入执行队列";
+  return localizeExecutionActivityText(event.message || "", { mission, phase: status || "working", fallback: "更新 Mission 执行状态" });
+}
+
 function translateOrganizationActivity(run = {}, log = {}) {
   const raw = cleanDisplayText(log.message || "").trim();
   if (!raw) return null;
   if (/DeepSeek base URL|Model key source|(?:Design|Craft) provider\s*:|HTTP client/i.test(raw)) return null;
   if (/Codex output root|Codex workdir|Codex stderr/i.test(raw)) return null;
   if (/Codex CLI completed/i.test(raw)) {
-    return { action: "完成受控代码执行", detail: run.goal || run.expectedOutput || "已返回结构化产物。", status: "working" };
+    return { action: "完成受控代码执行", detail: localizeExecutionActivityText(run.goal || run.expectedOutput, { run, phase: "reviewing", fallback: "已返回结构化产物，正在进入验收。" }), status: "working" };
   }
   if (/(?:Gemini|DeepSeek) completed with model=/i.test(raw)) {
-    return { action: "完成模型任务", detail: run.goal || run.expectedOutput || "已生成结构化工作结果。", status: "working" };
+    return { action: "完成模型任务", detail: localizeExecutionActivityText(run.goal || run.expectedOutput, { run, phase: "reviewing", fallback: "已生成结构化工作结果，正在进入验收。" }), status: "working" };
   }
   if (/^已编辑并保存文件：/u.test(raw)) {
     return { action: "编辑并保存文件", detail: raw.replace(/^已编辑并保存文件：/u, ""), status: "working" };
@@ -7230,15 +7394,20 @@ function translateOrganizationActivity(run = {}, log = {}) {
     const presentation = {
       queued: ["接收工作包", "已加入执行队列。", "thinking"],
       waiting: ["等待前置任务", run.blockedBy?.length ? `等待：${run.blockedBy.join("、")}` : "依赖完成后会自动开始。", "thinking"],
-      running: ["思考并执行工作包", run.goal || run.expectedOutput || "正在处理当前任务。", "working"],
-      rework_required: ["按验收意见内部修订", run.acceptanceReport?.summary || run.goal || "修正未通过的验收项。", "reviewing"],
-      done: ["完成工作包", run.outputSummary || run.artifactTitle || run.goal || "工作结果已提交验收。", "done"],
-      blocked: ["工作包受阻", run.error?.message || run.goal || "等待处理明确阻塞项。", "blocked"],
-      failed: ["工作包失败", run.error?.message || run.goal || "执行失败，已保留证据。", "blocked"],
+      running: ["思考并执行工作包", localizeExecutionActivityText(run.goal || run.expectedOutput, { run, phase: "working", fallback: "正在处理当前任务。" }), "working"],
+      rework_required: ["按验收意见内部修订", localizeExecutionActivityText(run.acceptanceReport?.summary || run.goal, { run, phase: "reviewing", fallback: "正在修正未通过的验收项。" }), "reviewing"],
+      done: ["完成工作包", localizeExecutionActivityText(run.outputSummary || run.artifactTitle || run.goal, { run, phase: "done", fallback: "工作结果已提交验收。" }), "done"],
+      blocked: ["工作包受阻", localizeExecutionActivityText(run.error?.message || run.goal, { run, phase: "blocked", fallback: "等待处理明确阻塞项。" }), "blocked"],
+      failed: ["工作包失败", localizeExecutionActivityText(run.error?.message || run.goal, { run, phase: "failed", fallback: "执行失败，已保留证据。" }), "blocked"],
     }[status];
     return presentation ? { action: presentation[0], detail: presentation[1], status: presentation[2] } : null;
   }
-  return { action: "记录执行进展", detail: raw, status: String(log.level || "").toLowerCase() === "error" ? "blocked" : "working" };
+  const fallbackStatus = String(log.level || "").toLowerCase() === "error" ? "blocked" : "working";
+  return {
+    action: "更新执行进展",
+    detail: localizeExecutionActivityText(raw, { run, phase: fallbackStatus }),
+    status: fallbackStatus,
+  };
 }
 
 function buildCeoMissionActivityTrace(mission = {}) {
@@ -7298,8 +7467,12 @@ function buildCeoMissionActivityTrace(mission = {}) {
       key: `mission-event:${event.id || index}`,
       at: event.at || mission.updatedAt || mission.createdAt,
       employee: ceo,
-      action: event.message || event.code || "更新 Mission 状态",
-      detail: event.code && event.message ? event.code : "",
+      action: localizeMissionActivityEvent(event, mission),
+      detail: localizeExecutionActivityText(event.message || "", {
+        mission,
+        phase: /blocked|failed/.test(status) ? "blocked" : /completed/.test(status) ? "done" : "working",
+        fallback: "",
+      }),
       status: /blocked|failed/.test(status)
         ? "blocked"
         : /completed/.test(status)
@@ -7344,7 +7517,10 @@ function buildCeoMissionActivityTrace(mission = {}) {
           at: run.updatedAt || run.createdAt,
           employee,
           action: run.status === "done" ? "完成工作包" : "接收工作包",
-          detail: run.outputSummary || run.goal || run.expectedOutput || "",
+          detail: localizeExecutionActivityText(run.outputSummary || run.goal || run.expectedOutput, {
+            run,
+            phase: run.status === "done" ? "done" : ["blocked", "failed"].includes(run.status) ? "blocked" : "working",
+          }),
           status: run.status === "done" ? "done" : ["blocked", "failed"].includes(run.status) ? "blocked" : "thinking",
         });
       }
@@ -7576,6 +7752,7 @@ function renderEnterpriseVerifier(mission = {}) {
 }
 
 function taskStageStatus(mission = {}, task = {}) {
+  if (missionHasVerifiedCompletion(mission)) return "done";
   if (missionIsBlocked(mission)) return "blocked";
   const key = normalizeStageKey(task.stageKey || task.worker || task.agent);
   if (key) return getArtifactPhase(mission, key);
@@ -8121,7 +8298,8 @@ function renderCeoTaskWorkspace(mission = {}) {
   const blockers = getMissionPlanBlockers(mission);
   const deliverables = collectEnterpriseDeliverables(mission);
   const missionBlocked = missionIsBlocked(mission);
-  const activeAssignments = missionBlocked
+  const missionCompleted = missionHasVerifiedCompletion(mission);
+  const activeAssignments = missionBlocked || missionCompleted
     ? []
     : assignments.filter((item) => !/done|completed|passed|failed|blocked/i.test(String(item.status || "")));
   const departments = new Set(assignments.map((item) => item.departmentId).filter(Boolean));
@@ -8272,6 +8450,7 @@ function renderEnterpriseWorkerQueuePanel(mission = {}) {
   const roster = organization.roster || [];
   const departments = organization.departments || [];
   const missionBlocked = missionIsBlocked(mission);
+  const missionCompleted = missionHasVerifiedCompletion(mission);
   const rows = tasks.length ? tasks : (mission.workers || []).map((worker) => ({
     goal: worker.taskGoal,
     worker: worker.role,
@@ -8297,7 +8476,7 @@ function renderEnterpriseWorkerQueuePanel(mission = {}) {
           const department = departments.find((item) => item.id === (assignment?.departmentId || employee?.departmentId));
           const owner = assignment?.agentName || employee?.displayName || assignment?.roleTitle || task.assignedAgentName || task.assignedRoleTitle || task.worker || "CEO";
           const ownerLabel = [owner, department?.shortName || department?.name].filter(Boolean).join(" · ");
-          const status = missionBlocked ? "blocked" : (assignment?.status || taskStageStatus(mission, task));
+          const status = missionCompleted ? "done" : missionBlocked ? "blocked" : (assignment?.status || taskStageStatus(mission, task));
           return `
             <div class="table-row">
               <strong>${escapeHtml(truncateText(task.goal || task.taskGoal || "-", 34))}</strong>
@@ -8352,7 +8531,11 @@ function renderEnterpriseRecentRunsPanel(mission = {}) {
 function renderEnterpriseApprovalPanel(mission = {}) {
   const blockers = getMissionPlanBlockerDetails(mission);
   const primary = blockers[0] || null;
-  const readyTitle = "Mission 可继续执行";
+  const missionCompleted = missionHasVerifiedCompletion(mission);
+  const readyTitle = missionCompleted ? "Mission 已完成" : "Mission 可继续执行";
+  const readyDescription = missionCompleted
+    ? "本次权限已确认，原 Mission 已继续执行；外部操作、服务商回执和 QA 回读均已通过，当前无需审批或补充信息。"
+    : (getMissionPlan(mission)?.ceoReply || "当前没有需要人工确认的输入。");
   const actionPending = primary
     && missionBlockerActionInFlight === `${mission.id || ""}:${primary.actionKind || "review_plan"}`;
   const action = primary ? `
@@ -8365,7 +8548,7 @@ function renderEnterpriseApprovalPanel(mission = {}) {
       data-blocker-description="${escapeHtml(primary.description || "")}"
       ${actionPending ? "disabled" : ""}
     >${escapeHtml(actionPending ? "正在重试下发…" : (primary.buttonLabel || "处理"))}</button>
-  ` : '<button class="btn small" type="button" disabled>已就绪</button>';
+  ` : `<button class="btn small" type="button" disabled>${missionCompleted ? "已完成" : "已就绪"}</button>`;
   return `
     <article class="enterprise-subcard approval-card">
       <div class="subcard-head">
@@ -8374,7 +8557,7 @@ function renderEnterpriseApprovalPanel(mission = {}) {
       <div class="approval-row">
         <div>
           <strong>${escapeHtml(primary ? primary.title : readyTitle)}</strong>
-          <p>${escapeHtml(primary ? primary.description : (getMissionPlan(mission)?.ceoReply || "当前没有需要人工确认的输入。"))}</p>
+          <p>${escapeHtml(primary ? primary.description : readyDescription)}</p>
         </div>
         ${action}
       </div>
@@ -9684,8 +9867,8 @@ function buildAppDeliverableAction(mission = {}) {
   return {
     status: ready ? "ready" : isUpdating ? "updating" : delivery.status === "needs_backend" ? "blocked" : "planned",
     href: ready ? delivery.appUrl : "",
-    primaryLabel: "鍚姩搴旂敤",
-    disabledLabel: isUpdating ? "姝ｅ湪鏇存柊" : delivery.artifactHasApp ? "绛夊緟楠屾敹" : "绛夊緟鐢熸垚",
+    primaryLabel: delivery.previewKind === "local_process" ? "打开本地预览" : "打开应用",
+    disabledLabel: isUpdating ? "正在更新" : delivery.artifactHasApp ? "等待验收" : "等待生成",
     action: "",
     secondary: ready ? `<button class="btn small" type="button" data-readme-mission="${escapeHtml(mission.id)}">README</button>` : "",
   };
@@ -14103,6 +14286,17 @@ function generateCustomerServiceReply(text, store) {
 
 function renderCustomerService() {
   const stores = getCustomerServiceStores();
+  const serviceState = state?.customerService || {};
+  const recentHighRiskComplaint = (Array.isArray(serviceState.complaintCases) ? serviceState.complaintCases : [])
+    .filter((item) => String(item?.risk?.level || "").toLowerCase() === "high")
+    .slice()
+    .sort((left, right) => String(right.updatedAt || right.createdAt || "").localeCompare(String(left.updatedAt || left.createdAt || "")))[0] || null;
+  const recentComplaintTicket = recentHighRiskComplaint
+    ? (Array.isArray(serviceState.tickets) ? serviceState.tickets : []).find((item) => item.complaintCaseId === recentHighRiskComplaint.id) || null
+    : null;
+  const recentComplaintAction = recentHighRiskComplaint
+    ? (Array.isArray(serviceState.businessActionRecords) ? serviceState.businessActionRecords : []).find((item) => item.caseId === recentHighRiskComplaint.id) || null
+    : null;
   const selectedStore = stores.find((item) => item.id === selectedCustomerStoreId) || stores[0];
   selectedCustomerStoreId = selectedStore.id;
   const selectedAiMode = selectedStore.aiMode || (selectedStore.aiOn ? "auto" : "off");
@@ -14186,6 +14380,31 @@ function renderCustomerService() {
           <article><span>${renderCustomerKnowledgeIcon("refund")}</span><small>自动解决率</small><strong>${autoResolutionRate}%</strong><em>${autoResolutionSampleSize ? `基于 ${autoResolutionSampleSize} 次真实 AI 决策` : "暂无真实处理记录"}</em></article>
         </div>
       </header>
+
+      ${recentHighRiskComplaint ? `
+        <section class="cs-complaint-closure" aria-label="高风险投诉受控闭环">
+          <div class="cs-complaint-closure-head">
+            <div>
+              <span class="cs-risk-badge">HIGH · 自动识别</span>
+              <h2>企业投诉受控闭环 · ${escapeHtml(recentHighRiskComplaint.orderNo || recentHighRiskComplaint.id)}</h2>
+              <p>系统已识别公开投诉、终止合作、退款与补偿风险，并自动进入“事实核验 → 人工审批 → 安全动作 → 交付证据”流程。</p>
+            </div>
+            <button type="button" data-cs-open-complaint-mission="${escapeHtml(recentHighRiskComplaint.missionId || "")}">查看完整 Mission</button>
+          </div>
+          <div class="cs-complaint-flow">
+            <span class="done"><b>1</b>风险识别<strong>高风险</strong></span>
+            <span class="done"><b>2</b>事实核验<strong>未收货 / 中转仓</strong></span>
+            <span class="done"><b>3</b>安全动作<strong>${escapeHtml(String(recentComplaintAction?.safeActionsExecuted?.length || 0))} 项已完成</strong></span>
+            <span class="done"><b>4</b>人工工单<strong>${escapeHtml(recentComplaintTicket?.priority === "critical" ? "紧急工单" : recentComplaintTicket?.status || "已创建")}</strong></span>
+            <span class="blocked"><b>5</b>财务动作<strong>${escapeHtml(recentComplaintAction?.financialExecutionStatus === "needs_financial_authorization" ? "待财务授权，未冒充完成" : recentComplaintAction?.financialExecutionStatus || "未执行")}</strong></span>
+          </div>
+          <div class="cs-complaint-result">
+            <span>客户成功升级：${recentComplaintAction?.safeActionsExecuted?.includes("customer_success_escalated") ? "已完成" : "待处理"}</span>
+            <span>客户回复草稿：${recentComplaintAction?.customerReplyStatus === "draft_ready_not_sent" ? "已生成，尚未发送" : escapeHtml(recentComplaintAction?.customerReplyStatus || "待处理")}</span>
+            <span>交付证据：${escapeHtml(recentHighRiskComplaint.status === "delivered_with_financial_action_blocked" ? "报告与审计记录已生成" : recentHighRiskComplaint.status || "处理中")}</span>
+          </div>
+        </section>
+      ` : ""}
 
       <div class="cs-workspace">
         <aside class="cs-store-panel">
@@ -14363,6 +14582,13 @@ function renderCustomerService() {
 function bindCustomerServiceEvents() {
   const stream = document.getElementById("customerChatStream");
   if (stream) stream.scrollTop = stream.scrollHeight;
+  document.querySelector("[data-cs-open-complaint-mission]")?.addEventListener("click", (event) => {
+    const missionId = event.currentTarget.dataset.csOpenComplaintMission || "";
+    if (missionId) selectedMissionId = missionId;
+    activeTab = "ceo";
+    setCeoWorkspaceView("tasks");
+    render();
+  });
   document.querySelector(".cs-add-store")?.addEventListener("click", () => {
     customerServiceStoreModal = {
       platform: "douyin",
@@ -18244,6 +18470,43 @@ function bindCommonEvents() {
       accountMenuOpen = false;
       activeTab = normalizeAppTab(button.dataset.accountMenuView);
       render();
+    });
+  });
+  document.querySelectorAll("[data-mission-permission-decision]").forEach((button) => {
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (busy) return;
+      const missionId = button.dataset.missionPermissionDecision || "";
+      const permissionId = button.dataset.permissionId || "";
+      const status = button.dataset.status || "approved";
+      busy = true;
+      setCeoAssistantMessage(status === "approved"
+        ? "收到。本次权限只用于当前 Mission；我会从刚才的阻塞点继续，不会重新规划或丢失上下文。"
+        : "收到。本次权限未授予，原 Mission 会保留在当前阻塞点。你之后仍可以重新确认或调整任务。");
+      render();
+      let resumeNow = false;
+      try {
+        const payload = await api(`/api/missions/${encodeURIComponent(missionId)}/permissions/${encodeURIComponent(permissionId)}/decision`, {
+          method: "POST",
+          body: JSON.stringify({
+            action: status,
+            decidedBy: "founder_from_ceo_permission_card",
+          }),
+        });
+        updateFromPayload(payload);
+        resumeNow = status === "approved" && payload.resumeReady === true;
+      } catch (error) {
+        alert(error.message);
+      } finally {
+        busy = false;
+        render();
+      }
+      if (resumeNow) {
+        window.setTimeout(() => {
+          void runMissionSequentially(missionId, { resumedFromPermission: true });
+        }, 0);
+      }
     });
   });
   document.querySelectorAll("[data-skill-approval-decision]").forEach((button) => {

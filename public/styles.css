@@ -4594,6 +4594,31 @@ body .enterprise-app .marketplace-detail-close {
   justify-content: flex-end;
 }
 
+.ceo-floating-approval-actions.text-actions {
+  justify-content: stretch;
+}
+
+.ceo-permission-decision {
+  flex: 1;
+  min-height: 36px;
+  border: 0;
+  border-radius: 11px;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.ceo-permission-decision.approve {
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+}
+
+.ceo-permission-decision.reject {
+  color: #475569;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+}
+
 .ceo-deployment-choice {
   display: grid;
   gap: 8px;
@@ -22992,6 +23017,125 @@ body,
 .enterprise-app .customer-service-page {
   --cs-radius: 18px;
   --cs-gap: clamp(8px, 0.72vw, 12px);
+}
+
+.enterprise-app .customer-service-page .cs-complaint-closure {
+  display: grid;
+  gap: 14px;
+  padding: 18px 20px;
+  border: 1px solid #fecaca;
+  border-left: 6px solid #dc2626;
+  border-radius: 18px;
+  background: linear-gradient(135deg, #fff7f7 0%, #fff 52%, #f8fafc 100%);
+  box-shadow: 0 16px 36px rgba(153, 27, 27, 0.08);
+}
+
+.enterprise-app .customer-service-page .cs-complaint-closure-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.enterprise-app .customer-service-page .cs-complaint-closure-head h2 {
+  margin: 7px 0 4px;
+  color: #0f172a;
+  font-size: 20px;
+}
+
+.enterprise-app .customer-service-page .cs-complaint-closure-head p {
+  margin: 0;
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.enterprise-app .customer-service-page .cs-complaint-closure-head button {
+  flex: 0 0 auto;
+  padding: 10px 15px;
+  border: 1px solid #fecaca;
+  border-radius: 12px;
+  color: #991b1b;
+  background: #fff;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.enterprise-app .customer-service-page .cs-risk-badge {
+  display: inline-flex;
+  padding: 5px 9px;
+  border-radius: 999px;
+  color: #fff;
+  background: #dc2626;
+  font-size: 11px;
+  font-weight: 950;
+  letter-spacing: 0.04em;
+}
+
+.enterprise-app .customer-service-page .cs-complaint-flow {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.enterprise-app .customer-service-page .cs-complaint-flow span {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 8px;
+  min-height: 68px;
+  padding: 11px;
+  border: 1px solid #e2e8f0;
+  border-radius: 13px;
+  color: #334155;
+  background: #fff;
+  font-size: 12px;
+  font-weight: 850;
+}
+
+.enterprise-app .customer-service-page .cs-complaint-flow span b {
+  grid-row: span 2;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 50%;
+  color: #fff;
+  background: #16a34a;
+}
+
+.enterprise-app .customer-service-page .cs-complaint-flow span.blocked b {
+  background: #f59e0b;
+}
+
+.enterprise-app .customer-service-page .cs-complaint-flow span strong {
+  color: #166534;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.enterprise-app .customer-service-page .cs-complaint-flow span.blocked strong {
+  color: #92400e;
+}
+
+.enterprise-app .customer-service-page .cs-complaint-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.enterprise-app .customer-service-page .cs-complaint-result span {
+  padding: 7px 10px;
+  border-radius: 10px;
+  color: #334155;
+  background: #f1f5f9;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+@media (max-width: 1100px) {
+  .enterprise-app .customer-service-page .cs-complaint-flow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .enterprise-app .customer-service-page .cs-hero {

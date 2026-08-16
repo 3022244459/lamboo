@@ -123,6 +123,21 @@ function normalizeModelRequirements(raw = {}) {
   };
 }
 
+function normalizeToolCall(raw = {}) {
+  const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const toolId = String(source.toolId || source.tool_id || source.skillId || source.skill_id || "").trim();
+  const action = String(source.action || "").trim();
+  const args = source.arguments || source.args || source.input || {};
+  if (!toolId || !action) return null;
+  return {
+    toolId,
+    action,
+    arguments: args && typeof args === "object" && !Array.isArray(args) ? clone(args) : {},
+    idempotent: source.idempotent === true,
+    approvalRequired: source.approvalRequired === true || source.approval_required === true,
+  };
+}
+
 function normalizeWorkPackage(task = {}, index = 0, defaults = {}) {
   const rawId = String(task.id || task.workPackageId || task.work_package_id || `work_package_${index + 1}`).trim();
   return {
@@ -145,6 +160,7 @@ function normalizeWorkPackage(task = {}, index = 0, defaults = {}) {
     budget: normalizeBudget(task.budget || task.executionBudget || task.execution_budget, defaults.budget || {}),
     accessPolicy: normalizeAccessPolicy(task.accessPolicy || task.access_policy, task),
     modelRequirements: normalizeModelRequirements(task.modelRequirements || task.model_requirements),
+    toolCall: normalizeToolCall(task.toolCall || task.tool_call),
     concurrencyGroup: String(task.concurrencyGroup || task.concurrency_group || "").trim(),
     staffingConstraintMode: String(task.staffingConstraintMode || task.staffing_constraint_mode || "preferred").trim().toLowerCase() === "strict"
       ? "strict"

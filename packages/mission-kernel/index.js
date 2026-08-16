@@ -124,7 +124,7 @@ function ensureMissionLifecycle(mission = {}, options = {}) {
       type: "mission.lifecycle.initialized",
       status: projectedStatus,
       source: options.source || "runtime-normalization",
-      message: "Mission lifecycle was projected from persisted runtime state.",
+      message: "已从持久化运行记录恢复当前 Mission 状态。",
       metadata: { legacyStatus },
       at,
     }, mission.id));
@@ -135,7 +135,7 @@ function ensureMissionLifecycle(mission = {}, options = {}) {
       previousStatus: existing.status,
       source: options.source || "runtime-normalization",
       code: "MISSION_LEGACY_STATUS_RECONCILED",
-      message: "A legacy Mission status write was reconciled into the unified lifecycle.",
+      message: "已将历史 Mission 状态统一到当前生命周期并完成恢复。",
       metadata: { previousLegacyStatus: persistedLegacyStatus, legacyStatus },
       at,
     }, mission.id));

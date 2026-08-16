@@ -12,6 +12,11 @@ const styleEnd = styles.indexOf("/* Mission information drawers overlay", styleS
 const activityStyles = styles.slice(styleStart, styleEnd);
 
 assert(renderStart >= 0 && renderEnd > renderStart, "current activity renderer should exist");
+assert(app.includes("function localizeExecutionActivityText"), "execution live must localize internal activity text before rendering it");
+assert(app.includes("已从运行记录恢复当前 Mission 状态"), "persisted lifecycle recovery must have a readable Chinese presentation");
+assert(app.includes("localizeMissionActivityEvent(event, mission)"), "Mission lifecycle events must not expose raw internal English messages");
+assert(!app.includes('action: event.message || event.code || "更新 Mission 状态"'), "raw Mission event messages must not be rendered directly");
+assert(app.includes("localizeExecutionActivityText(run.outputSummary || run.goal || run.expectedOutput"), "work-package goals and summaries must pass through Chinese owner-visible localization");
 assert(!renderer.includes("不限条数"), "product UI must not expose implementation-limit wording");
 assert(renderer.includes("const currentActivity = activities[0]"), "sidebar must render only the current sequential activity");
 assert(!renderer.includes("activities.map"), "sidebar must not stack complete Mission history");
